@@ -1,0 +1,28 @@
+[project]
+name = "quantterminal-oms"
+version = "0.1.0"
+description = "QuantTerminal Pro execution OMS: disconnect-safe server-side OCO/OTO brackets on a SQLite WAL state machine, venue adapters and a paper-trading venue"
+requires-python = ">=3.12"
+dependencies = [
+    "quantterminal==0.1.0",
+    "fastapi>=0.166,<1",
+    "uvicorn>=0.56,<1",
+    "httpx>=0.29,<1",
+]
+
+[project.scripts]
+quantterminal-oms = "quantterminal_oms.server:main"
+
+[tool.uv.sources]
+quantterminal = { workspace = true }
+
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/quantterminal_oms"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"

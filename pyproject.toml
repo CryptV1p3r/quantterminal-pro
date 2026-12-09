@@ -1,13 +1,14 @@
 # Python workspace root (virtual; not itself a package). Members are installed into one
 # environment with `uv sync`.
 [tool.uv.workspace]
-members = ["packages/sdk-python", "crates/quant-py"]
+members = ["packages/sdk-python", "crates/quant-py", "services/oms-engine"]
 
 [dependency-groups]
 dev = [
     "pytest>=8.3",
     "mypy>=1.15",
     "ruff>=0.9",
+    "hypothesis>=6.170",
 ]
 
 [tool.ruff]
@@ -21,12 +22,17 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PT", "N"]
 strict = true
 python_version = "3.12"
 plugins = ["pydantic.mypy"]
-files = ["packages/sdk-python/src", "packages/sdk-python/tests"]
+files = [
+    "packages/sdk-python/src",
+    "packages/sdk-python/tests",
+    "services/oms-engine/src",
+    "services/oms-engine/tests",
+]
 
 [[tool.mypy.overrides]]
 module = ["pyarrow", "pyarrow.*", "duckdb", "duckdb.*"]
 ignore_missing_imports = true
 
 [tool.ruff.lint.isort]
-known-first-party = ["quantterminal"]
+known-first-party = ["quantterminal", "quantterminal_oms"]
 known-local-folder = ["conftest"]
