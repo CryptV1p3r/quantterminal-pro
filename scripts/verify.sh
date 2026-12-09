@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Runs every verification gate of the monorepo. A step is only "done" when this passes.
+#
+#   bash scripts/verify.sh            # everything
+#   QT_SKIP_E2E=1 bash scripts/verify.sh   # skip Playwright (no Chrome available)
+#
+# Gates: rustfmt, clippy (-D warnings), cargo check --release, cargo test, wasm32 build check,
+# ruff, mypy --strict, pytest (incl. Rust<->DuckDB Parquet round trip), tsc --noEmit, vitest,
+# vite build, Playwright E2E.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+ROOT="$(pwd)"
+
+# Every cargo invocation (including the one pytest makes) shares one flag set and one cache.
+export RUSTFLAGS="-D warnings"
+export QT_REQUIRE_CROSS_LANGUAGE=1
+
+step() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
+
+step "Rust: fmt"
+cargo fmt --all --check
+
+step "Rust: clippy (all targets, warnings are errors)"
+cargo clippy --workspace --all-targets -- -D warnings
+
+step "Rust: cargo check --release"
+cargo check --workspace --release --all-targets
+
+step "Rust: cargo test"
+cargo test --workspace
+
+step "Rust: wasm32 build check (browser feature set)"
+cargo check -p quant-core --target wasm32-unknown-unknown --no-default-features --features wasm
+
+step "Python: sync"
+uv sync --frozen
+
+step "Python: ruff"
+uv run ruff check
+uv run ruff format --check
+
+step "Python: mypy --strict"
+uv run mypy
+
+step "Python: pytest"
+uv run pytest packages/sdk-python
+
+step "TypeScript: install"
+pnpm install --frozen-lockfile
+
+step "TypeScript: tsc --noEmit"
+pnpm -r typecheck
+
+step "TypeScript: vitest"
+pnpm -r test
+
+step "Web: production build"
+pnpm --filter @quantterminal/web build
+
+if [[ "${QT_SKIP_E2E:-0}" == "1" ]]; then
+  step "Web: Playwright E2E skipped (QT_SKIP_E2E=1)"
+else
+  step "Web: Playwright E2E"
+  pnpm --filter @quantterminal/web e2e
+fi
+
+printf '\n\033[1;32mAll gates passed in %s\033[0m\n' "$ROOT"
