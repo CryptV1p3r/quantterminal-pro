@@ -1,0 +1,22 @@
+[project]
+name = "quantterminal"
+version = "0.1.0"
+description = "QuantTerminal Pro Python SDK: canonical primitives and the local DuckDB/Parquet data lake"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic>=2.9,<3",
+    "duckdb>=1.2",
+    "pyarrow>=18",
+]
+
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/quantterminal"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
