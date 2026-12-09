@@ -91,12 +91,15 @@ class Engine:
         clock: Callable[[], int] = now_ms,
         retry: RetryPolicy | None = None,
         quiet_save_ms: int = 1000,
+        audit_s: float | None = 30.0,
     ) -> None:
         self.store = store
         self.venues = dict(venues)
         self.clock = clock
         self.retry = retry or RetryPolicy()
         self.quiet_save_ms = quiet_save_ms
+        self.audit_s = audit_s
+        self._audit: asyncio.Task[None] | None = None
         self.atr = AtrFeed()
         self._brackets: dict[str, ManagedBracket] = {}
         self._by_client: dict[str, str] = {}
@@ -125,12 +128,27 @@ class Engine:
             await self._watch_market(b)
             for order in b.working_orders():
                 self._schedule_resync(b.order_id, order.client_id, delay=0.0)
+        if self.audit_s:
+            self._audit = asyncio.get_running_loop().create_task(self._audit_loop(self.audit_s))
+
+    async def _audit_loop(self, every_s: float) -> None:
+        """Looks every working order up again now and then: a venue stream that dropped a
+        message (a reconnect, a missed fill) is caught up within ``audit_s``."""
+        while True:
+            await asyncio.sleep(every_s)
+            for b in list(self._brackets.values()):
+                for order in b.working_orders():
+                    if order.status != "INTENT" or order.client_id not in self._attempts:
+                        self._schedule_resync(b.order_id, order.client_id, delay=0.0)
 
     async def stop(self) -> None:
         """Flushes bookkeeping, stops retries and outboxes, disconnects venues. Resting orders
         (and the server-side logic's durable state) stay as they are."""
         self._flush_quiet()
         tasks = [*self._retries.values(), *self._workers.values()]
+        if self._audit is not None:
+            tasks.append(self._audit)
+            self._audit = None
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

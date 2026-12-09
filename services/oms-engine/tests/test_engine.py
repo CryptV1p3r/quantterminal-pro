@@ -472,3 +472,28 @@ async def test_preview_goes_to_the_venue(tmp_path: Path) -> None:
     assert preview.expected_avg_price == 100.5
     assert preview.slippage_bps == pytest.approx(0.5 / 100.0 * 10_000)
     await engine.stop()
+
+
+async def test_audit_catches_a_fill_the_stream_dropped(tmp_path: Path) -> None:
+    clock = Clock()
+    paper = paper_venue(clock, tmp_path)
+    market = Market(paper, clock)
+    engine = Engine(
+        Store(tmp_path / "oms.sqlite"), {"paper": paper}, clock=clock, retry=FAST, audit_s=0.02
+    )
+    await engine.start()
+    await market.quote(99.5, 100.5)
+    await engine.submit(bracket_order(), BracketPolicy())
+    await settle(engine, paper)
+    sink = paper._sink
+    paper._sink = None  # the stream drops out for a moment
+    await market.trade(100.0)
+    paper._sink = sink
+    assert engine.get("b1").state == "ENTRY_SUBMITTED"
+    for _ in range(50):
+        await asyncio.sleep(0.01)
+        if engine.get("b1").state == "BRACKETS_ACTIVE":
+            break
+    await settle(engine, paper)
+    assert engine.get("b1").state == "BRACKETS_ACTIVE"
+    await engine.stop()
