@@ -1,0 +1,22 @@
+{
+  "name": "@quantterminal/sdk",
+  "version": "0.1.0",
+  "description": "QuantTerminal Pro TypeScript SDK: canonical primitives, wire format, validation and DuckDB schema",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.2"
+  }
+}
