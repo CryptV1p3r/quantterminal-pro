@@ -5,11 +5,12 @@
 #   QT_SKIP_E2E=1 bash scripts/verify.sh   # skip Playwright (no Chrome available)
 #
 # Gates: rustfmt, clippy (-D warnings), cargo check --release, cargo test, wasm32 build check,
-# indicator reference fixtures reproducible from TA-Lib,
-# ruff, mypy --strict, pytest (incl. Rust<->DuckDB Parquet and TypeScript<->Python interchange
-# round trips), wasm-bindgen build, tsc --noEmit, vitest (incl. WASM-vs-reference parity and the
-# TypeScript lake), pinned DuckDB-WASM extensions, vite build, Playwright E2E (incl. the browser
-# lake: OPFS persistence, offline extensions, CSV/Parquet/Arrow downloads and imports).
+# indicator reference fixtures reproducible from TA-Lib, ruff, mypy --strict, pytest (incl. the
+# PyO3 indicator engine against the references, Rust<->DuckDB Parquet and TypeScript<->Python
+# interchange round trips), wasm-bindgen build, napi-rs addon build, tsc --noEmit, vitest (incl.
+# WASM and native-addon parity with the references and with each other, and the TypeScript
+# lake), pinned DuckDB-WASM extensions, vite build, Playwright E2E (incl. the browser lake: OPFS
+# persistence, offline extensions, CSV/Parquet/Arrow downloads and imports).
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -59,6 +60,9 @@ uv run pytest packages/sdk-python
 
 step "WASM: build JS bindings for packages/quant-wasm"
 bash scripts/build-wasm.sh
+
+step "Node: build the native addon for packages/quant-node (napi-rs)"
+bash scripts/build-node.sh
 
 step "TypeScript: tsc --noEmit"
 pnpm -r typecheck

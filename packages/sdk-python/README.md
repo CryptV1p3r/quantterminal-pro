@@ -40,4 +40,22 @@ quantterminal export lake.duckdb normalized_bars out/bars --format arrow \
 quantterminal import lake.duckdb normalized_bars out/bars
 ```
 
+## Indicators
+
+`quantterminal.indicators` runs the Rust indicator engine (`crates/quant-core`, through the
+PyO3 extension `quantterminal-core`) on Arrow bars: the same 91 chart indicators, with the same
+numbers, as the browser chart. Prices are read from Arrow's buffers without a copy.
+
+```python
+from quantterminal import indicators
+
+bars = lake.bars("BTC-USDT-PERP", "binance", "1h", start_ms, end_ms)  # one series, oldest first
+rsi = indicators.compute("rsi", bars, period=14)[0].values  # float64, NaN in warm-up
+upper, middle, lower = indicators.compute("bbands", bars, period=20, multiplier=2.0)
+[spec["id"] for spec in indicators.catalog()]  # parameters, outputs, ...
+```
+
+`uv sync` compiles the extension (Rust toolchain required) and rebuilds it when the Rust
+sources change.
+
 Run the tests from the repository root with `uv run pytest packages/sdk-python`.

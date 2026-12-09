@@ -9,6 +9,7 @@ resolution-markers = [
 [manifest]
 members = [
     "quantterminal",
+    "quantterminal-core",
 ]
 
 [manifest.dependency-groups]
@@ -525,6 +526,7 @@ dependencies = [
     { name = "duckdb" },
     { name = "pyarrow" },
     { name = "pydantic" },
+    { name = "quantterminal-core" },
 ]
 
 [package.metadata]
@@ -532,7 +534,19 @@ requires-dist = [
     { name = "duckdb", specifier = ">=1.2" },
     { name = "pyarrow", specifier = ">=18" },
     { name = "pydantic", specifier = ">=2.9,<3" },
+    { name = "quantterminal-core", editable = "crates/quant-py" },
 ]
+
+[[package]]
+name = "quantterminal-core"
+version = "0.1.0"
+source = { editable = "crates/quant-py" }
+dependencies = [
+    { name = "pyarrow" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "pyarrow", specifier = ">=18" }]
 
 [[package]]
 name = "ruff"

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/quant-core"]
+members = ["crates/quant-core", "crates/quant-py", "crates/quant-node"]
 
 [workspace.package]
 version = "0.1.0"

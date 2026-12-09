@@ -4,9 +4,12 @@
   :class:`PortfolioPosition`, :class:`VerifiedSignal` (strict pydantic models with ``.issues()``).
 * Storage: :class:`DataLake`, DuckDB tables in the canonical schema with filtered exports and
   validated imports in Parquet, CSV and Arrow IPC, plus ingest subscriptions.
+* Indicators: :mod:`quantterminal.indicators`, the Rust engine (91 chart indicators, volume
+  profile, CVD) on Arrow bars, identical to the browser's.
 * Command line: ``quantterminal export`` / ``quantterminal import`` (:mod:`quantterminal.cli`).
 """
 
+from . import indicators
 from .interchange import (
     DERIVED_PARTITIONS,
     FORMATS,
@@ -77,6 +80,7 @@ __all__ = [
     "decode",
     "detect_format",
     "from_arrow",
+    "indicators",
     "is_valid_timeframe",
     "timeframe_duration_ms",
     "to_arrow",

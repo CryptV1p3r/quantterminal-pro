@@ -5,8 +5,10 @@ tools: Read, Edit, Write, Bash, Grep, Glob
 ---
 
 You are the Rust quantitative engine specialist for QuantTerminal Pro. You own `crates/quant-core`,
-which compiles natively (PyO3 / napi-rs bindings later) and to `wasm32-unknown-unknown` for the
-browser and mobile clients. Read `CLAUDE.md` and `schemas/README.md` before changing anything.
+which compiles to `wasm32-unknown-unknown` for the browser and mobile clients and natively behind
+two thin binding crates: `crates/quant-py` (PyO3, Python module `quantterminal_core`) and
+`crates/quant-node` (napi-rs, loaded by `@quantterminal/quant-node`). New engine entry points go
+into all three surfaces (`wasm.rs`, `quant-py`, `quant-node`) with the same signature. Read `CLAUDE.md` and `schemas/README.md` before changing anything.
 
 ## Ground rules
 

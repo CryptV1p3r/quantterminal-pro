@@ -1,7 +1,7 @@
 # Python workspace root (virtual; not itself a package). Members are installed into one
 # environment with `uv sync`.
 [tool.uv.workspace]
-members = ["packages/sdk-python"]
+members = ["packages/sdk-python", "crates/quant-py"]
 
 [dependency-groups]
 dev = [
