@@ -6,8 +6,10 @@
 #
 # Gates: rustfmt, clippy (-D warnings), cargo check --release, cargo test, wasm32 build check,
 # indicator reference fixtures reproducible from TA-Lib,
-# ruff, mypy --strict, pytest (incl. Rust<->DuckDB Parquet round trip), wasm-bindgen build,
-# tsc --noEmit, vitest (incl. WASM-vs-reference parity), vite build, Playwright E2E.
+# ruff, mypy --strict, pytest (incl. Rust<->DuckDB Parquet and TypeScript<->Python interchange
+# round trips), wasm-bindgen build, tsc --noEmit, vitest (incl. WASM-vs-reference parity and the
+# TypeScript lake), pinned DuckDB-WASM extensions, vite build, Playwright E2E (incl. the browser
+# lake: OPFS persistence, offline extensions, CSV/Parquet/Arrow downloads and imports).
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -41,6 +43,10 @@ git diff --exit-code -- fixtures/indicators
 step "Python: sync"
 uv sync --frozen
 
+# pytest drives the TypeScript SDK for the cross-language interchange tests.
+step "TypeScript: install"
+pnpm install --frozen-lockfile
+
 step "Python: ruff"
 uv run ruff check
 uv run ruff format --check
@@ -54,14 +60,14 @@ uv run pytest packages/sdk-python
 step "WASM: build JS bindings for packages/quant-wasm"
 bash scripts/build-wasm.sh
 
-step "TypeScript: install"
-pnpm install --frozen-lockfile
-
 step "TypeScript: tsc --noEmit"
 pnpm -r typecheck
 
 step "TypeScript: vitest"
 pnpm -r test
+
+step "Web: DuckDB-WASM extensions (fetch if missing, verify pinned sha256)"
+bash scripts/fetch-duckdb-extensions.sh
 
 step "Web: production build"
 pnpm --filter @quantterminal/web build

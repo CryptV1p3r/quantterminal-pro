@@ -39,6 +39,12 @@ jobs:
           node-version: 22
           cache: pnpm
 
+      # Pinned by sha256 in apps/web/duckdb-extensions.lock.json; verify.sh re-checks every file.
+      - uses: actions/cache@v4
+        with:
+          path: apps/web/public/duckdb-extensions
+          key: duckdb-extensions-${{ hashFiles('apps/web/duckdb-extensions.lock.json') }}
+
       - name: Verify all gates
         run: bash scripts/verify.sh
         env:

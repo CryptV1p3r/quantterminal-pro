@@ -10,6 +10,9 @@ importers:
 
   apps/web:
     dependencies:
+      '@duckdb/duckdb-wasm':
+        specifier: 1.33.1-dev129.0
+        version: 1.33.1-dev129.0
       '@quantterminal/quant-wasm':
         specifier: workspace:*
         version: link:../../packages/quant-wasm

@@ -61,10 +61,22 @@ Exports and reads take the same filters, combined with AND: `symbols` and `venue
 an empty list matches nothing), `start_ms <= time < end_ms` on the time column above (epoch
 milliseconds), and a SQL `where` predicate with `?` parameters.
 
+## TypeScript and the browser
+
+The TypeScript lake (`DataLake.export` / `importFile` / `readFile` in `@quantterminal/sdk`, on
+native DuckDB via `@quantterminal/sdk/node` or DuckDB-WASM via `@quantterminal/sdk/duckdb-wasm`)
+works on single files held in memory: it returns `{ fileName, mimeType, rows, bytes }` and takes
+bytes back, so partitioned (directory) exports come from the Python SDK. Its Arrow IPC is written by
+apache-arrow and is uncompressed only; Parquet and CSV support the same codecs as Python. Filters
+use camelCase (`startMs`, `endMs`). For the same rows, the TypeScript and Python CSV exports are
+byte-identical, and each SDK loads the other's Parquet, CSV and Arrow files (pytest checks both
+directions).
+
 ## Safety
 
 * Exports are written to a hidden sibling (`.name.qt-<id>.tmp`) and moved into place, so a failed
   export leaves nothing behind. An existing destination is replaced only on request, and a
   directory only if it holds nothing but hive directories of data files.
 * Imports refuse files stamped as another primitive or another schema version, and by default
-  validate every row against the full rule set before anything is stored.
+  validate every row against the full rule set before anything is stored. A rejected file stores
+  nothing.

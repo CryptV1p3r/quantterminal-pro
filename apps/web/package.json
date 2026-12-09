@@ -4,14 +4,16 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "vite build",
+    "extensions": "bash ../../scripts/fetch-duckdb-extensions.sh",
+    "dev": "pnpm run extensions && vite",
+    "build": "pnpm run extensions && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
     "e2e": "playwright test"
   },
   "dependencies": {
+    "@duckdb/duckdb-wasm": "1.33.1-dev129.0",
     "@quantterminal/quant-wasm": "workspace:*",
     "@quantterminal/sdk": "workspace:*",
     "lightweight-charts": "5.3.0",

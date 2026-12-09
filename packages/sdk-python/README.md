@@ -14,11 +14,18 @@ with DataLake("lake.duckdb") as lake:
     lake.ingest([NormalizedBar.model_validate(raw) for raw in rows])
 
     # Filtered exports: one file, or a hive-partitioned directory.
-    lake.export("normalized_bars", "bars.csv.gz", format="csv", symbols=["BTC-USDT-PERP"],
-                start_ms=1733702400000, end_ms=1733788800000)
+    lake.export(
+        "normalized_bars",
+        "bars.csv.gz",
+        format="csv",
+        symbols=["BTC-USDT-PERP"],
+        start_ms=1733702400000,
+        end_ms=1733788800000,
+    )
     lake.export("normalized_ticks", "ticks", format="parquet", partition_by=["venue", "date"])
-    lake.export("bracket_orders", "orders.arrow", format="arrow", where="venue = ?",
-                params=["binance"])
+    lake.export(
+        "bracket_orders", "orders.arrow", format="arrow", where="venue = ?", params=["binance"]
+    )
 
     # Imports validate every row first; files of another primitive are refused.
     lake.import_file("normalized_bars", "binance-klines.csv")

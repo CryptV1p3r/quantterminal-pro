@@ -11,6 +11,7 @@ import { TABLE_CONTRACTS, createTableSql, type DuckType } from '../schema/column
 import { validate, type Issue } from '../validation.ts';
 import { checkMetadata, toArrowIpc, wireRowsFromArrow } from './arrow.ts';
 import { firstValue, toCount, type LakeEngine, type SqlRow } from './engine.ts';
+import { COMPRESSIONS, CSV_SUFFIX, DEFAULT_COMPRESSION, EXPORT_FORMATS, MIME, csvCompressionOf, detectFormat, type ExportFormat } from './formats.ts';
 import {
   canonicalProjection,
   columnNames,
@@ -28,23 +29,7 @@ import {
   type SqlValue,
 } from './sql.ts';
 
-export type ExportFormat = 'parquet' | 'csv' | 'arrow';
-export const EXPORT_FORMATS: readonly ExportFormat[] = ['parquet', 'csv', 'arrow'];
 export type IngestSource = 'ingest' | ExportFormat;
-
-export const COMPRESSIONS: Record<ExportFormat, readonly string[]> = {
-  parquet: ['zstd', 'snappy', 'gzip', 'uncompressed'],
-  csv: ['uncompressed', 'gzip', 'zstd'],
-  // apache-arrow (JS) writes uncompressed IPC only; compressed exports come from the Python SDK.
-  arrow: ['uncompressed'],
-};
-const DEFAULT_COMPRESSION: Record<ExportFormat, string> = { parquet: 'zstd', csv: 'uncompressed', arrow: 'uncompressed' };
-const CSV_SUFFIX: Record<string, string> = { uncompressed: '.csv', gzip: '.csv.gz', zstd: '.csv.zst' };
-const MIME: Record<ExportFormat, string> = {
-  parquet: 'application/vnd.apache.parquet',
-  csv: 'text/csv',
-  arrow: 'application/vnd.apache.arrow.file',
-};
 
 export interface ExportOptions extends Filters {
   format?: ExportFormat;
@@ -113,22 +98,6 @@ export class CsvDecodeError extends Error {
     );
     this.name = 'CsvDecodeError';
   }
-}
-
-/** Format of a file name by suffix, as in the Python SDK. */
-export function detectFormat(fileName: string): ExportFormat {
-  const name = fileName.toLowerCase();
-  if (name.endsWith('.parquet') || name.endsWith('.pq')) return 'parquet';
-  if (Object.values(CSV_SUFFIX).some((suffix) => name.endsWith(suffix))) return 'csv';
-  if (['.arrow', '.arrows', '.feather', '.ipc'].some((suffix) => name.endsWith(suffix))) return 'arrow';
-  throw new RangeError(`${fileName}: cannot tell the format from the name; pass format explicitly`);
-}
-
-function csvCompressionOf(fileName: string): string {
-  const name = fileName.toLowerCase();
-  if (name.endsWith('.csv.gz')) return 'gzip';
-  if (name.endsWith('.csv.zst')) return 'zstd';
-  return 'uncompressed';
 }
 
 /** Complete wire record: every column and nested member present, `null` when absent. */

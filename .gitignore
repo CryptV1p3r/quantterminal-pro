@@ -31,3 +31,4 @@ __pycache__/
 .DS_Store
 .idea/
 .vscode/
+apps/web/public/duckdb-extensions/

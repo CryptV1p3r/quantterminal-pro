@@ -60,8 +60,23 @@ export function loadBars(text: string): LoadResult {
     series.set(bar.ts_open, bar);
     groups.set(key, series);
   });
-  const series = [...groups.entries()]
+  return { series: sortedSeries(groups), rejected };
+}
+
+function sortedSeries(groups: Map<string, Map<number, NormalizedBar>>): BarSeries[] {
+  return [...groups.entries()]
     .map(([key, byTime]) => ({ key, bars: [...byTime.values()].sort((a, b) => a.ts_open - b.ts_open) }))
     .sort((a, b) => a.key.localeCompare(b.key));
-  return { series, rejected };
+}
+
+/** Groups already validated bars (for example from the lake) into series; later duplicates win. */
+export function groupSeries(bars: readonly NormalizedBar[]): BarSeries[] {
+  const groups = new Map<string, Map<number, NormalizedBar>>();
+  for (const bar of bars) {
+    const key = seriesKey(bar);
+    const series = groups.get(key) ?? new Map<number, NormalizedBar>();
+    series.set(bar.ts_open, bar);
+    groups.set(key, series);
+  }
+  return sortedSeries(groups);
 }

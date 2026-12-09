@@ -17,5 +17,6 @@ export * from './validation.ts';
 export * from './schema/columns.ts';
 export * from './lake/sql.ts';
 export * from './lake/engine.ts';
+export * from './lake/formats.ts';
 export * from './lake/arrow.ts';
 export * from './lake/lake.ts';
