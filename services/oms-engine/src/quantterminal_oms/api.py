@@ -33,9 +33,11 @@ from .domain import (
     VenueOrder,
 )
 from .engine import Engine, UnknownVenueError
+from .keys import DelegatedKey, KeyVault, VaultError
 from .machine import InvalidRequestError, ManagedBracket
 from .store import UnknownBracketError
 from .venues.base import BookLevel, ExecutionPreview, OrderBook, PreviewRequest, VenueConfigError
+from .venues.hyperliquid import HyperliquidAgents
 from .venues.paper import PaperVenue
 
 # -- request and response models ------------------------------------------------------------------
@@ -142,6 +144,50 @@ class TradeIn(_Body):
     ts: int
 
 
+class AgentIn(_Body):
+    account_id: str
+    master_address: str = Field(pattern=r"^0x[0-9a-fA-F]{40}$")
+    valid_days: int = Field(default=30, ge=1, le=180)
+    signature_chain_id: int = 42161
+    name: str = Field(default="quantterminal", pattern=r"^[A-Za-z0-9_-]{1,16}$")
+
+
+class SignatureIn(_Body):
+    r: str
+    s: str
+    v: int
+
+
+class ApprovalIn(_Body):
+    signature: SignatureIn
+
+
+class KeyView(BaseModel):
+    """A delegated key's public facts. The key itself never leaves the vault."""
+
+    venue: str
+    account_id: str
+    address: str
+    master_address: str
+    status: str
+    created_at: int
+    valid_until: int | None
+    label: str
+
+    @classmethod
+    def of(cls, key: DelegatedKey) -> KeyView:
+        return cls(
+            venue=key.venue,
+            account_id=key.account_id,
+            address=key.address,
+            master_address=key.master_address,
+            status=key.status,
+            created_at=key.created_at,
+            valid_until=key.valid_until,
+            label=key.label,
+        )
+
+
 class BracketView(BaseModel):
     """A bracket as clients see it: the canonical order plus how far it has got."""
 
@@ -206,8 +252,16 @@ def _authorizer(token: str | None) -> Callable[[str | None, str | None], bool]:
 # -- application ----------------------------------------------------------------------------------
 
 
-def create_app(engine: Engine, *, token: str | None = None, manage_engine: bool = True) -> FastAPI:
-    """The API over ``engine``. With ``manage_engine`` the app starts and stops the engine."""
+def create_app(
+    engine: Engine,
+    *,
+    token: str | None = None,
+    manage_engine: bool = True,
+    vault: KeyVault | None = None,
+    hyperliquid: HyperliquidAgents | None = None,
+) -> FastAPI:
+    """The API over ``engine``. With ``manage_engine`` the app starts and stops the engine.
+    ``vault`` and ``hyperliquid`` enable the delegated-key routes."""
     allowed = _authorizer(token)
 
     @asynccontextmanager
@@ -240,6 +294,10 @@ def create_app(engine: Engine, *, token: str | None = None, manage_engine: bool 
     @app.exception_handler(UnknownVenueError)
     async def _unknown_venue(_: Request, error: UnknownVenueError) -> JSONResponse:
         return JSONResponse({"detail": f"unknown venue {error.args[0]}"}, status_code=404)
+
+    @app.exception_handler(VaultError)
+    async def _vault(_: Request, error: VaultError) -> JSONResponse:
+        return JSONResponse({"detail": str(error)}, status_code=400)
 
     @app.exception_handler(VenueConfigError)
     async def _venue_config(_: Request, error: VenueConfigError) -> JSONResponse:
@@ -370,6 +428,49 @@ def create_app(engine: Engine, *, token: str | None = None, manage_engine: bool 
     @router.post("/v1/venues/{venue}/market/{symbol}/trade", status_code=204)
     async def feed_trade(venue: str, symbol: str, body: TradeIn) -> None:
         await paper(venue).on_trade(symbol, body.price, body.size, body.aggressor, body.ts)
+
+    def agents() -> HyperliquidAgents:
+        if hyperliquid is None:
+            raise HTTPException(404, "Hyperliquid is not configured")
+        return hyperliquid
+
+    @router.post("/v1/dex/hyperliquid/agents", status_code=201)
+    async def new_agent(body: AgentIn) -> dict[str, Any]:
+        """Creates an agent key and returns the EIP-712 message the master wallet signs."""
+        approval = agents().prepare(
+            body.account_id,
+            body.master_address,
+            name=body.name,
+            valid_days=body.valid_days,
+            signature_chain_id=body.signature_chain_id,
+        )
+        return {
+            "account_id": approval.account_id,
+            "master_address": approval.master_address,
+            "agent_address": approval.agent_address,
+            "valid_until": approval.valid_until,
+            "typed_data": approval.typed_data,
+        }
+
+    @router.post("/v1/dex/hyperliquid/agents/{agent_address}/approve")
+    async def approve_agent(agent_address: str, body: ApprovalIn) -> KeyView:
+        key = await agents().approve(agent_address, body.signature.model_dump())
+        return KeyView.of(key)
+
+    @router.get("/v1/dex/keys")
+    async def delegated_keys(venue: str | None = None) -> list[KeyView]:
+        if vault is None:
+            return []
+        return [KeyView.of(k) for k in vault.keys(venue)]
+
+    @router.post("/v1/dex/keys/{venue}/{account_id}/{address}/revoke")
+    async def revoke_key(venue: str, account_id: str, address: str) -> KeyView:
+        """Stops using a key here. Revoke it at the venue too (Hyperliquid: approve a new
+        agent under the same name; dYdX: remove the authenticator)."""
+        if vault is None:
+            raise HTTPException(404, "no key vault is configured")
+        vault.set_status(venue, account_id, address, "REVOKED")
+        return KeyView.of(vault.get(venue, account_id, address))
 
     app.include_router(router)
 
