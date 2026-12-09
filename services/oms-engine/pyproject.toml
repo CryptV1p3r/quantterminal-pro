@@ -8,6 +8,12 @@ dependencies = [
     "fastapi>=0.166,<1",
     "uvicorn>=0.56,<1",
     "httpx>=0.29,<1",
+    "websockets>=15",
+    "cryptography>=46",
+    "eth-account>=0.13,<0.14",
+    "hyperliquid-python-sdk>=0.24,<0.25",
+    "ccxt>=4.5.97,<5",
+    "ib-async>=3.1,<4",
 ]
 
 [project.scripts]

@@ -1,0 +1,417 @@
+"""HTTP and WebSocket API of the OMS (FastAPI).
+
+Every route needs ``Authorization: Bearer <token>`` when the server has a token; without one the
+server only answers loopback clients, so a local workstation runs with no setup and nothing is
+exposed on the network by accident. The stream also accepts the token as ``?token=``, since
+browsers cannot set headers on WebSocket requests.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hmac
+import ipaddress
+import uuid
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, WebSocket, status
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
+
+from quantterminal import BracketOrder, PortfolioPosition
+
+from . import __version__
+from .domain import (
+    BracketPolicy,
+    CancelRequested,
+    FlattenRequested,
+    Side,
+    StopMoveRequested,
+    TargetMoveRequested,
+    VenueOrder,
+)
+from .engine import Engine, UnknownVenueError
+from .machine import InvalidRequestError, ManagedBracket
+from .store import UnknownBracketError
+from .venues.base import BookLevel, ExecutionPreview, OrderBook, PreviewRequest, VenueConfigError
+from .venues.paper import PaperVenue
+
+# -- request and response models ------------------------------------------------------------------
+
+
+class _Body(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class TakeProfitIn(_Body):
+    leg_id: str | None = None
+    target_price: float
+    qty_fraction: float = Field(gt=0, le=1)
+
+
+class TrailingIn(_Body):
+    trail_type: Literal["PERCENT", "ABSOLUTE"]
+    trail_value: float = Field(gt=0)
+    activation_price: float | None = None
+
+
+class StopLossIn(_Body):
+    stop_price: float
+    trigger_type: Literal["MARKET", "LIMIT"] = "MARKET"
+    limit_price: float | None = None
+    trailing_config: TrailingIn | None = None
+
+
+class BracketIn(_Body):
+    """A new bracket. Ids default to fresh UUIDs and the creation time to now."""
+
+    order_id: str | None = None
+    parent_id: str | None = None
+    oco_group_id: str | None = None
+    account_id: str
+    venue: str
+    symbol: str
+    side: Side
+    entry_type: Literal["MARKET", "LIMIT", "STOP_LIMIT"]
+    entry_price: float
+    qty: float = Field(gt=0)
+    take_profit_legs: list[TakeProfitIn] = Field(min_length=1)
+    stop_loss_leg: StopLossIn
+    policy: BracketPolicy = Field(default_factory=BracketPolicy)
+
+    def to_order(self, now: int) -> BracketOrder:
+        order_id = self.order_id or uuid.uuid4().hex
+        stop = self.stop_loss_leg.model_dump(exclude_none=True)
+        return BracketOrder.model_validate(
+            {
+                "order_id": order_id,
+                "parent_id": self.parent_id,
+                "oco_group_id": self.oco_group_id or order_id,
+                "account_id": self.account_id,
+                "venue": self.venue,
+                "symbol": self.symbol,
+                "side": self.side,
+                "entry_type": self.entry_type,
+                "entry_price": self.entry_price,
+                "qty": self.qty,
+                "take_profit_legs": [
+                    {
+                        "leg_id": leg.leg_id or f"tp{i + 1}",
+                        "target_price": leg.target_price,
+                        "qty_fraction": leg.qty_fraction,
+                        "status": "PENDING",
+                    }
+                    for i, leg in enumerate(self.take_profit_legs)
+                ],
+                "stop_loss_leg": {**stop, "status": "PENDING"},
+                "state_machine_status": "IDLE",
+                "created_at": now,
+            }
+        )
+
+
+class StopIn(_Body):
+    stop_price: float
+
+
+class TargetIn(_Body):
+    target_price: float
+
+
+class PreviewIn(_Body):
+    venue: str
+    account_id: str
+    symbol: str
+    side: Side
+    qty: float = Field(gt=0)
+    limit_price: float | None = None
+
+
+class BookIn(_Body):
+    bids: list[tuple[float, float]]
+    asks: list[tuple[float, float]]
+    ts: int = 0
+
+
+class TradeIn(_Body):
+    price: float = Field(gt=0)
+    size: float = Field(gt=0)
+    aggressor: Side
+    ts: int
+
+
+class BracketView(BaseModel):
+    """A bracket as clients see it: the canonical order plus how far it has got."""
+
+    order: dict[str, Any]
+    policy: BracketPolicy
+    state: str
+    terminal: bool
+    position: float
+    entry_avg: float | None
+    realized_pnl: float
+    fees: float
+    last_price: float | None
+    close_reason: str | None
+    alerts: list[str]
+    orders: list[VenueOrder]
+    updated_at: int
+
+    @classmethod
+    def of(cls, b: ManagedBracket) -> BracketView:
+        p = b.progress
+        return cls(
+            order=b.order.model_dump(mode="json"),
+            policy=b.policy,
+            state=b.state,
+            terminal=b.terminal,
+            position=p.position,
+            entry_avg=p.entry_avg,
+            realized_pnl=p.realized_pnl,
+            fees=p.fees,
+            last_price=p.last_price,
+            close_reason=p.close_reason,
+            alerts=list(p.alerts),
+            orders=list(b.orders.values()),
+            updated_at=b.updated_at,
+        )
+
+
+# -- authentication -------------------------------------------------------------------------------
+
+
+def _loopback(host: str | None) -> bool:
+    if host is None:
+        return False
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return host == "localhost"
+
+
+def _authorizer(token: str | None) -> Callable[[str | None, str | None], bool]:
+    def allowed(header: str | None, host: str | None) -> bool:
+        if token is None:
+            return _loopback(host)
+        if header is None:
+            return False
+        scheme, _, given = header.partition(" ")
+        return scheme.lower() == "bearer" and hmac.compare_digest(given.encode(), token.encode())
+
+    return allowed
+
+
+# -- application ----------------------------------------------------------------------------------
+
+
+def create_app(engine: Engine, *, token: str | None = None, manage_engine: bool = True) -> FastAPI:
+    """The API over ``engine``. With ``manage_engine`` the app starts and stops the engine."""
+    allowed = _authorizer(token)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        if manage_engine:
+            await engine.start()
+        try:
+            yield
+        finally:
+            if manage_engine:
+                await engine.stop()
+
+    app = FastAPI(title="QuantTerminal OMS", version=__version__, lifespan=lifespan)
+
+    async def authorized(request: Request) -> None:
+        host = request.client.host if request.client else None
+        if not allowed(request.headers.get("authorization"), host):
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "missing or invalid bearer token")
+
+    router = APIRouter(dependencies=[Depends(authorized)])
+
+    @app.exception_handler(InvalidRequestError)
+    async def _invalid(_: Request, error: InvalidRequestError) -> JSONResponse:
+        return JSONResponse({"detail": str(error)}, status_code=422)
+
+    @app.exception_handler(UnknownBracketError)
+    async def _unknown(_: Request, error: UnknownBracketError) -> JSONResponse:
+        return JSONResponse({"detail": f"unknown bracket {error.args[0]}"}, status_code=404)
+
+    @app.exception_handler(UnknownVenueError)
+    async def _unknown_venue(_: Request, error: UnknownVenueError) -> JSONResponse:
+        return JSONResponse({"detail": f"unknown venue {error.args[0]}"}, status_code=404)
+
+    @app.exception_handler(VenueConfigError)
+    async def _venue_config(_: Request, error: VenueConfigError) -> JSONResponse:
+        return JSONResponse({"detail": str(error)}, status_code=400)
+
+    @router.get("/health")
+    async def health() -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "version": __version__,
+            "venues": sorted(engine.venues),
+            "active_brackets": len(engine.active()),
+            "journal_mode": engine.store.pragma("journal_mode"),
+        }
+
+    @router.post("/v1/brackets", status_code=201)
+    async def submit(body: BracketIn) -> BracketView:
+        b = await engine.submit(body.to_order(engine.clock()), body.policy)
+        return BracketView.of(engine.get(b.order_id))
+
+    @router.get("/v1/brackets")
+    async def brackets(
+        account_id: str | None = None,
+        state: str | None = None,
+        active: bool = False,
+        limit: Annotated[int, Query(ge=1, le=1000)] = 200,
+    ) -> list[BracketView]:
+        if active:
+            found = [
+                b
+                for b in engine.active()
+                if (account_id is None or b.order.account_id == account_id)
+                and (state is None or b.state == state)
+            ]
+        else:
+            found = engine.store.brackets(account_id=account_id, state=state, limit=limit)
+            found = [engine.get(b.order_id) for b in found]
+        return [BracketView.of(b) for b in found]
+
+    @router.get("/v1/brackets/{order_id}")
+    async def bracket(order_id: str) -> BracketView:
+        return BracketView.of(engine.get(order_id))
+
+    @router.get("/v1/brackets/{order_id}/journal")
+    async def journal(order_id: str) -> list[dict[str, Any]]:
+        engine.get(order_id)
+        return [
+            {
+                "seq": j.seq,
+                "ts": j.ts,
+                "event": None if j.event is None else j.event.model_dump(mode="json"),
+                "commands": [c.model_dump(mode="json") for c in j.commands],
+            }
+            for j in engine.store.journal(order_id)
+        ]
+
+    @router.post("/v1/brackets/{order_id}/cancel")
+    async def cancel(order_id: str) -> BracketView:
+        b = await engine.request(CancelRequested(ts=engine.clock(), order_id=order_id))
+        return BracketView.of(b)
+
+    @router.post("/v1/brackets/{order_id}/flatten")
+    async def flatten(order_id: str) -> BracketView:
+        b = await engine.request(FlattenRequested(ts=engine.clock(), order_id=order_id))
+        return BracketView.of(b)
+
+    @router.patch("/v1/brackets/{order_id}/stop")
+    async def move_stop(order_id: str, body: StopIn) -> BracketView:
+        event = StopMoveRequested(ts=engine.clock(), order_id=order_id, stop_price=body.stop_price)
+        return BracketView.of(await engine.request(event))
+
+    @router.patch("/v1/brackets/{order_id}/targets/{leg_id}")
+    async def move_target(order_id: str, leg_id: str, body: TargetIn) -> BracketView:
+        event = TargetMoveRequested(
+            ts=engine.clock(), order_id=order_id, leg_id=leg_id, target_price=body.target_price
+        )
+        return BracketView.of(await engine.request(event))
+
+    @router.post("/v1/accounts/{account_id}/cancel-all")
+    async def cancel_all(account_id: str) -> list[BracketView]:
+        out = []
+        for b in [b for b in engine.active() if b.order.account_id == account_id]:
+            try:
+                out.append(
+                    BracketView.of(
+                        await engine.request(
+                            CancelRequested(ts=engine.clock(), order_id=b.order_id)
+                        )
+                    )
+                )
+            except InvalidRequestError:
+                continue  # already closing
+        return out
+
+    @router.get("/v1/accounts/{account_id}/positions")
+    async def positions(account_id: str, venue: str | None = None) -> list[PortfolioPosition]:
+        return await engine.positions(account_id, venue)
+
+    @router.post("/v1/preview")
+    async def preview(body: PreviewIn) -> ExecutionPreview:
+        request = PreviewRequest(
+            account_id=body.account_id,
+            symbol=body.symbol,
+            side=body.side,
+            qty=body.qty,
+            limit_price=body.limit_price,
+        )
+        return await engine.preview(body.venue, request)
+
+    def paper(name: str) -> PaperVenue:
+        venue = engine.venues.get(name)
+        if venue is None:
+            raise UnknownVenueError(name)
+        if not isinstance(venue, PaperVenue):
+            raise HTTPException(400, f"{name} is not a paper venue")
+        return venue
+
+    @router.post("/v1/venues/{venue}/market/{symbol}/book", status_code=204)
+    async def feed_book(venue: str, symbol: str, body: BookIn) -> None:
+        """Market data for a paper venue: bar and tick replay drive paper trading with it."""
+        book = OrderBook(
+            bids=tuple(BookLevel(p, s) for p, s in body.bids),
+            asks=tuple(BookLevel(p, s) for p, s in body.asks),
+            ts=body.ts,
+        )
+        await paper(venue).on_book(symbol, book)
+
+    @router.post("/v1/venues/{venue}/market/{symbol}/trade", status_code=204)
+    async def feed_trade(venue: str, symbol: str, body: TradeIn) -> None:
+        await paper(venue).on_trade(symbol, body.price, body.size, body.aggressor, body.ts)
+
+    app.include_router(router)
+
+    @app.websocket("/v1/stream")
+    async def stream(socket: WebSocket) -> None:
+        header = socket.headers.get("authorization")
+        query = socket.query_params.get("token")
+        if header is None and query is not None:
+            header = f"Bearer {query}"
+        host = socket.client.host if socket.client else None
+        if not allowed(header, host):
+            await socket.close(code=4401)
+            return
+        await socket.accept()
+        queue: asyncio.Queue[ManagedBracket] = asyncio.Queue(maxsize=10_000)
+
+        def push(b: ManagedBracket) -> None:
+            if queue.full():
+                queue.get_nowait()  # a slow client loses the oldest update, never the newest
+            queue.put_nowait(b)
+
+        unsubscribe = engine.listen(push)
+
+        async def pump() -> None:
+            for b in engine.active():
+                await socket.send_json({"type": "bracket", "data": _json(BracketView.of(b))})
+            while True:
+                b = await queue.get()
+                await socket.send_json({"type": "bracket", "data": _json(BracketView.of(b))})
+
+        sender = asyncio.create_task(pump())
+        try:
+            # Reading is how a disconnect (or server shutdown) is noticed; clients send nothing.
+            while (await socket.receive())["type"] != "websocket.disconnect":
+                continue
+        finally:
+            unsubscribe()
+            sender.cancel()
+            await asyncio.gather(sender, return_exceptions=True)
+
+    return app
+
+
+def _json(view: BracketView) -> dict[str, Any]:
+    return view.model_dump(mode="json")
