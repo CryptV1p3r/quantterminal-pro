@@ -29,6 +29,10 @@ browser and mobile clients. Read `CLAUDE.md` and `schemas/README.md` before chan
 
 - Wilder smoothing (RSI, ATR, ADX) uses alpha = 1/n seeded with the simple mean of the first n.
 - EMA uses alpha = 2/(n+1) seeded with the SMA of the first n values.
+- Chart indicators follow CLAUDE.md "Indicator library": the TA-Lib family reproduces TA-Lib
+  0.8.4 bit-for-bit in spirit (population variance in STDDEV/BBANDS, MACD's aligned fast EMA,
+  ADOSC's first-value seed), every catalog id needs a case in `fixtures/indicators/`, and the
+  fixtures are regenerated, never hand-edited.
 - Sample statistics use n-1 (Bessel) unless the reference definition says otherwise; document it.
 - Annualization factors come from the bar timeframe (`Timeframe::duration_ms`) and the asset
   class session calendar, never a hard-coded 252 for crypto.

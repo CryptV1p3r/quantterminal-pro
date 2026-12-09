@@ -7,11 +7,14 @@
 //! * [`schema`]: Arrow schemas and the DuckDB DDL rendered from them, pinned to
 //!   `schemas/duckdb/001_canonical_primitives.sql` by contract tests.
 //! * [`columnar`]: Arrow `RecordBatch` encode/decode plus zero-copy column views for hot paths.
+//! * [`indicators`]: 91 chart indicators (61 pinned to TA-Lib, 30 TradingView built-ins pinned
+//!   to their published formulas), plus volume profile, CVD and two-series statistics.
 //! * `parquet_io` (feature `parquet`): validated Parquet writer and tolerant reader.
 //! * `wasm` (feature `wasm`): wasm-bindgen exports.
 
 pub mod columnar;
 pub mod error;
+pub mod indicators;
 pub mod primitives;
 pub mod schema;
 mod serde_ext;

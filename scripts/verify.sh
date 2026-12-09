@@ -5,6 +5,7 @@
 #   QT_SKIP_E2E=1 bash scripts/verify.sh   # skip Playwright (no Chrome available)
 #
 # Gates: rustfmt, clippy (-D warnings), cargo check --release, cargo test, wasm32 build check,
+# indicator reference fixtures reproducible from TA-Lib,
 # ruff, mypy --strict, pytest (incl. Rust<->DuckDB Parquet round trip), tsc --noEmit, vitest,
 # vite build, Playwright E2E.
 set -euo pipefail
@@ -32,6 +33,10 @@ cargo test --workspace
 
 step "Rust: wasm32 build check (browser feature set)"
 cargo check -p quant-core --target wasm32-unknown-unknown --no-default-features --features wasm
+
+step "Reference fixtures: regenerate and require no diff"
+uv run --quiet scripts/reference/indicator_fixtures.py
+git diff --exit-code -- fixtures/indicators
 
 step "Python: sync"
 uv sync --frozen

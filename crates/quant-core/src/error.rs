@@ -72,6 +72,10 @@ pub enum CoreError {
     #[error("parquet: {0}")]
     Parquet(#[from] parquet::errors::ParquetError),
 
+    /// An indicator could not be computed.
+    #[error("indicator: {0}")]
+    Indicator(#[from] crate::indicators::IndicatorError),
+
     /// File system failure.
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
