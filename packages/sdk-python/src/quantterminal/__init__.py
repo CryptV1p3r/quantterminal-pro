@@ -2,10 +2,29 @@
 
 * Canonical primitives: :class:`NormalizedBar`, :class:`NormalizedTick`, :class:`BracketOrder`,
   :class:`PortfolioPosition`, :class:`VerifiedSignal` (strict pydantic models with ``.issues()``).
-* Storage: :class:`DataLake`, DuckDB tables plus Parquet import/export in the canonical schema.
+* Storage: :class:`DataLake`, DuckDB tables in the canonical schema with filtered exports and
+  validated imports in Parquet, CSV and Arrow IPC, plus ingest subscriptions.
+* Command line: ``quantterminal export`` / ``quantterminal import`` (:mod:`quantterminal.cli`).
 """
 
-from .lake import DataLake, from_arrow, to_arrow
+from .interchange import (
+    DERIVED_PARTITIONS,
+    FORMATS,
+    TIME_COLUMNS,
+    CsvDecodeError,
+    ExportFormat,
+    ExportResult,
+    detect_format,
+)
+from .lake import (
+    DataLake,
+    Filters,
+    IngestEvent,
+    Selection,
+    Subscription,
+    from_arrow,
+    to_arrow,
+)
 from .primitives import (
     BracketOrder,
     Level2Delta,
@@ -27,9 +46,17 @@ from .validation import InvalidRowError, Issue, IssueCode
 
 __all__ = [
     "ARROW_SCHEMAS",
+    "DERIVED_PARTITIONS",
+    "FORMATS",
     "PRIMARY_KEYS",
+    "TIME_COLUMNS",
     "BracketOrder",
+    "CsvDecodeError",
     "DataLake",
+    "ExportFormat",
+    "ExportResult",
+    "Filters",
+    "IngestEvent",
     "InvalidRowError",
     "Issue",
     "IssueCode",
@@ -39,13 +66,16 @@ __all__ = [
     "PortfolioPosition",
     "Primitive",
     "PrimitiveKind",
+    "Selection",
     "StopLossLeg",
+    "Subscription",
     "TakeProfitLeg",
     "TrailingConfig",
     "VerifiedSignal",
     "canonical_ddl",
     "create_table_sql",
     "decode",
+    "detect_format",
     "from_arrow",
     "is_valid_timeframe",
     "timeframe_duration_ms",

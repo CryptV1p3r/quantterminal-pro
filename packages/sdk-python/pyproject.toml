@@ -1,7 +1,7 @@
 [project]
 name = "quantterminal"
 version = "0.1.0"
-description = "QuantTerminal Pro Python SDK: canonical primitives and the local DuckDB/Parquet data lake"
+description = "QuantTerminal Pro Python SDK: canonical primitives, the local DuckDB data lake, and Parquet/CSV/Arrow export"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
@@ -9,6 +9,9 @@ dependencies = [
     "duckdb>=1.2",
     "pyarrow>=18",
 ]
+
+[project.scripts]
+quantterminal = "quantterminal.cli:main"
 
 [build-system]
 requires = ["hatchling>=1.25"]
