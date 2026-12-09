@@ -1,0 +1,31 @@
+# Rust
+/target/
+
+# Node
+node_modules/
+dist/
+*.tsbuildinfo
+test-results/
+playwright-report/
+blob-report/
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local data lake and DuckDB files (never commit market data or account state)
+/data/
+*.duckdb
+*.duckdb.wal
+
+# Secrets and editor state
+.env
+.env.*
+.claude/settings.local.json
+.DS_Store
+.idea/
+.vscode/
