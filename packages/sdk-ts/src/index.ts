@@ -6,9 +6,16 @@
  * - `validate*` / `validate(kind, value)`: business rules, identical to the Rust and Python SDKs.
  * - `toWire(value)`: JSON-safe wire form.
  * - `canonicalDdl()` / `TABLE_CONTRACTS`: DuckDB schema for DuckDB-WASM and Node.
+ * - `DataLake`: validated storage over DuckDB with filtered reads, Parquet/CSV/Arrow export and
+ *   import, and ingest subscriptions. Engines: `@quantterminal/sdk/node` (native DuckDB) and
+ *   `@quantterminal/sdk/duckdb-wasm` (browser, OPFS).
  */
 
 export * from './primitives.ts';
 export * from './decode.ts';
 export * from './validation.ts';
 export * from './schema/columns.ts';
+export * from './lake/sql.ts';
+export * from './lake/engine.ts';
+export * from './lake/arrow.ts';
+export * from './lake/lake.ts';
