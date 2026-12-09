@@ -1,14 +1,17 @@
-import type { NormalizedBar } from '@quantterminal/sdk';
+import type { IndicatorSeries, IndicatorSpec } from '@quantterminal/quant-wasm';
+import { timeframeDurationMs, type NormalizedBar } from '@quantterminal/sdk';
 import {
   CandlestickSeries,
   ColorType,
   HistogramSeries,
+  LineSeries,
   createChart,
   type IChartApi,
   type ISeriesApi,
 } from 'lightweight-charts';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
+import { toLineData } from '../indicators/series.ts';
 import { toCandles, toVolume } from './adapters.ts';
 
 const COLORS = {
@@ -19,10 +22,18 @@ const COLORS = {
   down: '#ef5350',
   upVolume: 'rgba(38, 166, 154, 0.45)',
   downVolume: 'rgba(239, 83, 80, 0.45)',
+  lines: ['#f5a623', '#4fc3f7', '#ba68c8', '#81c784', '#e57373'],
 } as const;
+
+/** An indicator computed for the pane's bars. */
+export interface ChartIndicator {
+  spec: IndicatorSpec;
+  series: IndicatorSeries[];
+}
 
 interface ChartPaneProps {
   bars: readonly NormalizedBar[];
+  indicator?: ChartIndicator | null;
 }
 
 interface ChartHandles {
@@ -31,10 +42,15 @@ interface ChartHandles {
   volume: ISeriesApi<'Histogram'>;
 }
 
-/** One Lightweight Charts v5 pane: candles plus a volume overlay. */
-export function ChartPane({ bars }: ChartPaneProps) {
+/**
+ * One Lightweight Charts v5 chart: candles plus a volume overlay, and optionally one
+ * indicator drawn over price (overlay indicators) or in a second pane below it.
+ */
+export function ChartPane({ bars, indicator = null }: ChartPaneProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const handlesRef = useRef<ChartHandles | null>(null);
+  const linesRef = useRef<ISeriesApi<'Line'>[]>([]);
+  const [paneCount, setPaneCount] = useState(1);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -57,6 +73,7 @@ export function ChartPane({ bars }: ChartPaneProps) {
     handlesRef.current = { chart, candles, volume };
     return () => {
       handlesRef.current = null;
+      linesRef.current = [];
       chart.remove();
     };
   }, []);
@@ -69,5 +86,44 @@ export function ChartPane({ bars }: ChartPaneProps) {
     handles.chart.timeScale().fitContent();
   }, [bars]);
 
-  return <div ref={containerRef} data-testid="chart-pane" className="h-full w-full" />;
+  useEffect(() => {
+    const handles = handlesRef.current;
+    if (handles === null) return;
+    const { chart } = handles;
+    for (const line of linesRef.current) chart.removeSeries(line);
+    linesRef.current = [];
+    while (chart.panes().length > 1) chart.removePane(chart.panes().length - 1);
+    if (indicator !== null && bars.length > 0) {
+      const pane = indicator.spec.overlay ? 0 : 1;
+      const times = bars.map((bar) => bar.ts_open);
+      const first = bars[0];
+      const stepMs = (first && timeframeDurationMs(first.timeframe)) ?? 60_000;
+      indicator.series.forEach((series, i) => {
+        const line = chart.addSeries(
+          LineSeries,
+          {
+            color: COLORS.lines[i % COLORS.lines.length] ?? COLORS.text,
+            lineWidth: 2,
+            title: series.name,
+            priceLineVisible: false,
+            lastValueVisible: false,
+          },
+          pane,
+        );
+        line.setData(toLineData(series, times, stepMs));
+        linesRef.current.push(line);
+      });
+    }
+    setPaneCount(chart.panes().length);
+  }, [bars, indicator]);
+
+  return (
+    <div
+      ref={containerRef}
+      data-testid="chart-pane"
+      data-panes={paneCount}
+      data-indicator-lines={indicator?.series.length ?? 0}
+      className="h-full w-full"
+    />
+  );
 }

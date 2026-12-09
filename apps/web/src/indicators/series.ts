@@ -1,0 +1,60 @@
+/** Conversions from quant-core indicator output to Lightweight Charts line data. */
+
+import type { BarArrays, IndicatorSeries, IndicatorSpec } from '@quantterminal/quant-wasm';
+import type { NormalizedBar } from '@quantterminal/sdk';
+import type { LineData, UTCTimestamp, WhitespaceData } from 'lightweight-charts';
+
+import { toChartTime } from '../chart/adapters.ts';
+
+/** Bar columns for `computeIndicator`, one array per field. */
+export function toBarArrays(bars: readonly NormalizedBar[]): BarArrays {
+  const n = bars.length;
+  const open = new Float64Array(n);
+  const high = new Float64Array(n);
+  const low = new Float64Array(n);
+  const close = new Float64Array(n);
+  const volume = new Float64Array(n);
+  const tsOpenMs = new Float64Array(n);
+  bars.forEach((bar, i) => {
+    open[i] = bar.open;
+    high[i] = bar.high;
+    low[i] = bar.low;
+    close[i] = bar.close;
+    volume[i] = bar.volume;
+    tsOpenMs[i] = bar.ts_open;
+  });
+  return { open, high, low, close, volume, tsOpenMs };
+}
+
+/**
+ * Line data for one indicator output, shifted `series.offset` bars. Values pushed past the
+ * last bar get times `stepMs` apart; values shifted before the first bar are dropped; warm-up
+ * `NaN`s become whitespace so the line starts where the indicator does.
+ */
+export function toLineData(
+  series: IndicatorSeries,
+  tsOpenMs: readonly number[],
+  stepMs: number,
+): (LineData<UTCTimestamp> | WhitespaceData<UTCTimestamp>)[] {
+  const last = tsOpenMs.length - 1;
+  const out: (LineData<UTCTimestamp> | WhitespaceData<UTCTimestamp>)[] = [];
+  series.values.forEach((value, i) => {
+    const target = i + series.offset;
+    if (target < 0 || last < 0) return;
+    const ts = target <= last ? (tsOpenMs[target] ?? 0) : (tsOpenMs[last] ?? 0) + (target - last) * stepMs;
+    const time = toChartTime(ts);
+    out.push(Number.isFinite(value) ? { time, value } : { time });
+  });
+  return out;
+}
+
+/** Catalog entries grouped by category, in catalog order, for the indicator picker. */
+export function groupByCategory(catalog: readonly IndicatorSpec[]): [string, IndicatorSpec[]][] {
+  const groups = new Map<string, IndicatorSpec[]>();
+  for (const spec of catalog) {
+    const list = groups.get(spec.category) ?? [];
+    list.push(spec);
+    groups.set(spec.category, list);
+  }
+  return [...groups.entries()];
+}

@@ -6,8 +6,8 @@
 #
 # Gates: rustfmt, clippy (-D warnings), cargo check --release, cargo test, wasm32 build check,
 # indicator reference fixtures reproducible from TA-Lib,
-# ruff, mypy --strict, pytest (incl. Rust<->DuckDB Parquet round trip), tsc --noEmit, vitest,
-# vite build, Playwright E2E.
+# ruff, mypy --strict, pytest (incl. Rust<->DuckDB Parquet round trip), wasm-bindgen build,
+# tsc --noEmit, vitest (incl. WASM-vs-reference parity), vite build, Playwright E2E.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -50,6 +50,9 @@ uv run mypy
 
 step "Python: pytest"
 uv run pytest packages/sdk-python
+
+step "WASM: build JS bindings for packages/quant-wasm"
+bash scripts/build-wasm.sh
 
 step "TypeScript: install"
 pnpm install --frozen-lockfile

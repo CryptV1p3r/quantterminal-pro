@@ -21,6 +21,15 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Read the wasm-bindgen version pinned by Cargo.lock
+        run: |
+          version="$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/"/, "", $3); print $3; exit }' Cargo.lock)"
+          echo "WASM_BINDGEN_VERSION=${version}" >> "$GITHUB_ENV"
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@${{ env.WASM_BINDGEN_VERSION }}
+
       - uses: astral-sh/setup-uv@v6
 
       - uses: pnpm/action-setup@v4
