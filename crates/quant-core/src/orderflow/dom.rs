@@ -204,7 +204,7 @@ impl IcebergScan<'_> {
 /// Finds iceberg orders by replaying trades and book updates together (trades first within one
 /// millisecond). A level qualifies once the volume executed against it exceeds
 /// `iceberg_ratio` × the largest size it displayed and it refilled at least `min_refills`
-/// times. Events are ordered by detection time.
+/// times. Events are ordered by detection time, then price, bids first.
 pub fn icebergs(
     updates: BookUpdates<'_>,
     trades: &Trades<'_>,
@@ -267,10 +267,12 @@ pub fn icebergs(
     for key in open {
         scan.close(key, None);
     }
+    // Closing order follows hash map iteration, so the sort key must be total.
     scan.found.sort_by(|a, b| {
         a.detected_ts_ms
             .total_cmp(&b.detected_ts_ms)
             .then(a.price.total_cmp(&b.price))
+            .then((a.side == BookSide::Ask).cmp(&(b.side == BookSide::Ask)))
     });
     Ok(scan.found)
 }
