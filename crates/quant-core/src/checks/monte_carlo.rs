@@ -26,7 +26,8 @@ use crate::stats::percentile_sorted;
 pub struct MonteCarloConfig {
     /// Paths per method.
     pub paths: usize,
-    /// Generator seed.
+    /// Generator seed, at most 2^53 − 1 (the largest integer a JSON number keeps exactly in
+    /// JavaScript, so a report's settings reproduce it in every language).
     pub seed: u64,
     /// Drawdown that counts as ruin.
     pub ruin_drawdown: f64,
@@ -42,7 +43,7 @@ impl Default for MonteCarloConfig {
     fn default() -> Self {
         Self {
             paths: 10_000,
-            seed: 0x5154_5F4D_435F_3031,
+            seed: 0x5154_4D43,
             ruin_drawdown: 0.5,
             max_ruin_probability: 0.01,
             max_drawdown_p99: 0.5,
@@ -144,6 +145,9 @@ fn distribution(mut outcomes: Vec<(f64, f64)>, ruin: f64) -> Distribution {
     }
 }
 
+/// The largest seed: 2^53 − 1.
+pub const MAX_SAFE_SEED: u64 = (1 << 53) - 1;
+
 /// Resamples `trade_returns` (each trade's profit over the equity before it).
 pub fn monte_carlo(trade_returns: &[f64], config: &MonteCarloConfig) -> Result<MonteCarloResult> {
     if config.paths == 0 || config.paths > 1_000_000 {
@@ -154,6 +158,11 @@ pub fn monte_carlo(trade_returns: &[f64], config: &MonteCarloConfig) -> Result<M
     if !(config.ruin_drawdown > 0.0 && config.ruin_drawdown <= 1.0) {
         return Err(CheckError::InvalidConfig(
             "ruin_drawdown must be in (0, 1]".into(),
+        ));
+    }
+    if config.seed > MAX_SAFE_SEED {
+        return Err(CheckError::InvalidConfig(
+            "seed must be at most 2^53 - 1, so that JavaScript reproduces it exactly".into(),
         ));
     }
     let n = trade_returns.len();

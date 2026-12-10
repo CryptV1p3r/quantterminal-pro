@@ -1,13 +1,17 @@
 {
   "name": "@quantterminal/quant-wasm",
   "version": "0.1.0",
-  "description": "QuantTerminal Pro Rust core compiled to WebAssembly: indicators, volume profile, CVD and primitive validation",
+  "description": "QuantTerminal Pro Rust core compiled to WebAssembly: indicators, volume profile, CVD, primitive validation, backtests, the six graduation checks and seasonals",
   "type": "module",
   "sideEffects": false,
   "exports": {
     ".": {
       "types": "./src/index.ts",
       "default": "./src/index.ts"
+    },
+    "./strategy": {
+      "types": "./src/strategy.ts",
+      "default": "./src/strategy.ts"
     }
   },
   "scripts": {

@@ -1,11 +1,14 @@
 //! Node.js bindings of `quant-core` (N-API through napi-rs), wrapped by
 //! `@quantterminal/quant-node`. The surface matches the WebAssembly build so Node services run
 //! the exact indicator code the chart runs: catalog and values cross as JSON text, series as
-//! `Float64Array`s read in place.
+//! `Float64Array`s read in place. Backtests, the six validation checks and seasonals wrap
+//! `quant_core::api` and return the JSON the WASM and Python builds return.
 
 use napi::bindgen_prelude::{Float64Array, Float64ArraySlice};
 use napi::{Error, Result};
 use napi_derive::napi;
+use quant_core::api::{self, Mode};
+use quant_core::backtest::TickInput;
 use quant_core::indicators::{self, BarInput};
 use quant_core::primitives::PrimitiveKind;
 use quant_core::schema;
@@ -128,4 +131,181 @@ pub fn validate_primitive_json(primitive: String, json: String) -> Result<String
 #[napi]
 pub fn canonical_ddl() -> String {
     schema::canonical_ddl()
+}
+
+fn bars<'a>(
+    open: &'a [f64],
+    high: &'a [f64],
+    low: &'a [f64],
+    close: &'a [f64],
+    volume: &'a [f64],
+    ts: Option<&'a [i64]>,
+) -> BarInput<'a> {
+    BarInput {
+        open,
+        high,
+        low,
+        close,
+        volume,
+        ts_open_ms: ts,
+    }
+}
+
+/// The sample strategies as JSON: `[{id, strategy_hash, spec}]`.
+#[napi]
+pub fn strategy_samples() -> String {
+    api::strategy_samples()
+}
+
+/// Checks a strategy specification: `{strategy_hash, canonical, defaults, grid_size}`.
+#[napi]
+pub fn strategy_info(spec_json: String) -> Result<String> {
+    api::strategy_info(&spec_json).map_err(reason)
+}
+
+/// Backtests a specification on bar columns; `mode` is `bars` or `vectorized`.
+#[napi]
+#[allow(clippy::too_many_arguments)]
+pub fn backtest_strategy(
+    spec_json: String,
+    params_json: String,
+    open: Float64ArraySlice,
+    high: Float64ArraySlice,
+    low: Float64ArraySlice,
+    close: Float64ArraySlice,
+    volume: Float64ArraySlice,
+    ts_open_ms: Option<Float64ArraySlice>,
+    config_json: String,
+    mode: String,
+) -> Result<String> {
+    let ts = ts_open_ms.as_deref().map(epoch_ms).transpose()?;
+    let mode = Mode::parse(&mode).map_err(reason)?;
+    api::backtest(
+        &spec_json,
+        &params_json,
+        &bars(&open, &high, &low, &close, &volume, ts.as_deref()),
+        &config_json,
+        mode,
+    )
+    .map_err(reason)
+}
+
+/// Backtests a target-exposure series (one value per bar in `[-1, 1]`, `NaN` = flat).
+#[napi]
+#[allow(clippy::too_many_arguments)]
+pub fn backtest_targets(
+    open: Float64ArraySlice,
+    high: Float64ArraySlice,
+    low: Float64ArraySlice,
+    close: Float64ArraySlice,
+    volume: Float64ArraySlice,
+    ts_open_ms: Option<Float64ArraySlice>,
+    targets: Float64ArraySlice,
+    config_json: String,
+) -> Result<String> {
+    let ts = ts_open_ms.as_deref().map(epoch_ms).transpose()?;
+    api::backtest_targets(
+        &bars(&open, &high, &low, &close, &volume, ts.as_deref()),
+        &targets,
+        &config_json,
+    )
+    .map_err(reason)
+}
+
+/// Aggregates trades into `timeframe_ms` bars and backtests a specification trade by trade.
+#[napi]
+pub fn backtest_ticks(
+    spec_json: String,
+    params_json: String,
+    ts_ms: Float64ArraySlice,
+    price: Float64ArraySlice,
+    size: Float64ArraySlice,
+    timeframe_ms: f64,
+    config_json: String,
+) -> Result<String> {
+    let ts = epoch_ms(&ts_ms)?;
+    let timeframe = epoch_ms(&[timeframe_ms])?[0];
+    let ticks = TickInput {
+        ts_ms: &ts,
+        price: &price,
+        size: &size,
+    };
+    api::backtest_ticks(&spec_json, &params_json, &ticks, timeframe, &config_json).map_err(reason)
+}
+
+/// Runs the six graduation checks on a specification: the report as JSON.
+#[napi]
+#[allow(clippy::too_many_arguments)]
+pub fn validate_strategy(
+    spec_json: String,
+    open: Float64ArraySlice,
+    high: Float64ArraySlice,
+    low: Float64ArraySlice,
+    close: Float64ArraySlice,
+    volume: Float64ArraySlice,
+    ts_open_ms: Option<Float64ArraySlice>,
+    config_json: String,
+) -> Result<String> {
+    let ts = ts_open_ms.as_deref().map(epoch_ms).transpose()?;
+    api::validate(
+        &spec_json,
+        &bars(&open, &high, &low, &close, &volume, ts.as_deref()),
+        &config_json,
+    )
+    .map_err(reason)
+}
+
+/// Walk-forward analysis of `rows` trial return series given row-major in `trials`.
+#[napi]
+pub fn walk_forward(
+    trials: Float64ArraySlice,
+    rows: u32,
+    periods_per_year: f64,
+    config_json: String,
+) -> Result<String> {
+    let trials = api::split_rows(&trials, rows as usize).map_err(reason)?;
+    api::walk_forward(&trials, periods_per_year, &config_json).map_err(reason)
+}
+
+/// Probability of backtest overfitting (CSCV) of `rows` trial return series (row-major).
+#[napi]
+pub fn probability_of_overfitting(
+    trials: Float64ArraySlice,
+    rows: u32,
+    config_json: String,
+) -> Result<String> {
+    let trials = api::split_rows(&trials, rows as usize).map_err(reason)?;
+    api::pbo(&trials, &config_json).map_err(reason)
+}
+
+/// Deflated Sharpe ratio of `returns`.
+#[napi]
+pub fn deflated_sharpe(
+    returns: Float64ArraySlice,
+    trials: u32,
+    trial_sharpe_variance: f64,
+    periods_per_year: f64,
+    config_json: String,
+) -> Result<String> {
+    api::deflated_sharpe(
+        &returns,
+        trials as usize,
+        trial_sharpe_variance,
+        periods_per_year,
+        &config_json,
+    )
+    .map_err(reason)
+}
+
+/// Monte Carlo resampling of per-trade returns on equity.
+#[napi]
+pub fn monte_carlo(trade_returns: Float64ArraySlice, config_json: String) -> Result<String> {
+    api::monte_carlo(&trade_returns, &config_json).map_err(reason)
+}
+
+/// Year × month returns and weekday statistics of a close series.
+#[napi]
+pub fn seasonals(ts_open_ms: Float64ArraySlice, close: Float64ArraySlice) -> Result<String> {
+    let ts = epoch_ms(&ts_open_ms)?;
+    api::seasonals(&ts, &close).map_err(reason)
 }

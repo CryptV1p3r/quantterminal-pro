@@ -51,7 +51,7 @@
   },
   "monte_carlo": {
    "paths": 2000,
-   "seed": 5860413800563290161,
+   "seed": 1364479299,
    "ruin_drawdown": 0.5,
    "max_ruin_probability": 0.01,
    "max_drawdown_p99": 0.5,
@@ -490,19 +490,19 @@
  },
  "monte_carlo": {
   "bootstrap": {
-   "max_drawdown_p50": 0.39510381421606977,
-   "max_drawdown_p95": 0.6033453786349248,
-   "max_drawdown_p99": 0.6585717261233639,
-   "ruin_probability": 0.2175,
-   "final_return_p5": -0.567103910454266,
-   "final_return_p50": 0.16947170762292874,
-   "final_return_p95": 3.836442946477559
+   "max_drawdown_p50": 0.3927185629094811,
+   "max_drawdown_p95": 0.6071202760859532,
+   "max_drawdown_p99": 0.6560359330660543,
+   "ruin_probability": 0.221,
+   "final_return_p5": -0.5718455483088919,
+   "final_return_p50": 0.14435037116484273,
+   "final_return_p95": 3.7221427354826644
   },
   "reshuffle": {
-   "max_drawdown_p50": 0.37784263553815,
-   "max_drawdown_p95": 0.504423848603047,
-   "max_drawdown_p99": 0.544037324673252,
-   "ruin_probability": 0.063,
+   "max_drawdown_p50": 0.382726217724386,
+   "max_drawdown_p95": 0.5088577856234738,
+   "max_drawdown_p99": 0.5473735830671242,
+   "ruin_probability": 0.0635,
    "final_return_p5": 0.2511854803901057,
    "final_return_p50": 0.25118548039010613,
    "final_return_p95": 0.2511854803901066

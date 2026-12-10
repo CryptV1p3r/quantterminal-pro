@@ -67,7 +67,7 @@ pub fn metrics(
     let total_return = final_equity / initial - 1.0;
     let years = r.len() as f64 / periods_per_year;
     let cagr = if years > 0.0 && final_equity > 0.0 {
-        (final_equity / initial).powf(1.0 / years) - 1.0
+        libm::pow(final_equity / initial, 1.0 / years) - 1.0
     } else {
         f64::NAN
     };

@@ -59,7 +59,7 @@ CONFIG: dict[str, Any] = {
     "sensitivity": {"steps": [-0.2, -0.1, 0.1, 0.2], "max_drop": 0.4, "max_points": 3125},
     "monte_carlo": {
         "paths": 2_000,
-        "seed": 0x5154_5F4D_435F_3031,
+        "seed": 0x5154_4D43,
         "ruin_drawdown": 0.5,
         "max_ruin_probability": 0.01,
         "max_drawdown_p99": 0.5,

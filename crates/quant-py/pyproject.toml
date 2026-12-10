@@ -1,7 +1,7 @@
 [project]
 name = "quantterminal-core"
 version = "0.1.0"
-description = "QuantTerminal Pro Rust core for Python: the indicator catalog and engine, volume profile and CVD on Arrow arrays"
+description = "QuantTerminal Pro Rust core for Python: indicators, volume profile, CVD, backtests, the six graduation checks and seasonals on Arrow arrays"
 requires-python = ">=3.12"
 dependencies = ["pyarrow>=18"]
 
@@ -21,5 +21,6 @@ cache-keys = [
     { file = "src/**/*.rs" },
     { file = "../quant-core/Cargo.toml" },
     { file = "../quant-core/src/**/*.rs" },
+    { file = "../quant-core/src/**/*.json" },
     { file = "../../Cargo.lock" },
 ]

@@ -191,7 +191,7 @@ pub fn pbo(trials: &[Vec<f64>], config: &PboConfig) -> Result<PboResult> {
         let equal = oos_sr.iter().filter(|v| **v == selected).count() as f64;
         let rank = below + (equal + 1.0) / 2.0;
         let omega = rank / (n as f64 + 1.0);
-        ((omega / (1.0 - omega)).ln(), best_is, selected)
+        (libm::log(omega / (1.0 - omega)), best_is, selected)
     });
     let combos = outcomes.len() as f64;
     let mut logits: Vec<f64> = outcomes.iter().map(|o| o.0).collect();

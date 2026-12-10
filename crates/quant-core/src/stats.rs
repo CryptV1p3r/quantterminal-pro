@@ -5,6 +5,9 @@
 //! moment ratios (`scipy.stats.skew`, `scipy.stats.kurtosis(fisher=False)`), so a normal
 //! distribution has kurtosis 3; percentiles interpolate linearly between order statistics
 //! (`numpy.percentile`'s default).
+//!
+//! Transcendental functions (`pow`, `log`, `exp`, ...) come from the `libm` crate on every target,
+//! so the native and WebAssembly builds produce bit-identical numbers.
 
 /// Euler–Mascheroni constant.
 pub const EULER_GAMMA: f64 = 0.577_215_664_901_532_9;
@@ -56,7 +59,7 @@ pub fn skewness(x: &[f64]) -> f64 {
     if m2 == 0.0 {
         return f64::NAN;
     }
-    m3 / m2.powf(1.5)
+    m3 / libm::pow(m2, 1.5)
 }
 
 /// Biased sample kurtosis `m4 / m2^2` (not excess: 3 for a normal distribution); `NaN` below
@@ -180,7 +183,7 @@ pub fn norm_ppf(p: f64) -> f64 {
     ];
     const P_LOW: f64 = 0.024_25;
     let mut x = if p < P_LOW {
-        let q = (-2.0 * p.ln()).sqrt();
+        let q = (-2.0 * libm::log(p)).sqrt();
         (((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5])
             / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0)
     } else if p <= 1.0 - P_LOW {
@@ -189,7 +192,7 @@ pub fn norm_ppf(p: f64) -> f64 {
         (((((A[0] * r + A[1]) * r + A[2]) * r + A[3]) * r + A[4]) * r + A[5]) * q
             / (((((B[0] * r + B[1]) * r + B[2]) * r + B[3]) * r + B[4]) * r + 1.0)
     } else {
-        let q = (-2.0 * (1.0 - p).ln()).sqrt();
+        let q = (-2.0 * libm::log(1.0 - p)).sqrt();
         -(((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5])
             / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0)
     };
@@ -200,7 +203,7 @@ pub fn norm_ppf(p: f64) -> f64 {
         } else {
             (1.0 - p) - 0.5 * libm::erfc(x / std::f64::consts::SQRT_2)
         };
-        let u = e * (2.0 * std::f64::consts::PI).sqrt() * (x * x / 2.0).exp();
+        let u = e * (2.0 * std::f64::consts::PI).sqrt() * libm::exp(x * x / 2.0);
         x -= u / (1.0 + x * u / 2.0);
     }
     x

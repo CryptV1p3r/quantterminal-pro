@@ -832,6 +832,31 @@ impl CompiledStrategy {
     }
 }
 
+impl CompiledStrategy {
+    /// The strategy's signals as a target-exposure series for
+    /// [`crate::backtest::run_vectorized`]: `+fraction` while its rules hold a long, `-fraction`
+    /// while they hold a short and `0` while flat. Stops and targets are not simulated (the
+    /// vectorized runner has none), so a position only ends on an exit or reversal rule.
+    pub fn targets(&mut self, bars: usize) -> Vec<f64> {
+        let mut side = PositionSide::Flat;
+        let mut out = Vec::with_capacity(bars);
+        for i in 0..bars {
+            match self.on_bar(i, side) {
+                Some(Intent::Long { .. }) => side = PositionSide::Long,
+                Some(Intent::Short { .. }) => side = PositionSide::Short,
+                Some(Intent::Flat) => side = PositionSide::Flat,
+                None => {}
+            }
+            out.push(match side {
+                PositionSide::Flat => 0.0,
+                PositionSide::Long => self.fraction,
+                PositionSide::Short => -self.fraction,
+            });
+        }
+        out
+    }
+}
+
 impl Strategy for CompiledStrategy {
     fn on_bar(&mut self, i: usize, position: PositionSide) -> Option<Intent> {
         let long_entry = Self::holds(&self.entry_long, i) && self.ready(i);

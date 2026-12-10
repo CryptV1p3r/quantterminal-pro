@@ -2,10 +2,13 @@
 //!
 //! Values cross the boundary as JSON text in the canonical wire format, so the browser runs the
 //! exact validation code that the native conformance tests exercise. Indicator series cross as
-//! `Float64Array`s.
+//! `Float64Array`s. Backtests, the six validation checks and seasonals wrap [`crate::api`], so
+//! they return the JSON the Python and Node bindings return.
 
 use wasm_bindgen::prelude::*;
 
+use crate::api::{self, Mode};
+use crate::backtest::TickInput;
 use crate::indicators::{self, BarInput, IndicatorOutput};
 use crate::primitives::PrimitiveKind;
 use crate::schema;
@@ -81,21 +84,10 @@ pub fn compute_indicator(
     ts_open_ms: Option<Vec<f64>>,
 ) -> Result<IndicatorResult, JsError> {
     let ts: Option<Vec<i64>> = ts_open_ms
-        .map(|ts| {
-            ts.iter()
-                .map(|&t| {
-                    // Exact integers up to 2^53 ms (year 287,396) survive the f64 round trip.
-                    if t.is_finite() && t.fract() == 0.0 && t.abs() <= 9_007_199_254_740_992.0 {
-                        Ok(t as i64)
-                    } else {
-                        Err(JsError::new(&format!(
-                            "ts_open_ms value {t} is not an integer"
-                        )))
-                    }
-                })
-                .collect()
-        })
-        .transpose()?;
+        .as_deref()
+        .map(api::ts_from_f64)
+        .transpose()
+        .map_err(js)?;
     let bars = BarInput {
         open,
         high,
@@ -127,4 +119,203 @@ pub fn volume_profile_json(
 #[wasm_bindgen(js_name = cumulativeVolumeDelta)]
 pub fn cumulative_volume_delta(signed_sizes: &[f64]) -> Result<Vec<f64>, JsError> {
     indicators::cumulative_volume_delta(signed_sizes).map_err(|e| JsError::new(&e.to_string()))
+}
+
+fn js(error: impl std::fmt::Display) -> JsError {
+    JsError::new(&error.to_string())
+}
+
+/// Bar columns as JavaScript passes them (`ts_open_ms` as `f64` epoch milliseconds).
+struct Bars {
+    ts: Option<Vec<i64>>,
+}
+
+impl Bars {
+    fn new(ts_open_ms: Option<Vec<f64>>) -> Result<Self, JsError> {
+        Ok(Self {
+            ts: ts_open_ms
+                .as_deref()
+                .map(api::ts_from_f64)
+                .transpose()
+                .map_err(js)?,
+        })
+    }
+
+    fn input<'a>(
+        &'a self,
+        open: &'a [f64],
+        high: &'a [f64],
+        low: &'a [f64],
+        close: &'a [f64],
+        volume: &'a [f64],
+    ) -> BarInput<'a> {
+        BarInput {
+            open,
+            high,
+            low,
+            close,
+            volume,
+            ts_open_ms: self.ts.as_deref(),
+        }
+    }
+}
+
+/// The sample strategies as JSON: `[{id, strategy_hash, spec}]`.
+#[wasm_bindgen(js_name = strategySamples)]
+pub fn strategy_samples() -> String {
+    api::strategy_samples()
+}
+
+/// Checks a strategy specification: `{strategy_hash, canonical, defaults, grid_size}`.
+#[wasm_bindgen(js_name = strategyInfo)]
+pub fn strategy_info(spec_json: &str) -> Result<String, JsError> {
+    api::strategy_info(spec_json).map_err(js)
+}
+
+/// Backtests a strategy specification on bar columns. `mode` is `bars` (event-driven, with
+/// stops and targets) or `vectorized` (signals only).
+#[wasm_bindgen(js_name = backtestStrategy)]
+#[allow(clippy::too_many_arguments)]
+pub fn backtest_strategy(
+    spec_json: &str,
+    params_json: &str,
+    open: &[f64],
+    high: &[f64],
+    low: &[f64],
+    close: &[f64],
+    volume: &[f64],
+    ts_open_ms: Option<Vec<f64>>,
+    config_json: &str,
+    mode: &str,
+) -> Result<String, JsError> {
+    let bars = Bars::new(ts_open_ms)?;
+    let mode = Mode::parse(mode).map_err(js)?;
+    api::backtest(
+        spec_json,
+        params_json,
+        &bars.input(open, high, low, close, volume),
+        config_json,
+        mode,
+    )
+    .map_err(js)
+}
+
+/// Backtests a target-exposure series (one value in `[-1, 1]` per bar, `NaN` = flat).
+#[wasm_bindgen(js_name = backtestTargets)]
+#[allow(clippy::too_many_arguments)]
+pub fn backtest_targets(
+    open: &[f64],
+    high: &[f64],
+    low: &[f64],
+    close: &[f64],
+    volume: &[f64],
+    ts_open_ms: Option<Vec<f64>>,
+    targets: &[f64],
+    config_json: &str,
+) -> Result<String, JsError> {
+    let bars = Bars::new(ts_open_ms)?;
+    api::backtest_targets(
+        &bars.input(open, high, low, close, volume),
+        targets,
+        config_json,
+    )
+    .map_err(js)
+}
+
+/// Aggregates trades into `timeframe_ms` bars and backtests a specification trade by trade.
+#[wasm_bindgen(js_name = backtestTicks)]
+pub fn backtest_ticks(
+    spec_json: &str,
+    params_json: &str,
+    ts_ms: &[f64],
+    price: &[f64],
+    size: &[f64],
+    timeframe_ms: f64,
+    config_json: &str,
+) -> Result<String, JsError> {
+    let ts = api::ts_from_f64(ts_ms).map_err(js)?;
+    let timeframe = api::ts_from_f64(&[timeframe_ms]).map_err(js)?[0];
+    let ticks = TickInput {
+        ts_ms: &ts,
+        price,
+        size,
+    };
+    api::backtest_ticks(spec_json, params_json, &ticks, timeframe, config_json).map_err(js)
+}
+
+/// Runs the six validation checks on a specification: the full report as JSON.
+#[wasm_bindgen(js_name = validateStrategy)]
+#[allow(clippy::too_many_arguments)]
+pub fn validate_strategy(
+    spec_json: &str,
+    open: &[f64],
+    high: &[f64],
+    low: &[f64],
+    close: &[f64],
+    volume: &[f64],
+    ts_open_ms: Option<Vec<f64>>,
+    config_json: &str,
+) -> Result<String, JsError> {
+    let bars = Bars::new(ts_open_ms)?;
+    api::validate(
+        spec_json,
+        &bars.input(open, high, low, close, volume),
+        config_json,
+    )
+    .map_err(js)
+}
+
+/// Walk-forward analysis of `rows` trial return series given row-major in `trials`.
+#[wasm_bindgen(js_name = walkForward)]
+pub fn walk_forward(
+    trials: &[f64],
+    rows: usize,
+    periods_per_year: f64,
+    config_json: &str,
+) -> Result<String, JsError> {
+    let trials = api::split_rows(trials, rows).map_err(js)?;
+    api::walk_forward(&trials, periods_per_year, config_json).map_err(js)
+}
+
+/// Probability of backtest overfitting (CSCV) of `rows` trial return series (row-major).
+#[wasm_bindgen(js_name = probabilityOfOverfitting)]
+pub fn probability_of_overfitting(
+    trials: &[f64],
+    rows: usize,
+    config_json: &str,
+) -> Result<String, JsError> {
+    let trials = api::split_rows(trials, rows).map_err(js)?;
+    api::pbo(&trials, config_json).map_err(js)
+}
+
+/// Deflated Sharpe ratio of `returns`.
+#[wasm_bindgen(js_name = deflatedSharpe)]
+pub fn deflated_sharpe(
+    returns: &[f64],
+    trials: usize,
+    trial_sharpe_variance: f64,
+    periods_per_year: f64,
+    config_json: &str,
+) -> Result<String, JsError> {
+    api::deflated_sharpe(
+        returns,
+        trials,
+        trial_sharpe_variance,
+        periods_per_year,
+        config_json,
+    )
+    .map_err(js)
+}
+
+/// Monte Carlo resampling of per-trade returns on equity.
+#[wasm_bindgen(js_name = monteCarlo)]
+pub fn monte_carlo(trade_returns: &[f64], config_json: &str) -> Result<String, JsError> {
+    api::monte_carlo(trade_returns, config_json).map_err(js)
+}
+
+/// Year × month returns and weekday statistics of a close series.
+#[wasm_bindgen(js_name = seasonals)]
+pub fn seasonals(ts_open_ms: &[f64], close: &[f64]) -> Result<String, JsError> {
+    let ts = api::ts_from_f64(ts_open_ms).map_err(js)?;
+    api::seasonals(&ts, close).map_err(js)
 }
