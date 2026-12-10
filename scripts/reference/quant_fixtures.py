@@ -36,7 +36,9 @@ import talib
 from scipy import stats
 
 OUT_DIR = Path(__file__).resolve().parents[2] / "fixtures" / "quant"
-SAMPLE = Path(__file__).resolve().parents[2] / "crates/quant-core/src/backtest/samples/ema_cross.json"
+SAMPLE = (
+    Path(__file__).resolve().parents[2] / "crates/quant-core/src/backtest/samples/ema_cross.json"
+)
 
 SEED = 20261210
 N_BARS = 1_500
@@ -49,13 +51,23 @@ CONFIG: dict[str, Any] = {
     "backtest": {
         "initial_equity": 10_000.0,
         "periods_per_year": 365.0,
-        "costs": {"fee_rate": 0.0005, "spread_bps": 2.0, "slippage_bps": 1.0, "latency_bars": 0, "latency_ms": 0},
+        "costs": {
+            "fee_rate": 0.0005,
+            "spread_bps": 2.0,
+            "slippage_bps": 1.0,
+            "latency_bars": 0,
+            "latency_ms": 0,
+        },
     },
     "max_trials": 60,
     "wfa": {"windows": 6, "in_sample_ratio": 4.0, "anchored": False, "min_efficiency": 0.6},
     "pbo": {"partitions": 10, "max_pbo": 0.25},
     "dsr": {"min_deflated_sharpe": 1.0, "max_p_value": 0.05},
-    "stress": {"cost_multipliers": [1.0, 2.0, 3.0], "latency_bars": [0, 1, 2], "max_gated_latency_bars": 1},
+    "stress": {
+        "cost_multipliers": [1.0, 2.0, 3.0],
+        "latency_bars": [0, 1, 2],
+        "max_gated_latency_bars": 1,
+    },
     "sensitivity": {"steps": [-0.2, -0.1, 0.1, 0.2], "max_drop": 0.4, "max_points": 3125},
     "monte_carlo": {
         "paths": 2_000,
@@ -76,7 +88,9 @@ def make_bars() -> dict[str, list[Any]]:
     """Daily bars with alternating trending and choppy regimes."""
     rng = np.random.default_rng(SEED)
     price = 100.0
-    out: dict[str, list[Any]] = {k: [] for k in ("ts_open", "open", "high", "low", "close", "volume")}
+    out: dict[str, list[Any]] = {
+        k: [] for k in ("ts_open", "open", "high", "low", "close", "volume")
+    }
     for i in range(N_BARS):
         regime = (i // 150) % 4
         drift = {0: 0.0015, 1: 0.0, 2: -0.001, 3: 0.0}[regime]
@@ -180,10 +194,20 @@ def ema_cross_signals(bars: dict[str, list[float]], fast: int, slow: int, stop_a
         return all(not math.isnan(x) for x in xs)
 
     def cross_above(i: int) -> bool:
-        return i > 0 and finite(f[i - 1], s[i - 1], f[i], s[i]) and f[i - 1] <= s[i - 1] and f[i] > s[i]
+        return (
+            i > 0
+            and finite(f[i - 1], s[i - 1], f[i], s[i])
+            and f[i - 1] <= s[i - 1]
+            and f[i] > s[i]
+        )
 
     def cross_below(i: int) -> bool:
-        return i > 0 and finite(f[i - 1], s[i - 1], f[i], s[i]) and f[i - 1] >= s[i - 1] and f[i] < s[i]
+        return (
+            i > 0
+            and finite(f[i - 1], s[i - 1], f[i], s[i])
+            and f[i - 1] >= s[i - 1]
+            and f[i] < s[i]
+        )
 
     def stop_distance(i: int) -> float | None:
         d = atr[i] * stop_atr
@@ -192,8 +216,15 @@ def ema_cross_signals(bars: dict[str, list[float]], fast: int, slow: int, stop_a
     return cross_above, cross_below, stop_distance
 
 
-def backtest(bars: dict[str, list[float]], params: dict[str, float], costs: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
-    entry, exit_, stop_distance = ema_cross_signals(bars, int(params["fast"]), int(params["slow"]), params["stop_atr"])
+def backtest(
+    bars: dict[str, list[float]],
+    params: dict[str, float],
+    costs: dict[str, Any],
+    cfg: dict[str, Any],
+) -> dict[str, Any]:
+    entry, exit_, stop_distance = ema_cross_signals(
+        bars, int(params["fast"]), int(params["slow"]), params["stop_atr"]
+    )
     o, h, lo, c = bars["open"], bars["high"], bars["low"], bars["close"]
     n = len(c)
     acct = Account(cfg["initial_equity"], costs)
@@ -326,20 +357,31 @@ def pbo(trials: list[np.ndarray], s: int) -> dict[str, Any]:
         rank = stats.rankdata(oos)[best]
         omega = rank / (n + 1)
         logits.append(math.log(omega / (1 - omega)))
-    return {"pbo": sum(1 for x in logits if x <= 0) / len(logits), "combinations": len(logits), "median_logit": float(np.median(logits))}
+    return {
+        "pbo": sum(1 for x in logits if x <= 0) / len(logits),
+        "combinations": len(logits),
+        "median_logit": float(np.median(logits)),
+    }
 
 
-def deflated_sharpe(returns: np.ndarray, trials: int, variance: float, ppy: float) -> dict[str, float]:
+def deflated_sharpe(
+    returns: np.ndarray, trials: int, variance: float, ppy: float
+) -> dict[str, float]:
     sr = float(np.mean(returns) / np.std(returns, ddof=1))
     g3 = float(stats.skew(returns))
     g4 = float(stats.kurtosis(returns, fisher=False))
     sr_star = math.sqrt(variance) * (
-        (1 - EULER_GAMMA) * stats.norm.ppf(1 - 1 / trials) + EULER_GAMMA * stats.norm.ppf(1 - 1 / (trials * math.e))
+        (1 - EULER_GAMMA) * stats.norm.ppf(1 - 1 / trials)
+        + EULER_GAMMA * stats.norm.ppf(1 - 1 / (trials * math.e))
     )
     t = len(returns)
 
     def psr(bench: float) -> float:
-        return float(stats.norm.cdf((sr - bench) * math.sqrt(t - 1) / math.sqrt(1 - g3 * sr + (g4 - 1) / 4 * sr * sr)))
+        return float(
+            stats.norm.cdf(
+                (sr - bench) * math.sqrt(t - 1) / math.sqrt(1 - g3 * sr + (g4 - 1) / 4 * sr * sr)
+            )
+        )
 
     dsr = psr(sr_star)
     return {
@@ -436,7 +478,9 @@ def monte_carlo(trades: list[float], cfg: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def neighbours(spec: dict[str, Any], base: dict[str, float], steps: list[float]) -> list[dict[str, float]]:
+def neighbours(
+    spec: dict[str, Any], base: dict[str, float], steps: list[float]
+) -> list[dict[str, float]]:
     names = sorted(spec["params"])
     axes = []
     for name in names:
@@ -485,29 +529,52 @@ def main() -> None:
                 latency_bars=costs["latency_bars"] + lat,
             )
             run = backtest(bars, live, costs, bt)
-            stress_rows.append({"cost_multiplier": m, "latency_bars": lat, "total_return": run["total_return"], "sharpe": run["sharpe"]})
+            stress_rows.append(
+                {
+                    "cost_multiplier": m,
+                    "latency_bars": lat,
+                    "total_return": run["total_return"],
+                    "sharpe": run["sharpe"],
+                }
+            )
 
     sens = []
     for p in neighbours(spec, live, CONFIG["sensitivity"]["steps"]):
         run = backtest(bars, p, bt["costs"], bt)
         value = run["sharpe"] if not math.isnan(run["sharpe"]) else 0.0
-        sens.append({"params": p, "sharpe": run["sharpe"], "drop": (base["sharpe"] - value) / base["sharpe"] if base["sharpe"] > 0 else None})
+        sens.append(
+            {
+                "params": p,
+                "sharpe": run["sharpe"],
+                "drop": (base["sharpe"] - value) / base["sharpe"] if base["sharpe"] > 0 else None,
+            }
+        )
 
     report = {
         "config": CONFIG,
         "params": live,
         "trials": len(trial_params),
         "trial_params": trial_params,
-        "backtest": {k: base[k] for k in ("total_return", "sharpe", "max_drawdown", "fees")} | {"trade_count": len(base["trades"])},
+        "backtest": {k: base[k] for k in ("total_return", "sharpe", "max_drawdown", "fees")}
+        | {"trade_count": len(base["trades"])},
         "walk_forward": walk_forward(trials, ppy, CONFIG["wfa"]),
         "pbo": pbo(trials, CONFIG["pbo"]["partitions"]),
-        "deflated_sharpe": deflated_sharpe(np.array(base["returns"][1:]), len(trials), float(np.var(trial_sharpes, ddof=1)), ppy),
+        "deflated_sharpe": deflated_sharpe(
+            np.array(base["returns"][1:]), len(trials), float(np.var(trial_sharpes, ddof=1)), ppy
+        ),
         "cost_stress": stress_rows,
-        "sensitivity": {"points": len(sens), "worst_drop": max(s["drop"] for s in sens if s["drop"] is not None)},
-        "monte_carlo": monte_carlo([t["return_on_equity"] for t in base["trades"]], CONFIG["monte_carlo"]),
+        "sensitivity": {
+            "points": len(sens),
+            "worst_drop": max(s["drop"] for s in sens if s["drop"] is not None),
+        },
+        "monte_carlo": monte_carlo(
+            [t["return_on_equity"] for t in base["trades"]], CONFIG["monte_carlo"]
+        ),
     }
 
-    (OUT_DIR / "bars.json").write_text(json.dumps({"generator": "scripts/reference/quant_fixtures.py", **bars}) + "\n")
+    (OUT_DIR / "bars.json").write_text(
+        json.dumps({"generator": "scripts/reference/quant_fixtures.py", **bars}) + "\n"
+    )
     (OUT_DIR / "backtest.json").write_text(
         json.dumps(
             {
@@ -522,7 +589,8 @@ def main() -> None:
         + "\n"
     )
     (OUT_DIR / "validation.json").write_text(json.dumps(report, indent=1) + "\n")
-    print(f"wrote {OUT_DIR}: {len(base['trades'])} trades, {len(trial_params)} trials, pbo {report['pbo']['pbo']:.3f}")
+    summary = f"{len(base['trades'])} trades, {len(trial_params)} trials"
+    print(f"wrote {OUT_DIR}: {summary}, pbo {report['pbo']['pbo']:.3f}")
 
 
 if __name__ == "__main__":
