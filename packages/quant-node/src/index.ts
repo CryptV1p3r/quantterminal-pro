@@ -147,6 +147,8 @@ export const backtestTargets = strategy.backtestTargets;
 export const backtestTicks = strategy.backtestTicks;
 /** Runs the six graduation checks on a specification. */
 export const validateStrategy = strategy.validateStrategy;
+/** The full validation settings, defaults filled in; throws on unknown fields. */
+export const validationConfig = strategy.validationConfig;
 /** Walk-forward analysis of trial return series. */
 export const walkForward = strategy.walkForward;
 /** Probability of backtest overfitting (CSCV). */

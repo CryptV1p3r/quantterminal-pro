@@ -24,6 +24,7 @@ import init, {
   strategySamples as rawStrategySamples,
   validatePrimitiveJson as rawValidatePrimitiveJson,
   validateStrategy as rawValidateStrategy,
+  validationConfig as rawValidationConfig,
   volumeProfile as rawVolumeProfile,
   walkForward as rawWalkForward,
 } from '../pkg/quant_core.js';
@@ -228,6 +229,7 @@ const strategy = strategyApi(() => {
     backtestTargets: rawBacktestTargets,
     backtestTicks: rawBacktestTicks,
     validateStrategy: rawValidateStrategy,
+    validationConfig: rawValidationConfig,
     walkForward: rawWalkForward,
     probabilityOfOverfitting: rawProbabilityOfOverfitting,
     deflatedSharpe: rawDeflatedSharpe,
@@ -248,6 +250,8 @@ export const backtestTargets = strategy.backtestTargets;
 export const backtestTicks = strategy.backtestTicks;
 /** Runs the six graduation checks on a specification. */
 export const validateStrategy = strategy.validateStrategy;
+/** The full validation settings, defaults filled in; throws on unknown fields. */
+export const validationConfig = strategy.validationConfig;
 /** Walk-forward analysis of trial return series. */
 export const walkForward = strategy.walkForward;
 /** Probability of backtest overfitting (CSCV). */

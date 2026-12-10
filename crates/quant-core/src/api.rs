@@ -260,6 +260,13 @@ pub fn backtest_ticks(
     }))
 }
 
+/// The full validation settings `config_json` stands for, with every default filled in
+/// (rejects unknown fields): what a report will hold in its `config`.
+pub fn validation_config(config_json: &str) -> Result<String> {
+    let config: ValidationConfig = settings("validation config", config_json)?;
+    Ok(to_json(&config))
+}
+
 /// Runs the six checks on `spec_json` (`config_json`: a [`ValidationConfig`]) and returns the
 /// [`checks::ValidationReport`] as JSON.
 pub fn validate(spec_json: &str, bars: &BarInput<'_>, config_json: &str) -> Result<String> {
@@ -529,6 +536,20 @@ mod tests {
         let w: Value = serde_json::from_str(&walk_forward(&trials, 365.0, "").unwrap()).unwrap();
         assert!(w["windows"].is_array());
         assert!(monte_carlo(&trades, r#"{"paths": "many"}"#).is_err());
+    }
+
+    #[test]
+    fn validation_config_fills_defaults_and_rejects_typos() {
+        let full: Value =
+            serde_json::from_str(&validation_config(r#"{"max_trials": 50}"#).unwrap()).unwrap();
+        assert_eq!(full["max_trials"], 50);
+        assert_eq!(full["monte_carlo"]["paths"], 10_000);
+        assert_eq!(full["wfa"]["min_efficiency"], 0.6);
+        assert_eq!(full["pbo"]["max_pbo"], 0.25);
+        assert_eq!(full["dsr"]["min_deflated_sharpe"], 1.0);
+        assert_eq!(full["sensitivity"]["max_drop"], 0.4);
+        assert!(validation_config(r#"{"max_trails": 50}"#).is_err());
+        assert!(validation_config(r#"{"wfa": {"min_eff": 0.5}}"#).is_err());
     }
 
     #[test]

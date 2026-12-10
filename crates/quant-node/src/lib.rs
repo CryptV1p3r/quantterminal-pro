@@ -233,6 +233,12 @@ pub fn backtest_ticks(
     api::backtest_ticks(&spec_json, &params_json, &ticks, timeframe, &config_json).map_err(reason)
 }
 
+/// The full validation settings with defaults filled in (rejects unknown fields).
+#[napi]
+pub fn validation_config(config_json: String) -> Result<String> {
+    api::validation_config(&config_json).map_err(reason)
+}
+
 /// Runs the six graduation checks on a specification: the report as JSON.
 #[napi]
 #[allow(clippy::too_many_arguments)]

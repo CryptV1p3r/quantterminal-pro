@@ -50,6 +50,7 @@ __all__ = [
     "strategy_hash",
     "strategy_info",
     "validate",
+    "validation_config",
     "walk_forward",
 ]
 
@@ -260,6 +261,14 @@ def backtest_ticks(
         )
     )
     return result
+
+
+def validation_config(config: Settings = None) -> dict[str, Any]:
+    """The full validation settings ``config`` stands for, every default filled in: the gates,
+    trial count, costs and Monte Carlo paths a report would use. Raises ``ValueError`` on an
+    unknown field."""
+    full: dict[str, Any] = json.loads(_core.validation_config(_settings(config)))
+    return full
 
 
 def validate(spec: Spec, bars: Bars, config: Settings = None) -> dict[str, Any]:

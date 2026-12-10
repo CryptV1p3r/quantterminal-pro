@@ -243,6 +243,12 @@ pub fn backtest_ticks(
     api::backtest_ticks(spec_json, params_json, &ticks, timeframe, config_json).map_err(js)
 }
 
+/// The full validation settings with defaults filled in (rejects unknown fields).
+#[wasm_bindgen(js_name = validationConfig)]
+pub fn validation_config(config_json: &str) -> Result<String, JsError> {
+    api::validation_config(config_json).map_err(js)
+}
+
 /// Runs the six validation checks on a specification: the full report as JSON.
 #[wasm_bindgen(js_name = validateStrategy)]
 #[allow(clippy::too_many_arguments)]

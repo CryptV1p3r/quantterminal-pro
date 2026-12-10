@@ -492,6 +492,7 @@ export interface RawStrategyCore {
     timeframeMs: number,
     config: string,
   ): string;
+  validationConfig(config: string): string;
   validateStrategy(
     spec: string,
     open: Float64Array,
@@ -581,6 +582,10 @@ export function strategyApi(core: () => RawStrategyCore) {
           settingsJson(options.config),
         ),
       ) as TickBacktest;
+    },
+
+    validationConfig(config?: ValidationConfigInput): ValidationConfig {
+      return JSON.parse(core().validationConfig(settingsJson(config))) as ValidationConfig;
     },
 
     validateStrategy(spec: SpecInput, bars: BarColumns, config?: ValidationConfigInput): ValidationReport {

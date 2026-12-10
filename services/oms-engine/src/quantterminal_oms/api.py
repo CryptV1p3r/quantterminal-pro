@@ -34,6 +34,12 @@ from .domain import (
 )
 from .engine import Engine, UnknownVenueError
 from .export import AccountTable, export_account
+from .graduation import (
+    GraduationInputError,
+    GraduationRecord,
+    StrategyNotGraduatedError,
+    inline_bars,
+)
 from .keys import DelegatedKey, KeyVault, VaultError
 from .machine import InvalidRequestError, ManagedBracket
 from .store import UnknownBracketError
@@ -83,6 +89,8 @@ class BracketIn(_Body):
     take_profit_legs: list[TakeProfitIn] = Field(min_length=1)
     stop_loss_leg: StopLossIn
     policy: BracketPolicy = Field(default_factory=BracketPolicy)
+    strategy_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    """The strategy sending the bracket: on live venues it must have graduated."""
 
     def to_order(self, now: int) -> BracketOrder:
         order_id = self.order_id or uuid.uuid4().hex
@@ -113,6 +121,40 @@ class BracketIn(_Body):
                 "created_at": now,
             }
         )
+
+
+# Year 1 to year 10000 (exclusive): the range DuckDB timestamps hold.
+MIN_TS_MS = -62_135_596_800_000
+MAX_TS_MS = 253_402_300_800_000
+
+
+class LakeBarsIn(_Body):
+    symbol: str
+    venue: str
+    timeframe: str
+    start_ms: int = Field(default=MIN_TS_MS, ge=MIN_TS_MS, le=MAX_TS_MS)
+    end_ms: int = Field(default=MAX_TS_MS, ge=MIN_TS_MS, le=MAX_TS_MS)
+
+
+class InlineBarsIn(_Body):
+    ts_open: list[int] = Field(min_length=2)
+    open: list[float]
+    high: list[float]
+    low: list[float]
+    close: list[float]
+    volume: list[float]
+
+
+class GraduationIn(_Body):
+    """A strategy to validate, on the server's lake or on bars in the request."""
+
+    spec: dict[str, Any]
+    lake: LakeBarsIn | None = None
+    bars: InlineBarsIn | None = None
+    symbol: str | None = None
+    venue: str | None = None
+    """Data venue of inline bars (selects the configured costs)."""
+    timeframe: str | None = None
 
 
 class StopIn(_Body):
@@ -205,6 +247,7 @@ class BracketView(BaseModel):
     alerts: list[str]
     orders: list[VenueOrder]
     updated_at: int
+    strategy_hash: str | None
 
     @classmethod
     def of(cls, b: ManagedBracket) -> BracketView:
@@ -223,6 +266,7 @@ class BracketView(BaseModel):
             alerts=list(p.alerts),
             orders=list(b.orders.values()),
             updated_at=b.updated_at,
+            strategy_hash=b.strategy_hash,
         )
 
 
@@ -300,6 +344,14 @@ def create_app(
     async def _vault(_: Request, error: VaultError) -> JSONResponse:
         return JSONResponse({"detail": str(error)}, status_code=400)
 
+    @app.exception_handler(StrategyNotGraduatedError)
+    async def _not_graduated(_: Request, error: StrategyNotGraduatedError) -> JSONResponse:
+        return JSONResponse({"detail": str(error)}, status_code=403)
+
+    @app.exception_handler(GraduationInputError)
+    async def _graduation_input(_: Request, error: GraduationInputError) -> JSONResponse:
+        return JSONResponse({"detail": str(error)}, status_code=422)
+
     @app.exception_handler(VenueConfigError)
     async def _venue_config(_: Request, error: VenueConfigError) -> JSONResponse:
         return JSONResponse({"detail": str(error)}, status_code=400)
@@ -316,8 +368,78 @@ def create_app(
 
     @router.post("/v1/brackets", status_code=201)
     async def submit(body: BracketIn) -> BracketView:
-        b = await engine.submit(body.to_order(engine.clock()), body.policy)
+        b = await engine.submit(
+            body.to_order(engine.clock()), body.policy, strategy_hash=body.strategy_hash
+        )
         return BracketView.of(engine.get(b.order_id))
+
+    def lock() -> Any:
+        if engine.graduation is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "graduation is not configured")
+        return engine.graduation
+
+    @router.post("/v1/strategies/graduations", status_code=201)
+    async def graduate(body: GraduationIn) -> GraduationRecord:
+        """Runs the six checks on the server and records the outcome (passing or not)."""
+        graduation = lock()
+        if (body.lake is None) == (body.bars is None):
+            raise HTTPException(422, "give exactly one of `lake` and `bars`")
+        if body.lake is not None:
+            src = body.lake
+            table = await asyncio.to_thread(
+                graduation.lake_bars, src.symbol, src.venue, src.timeframe, src.start_ms, src.end_ms
+            )
+            record: GraduationRecord = await graduation.graduate(
+                body.spec,
+                table,
+                source="lake",
+                symbol=src.symbol,
+                venue=src.venue,
+                timeframe=src.timeframe,
+                now=engine.clock(),
+            )
+        else:
+            assert body.bars is not None
+            record = await graduation.graduate(
+                body.spec,
+                inline_bars(body.bars.model_dump()),
+                source="inline",
+                symbol=body.symbol,
+                venue=body.venue,
+                timeframe=body.timeframe,
+                now=engine.clock(),
+            )
+        return record
+
+    @router.get("/v1/strategies/graduations")
+    async def graduations() -> list[dict[str, Any]]:
+        """The latest record of every strategy (without reports)."""
+        records: list[GraduationRecord] = lock().current()
+        return [r.summary() for r in records]
+
+    @router.get("/v1/strategies/graduations/{strategy_hash}")
+    async def graduation_of(strategy_hash: str, history: bool = False) -> Any:
+        """The deciding record with its report, or every record (newest first)."""
+        graduation = lock()
+        if history:
+            return [r.summary() for r in graduation.history(strategy_hash)]
+        record = graduation.latest(strategy_hash)
+        if record is None:
+            raise HTTPException(
+                status.HTTP_404_NOT_FOUND, f"strategy {strategy_hash} has no graduation"
+            )
+        return record
+
+    @router.delete("/v1/strategies/graduations/{strategy_hash}")
+    async def revoke(strategy_hash: str) -> dict[str, Any]:
+        """Closes the lock for a strategy until it graduates again."""
+        try:
+            record: GraduationRecord = lock().revoke(strategy_hash, engine.clock())
+        except KeyError:
+            raise HTTPException(
+                status.HTTP_404_NOT_FOUND, f"strategy {strategy_hash} has no graduation"
+            ) from None
+        return record.summary()
 
     @router.get("/v1/brackets")
     async def brackets(

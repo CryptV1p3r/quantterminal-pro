@@ -79,6 +79,9 @@ def backtest_ticks(
 ) -> str:
     """Tick-by-tick backtest of a specification, with the aggregated bars, as JSON."""
 
+def validation_config(config_json: str = "") -> str:
+    """The full validation settings with defaults filled in, as JSON."""
+
 def validate_strategy(
     spec_json: str,
     open: pa.Array,

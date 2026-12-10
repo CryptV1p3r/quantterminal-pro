@@ -63,6 +63,22 @@ brackets use)::
     url = "ws://127.0.0.1:8765"
     token_file = "~/.quantterminal/daemon.token"
 
+    [graduation]                          # the lock: strategies trade live only after the 6 checks
+    lake = "~/.quantterminal/lake.duckdb" # validate on the server's own bars (optional)
+    min_bars = 250
+    max_age_days = 90                     # a passing validation must be renewed after this
+    allow_inline_bars = true              # also accept bars in the request
+    require_strategy_accounts = []        # accounts where every live bracket needs a strategy
+
+    [graduation.validation]               # quant-core settings; omitted fields take defaults
+    max_trials = 200
+    monte_carlo = { paths = 10000 }
+
+    [graduation.costs."*"]                # fill costs by data venue ("*": any other)
+    fee_rate = 0.0005
+    spread_bps = 2.0
+    slippage_bps = 1.0
+
 **Secrets never go in the file.** A secret field ``x`` is given as ``x_env`` (the name of an
 environment variable) or ``x_file`` (a file only its owner can read); a literal value is refused.
 Master wallet keys are never configured at all: DEX venues trade with delegated keys only
@@ -85,6 +101,7 @@ from typing import Any
 
 from .domain import InstrumentSpec, VenueCapabilities
 from .engine import Engine, now_ms
+from .graduation import GraduationLock, GraduationSettings
 from .keys import KeyVault, Secret, install_redaction
 from .store import Store
 from .venues.base import Venue
@@ -122,6 +139,7 @@ class Built:
     vault: KeyVault | None
     hyperliquid: Any | None
     """``HyperliquidAgents`` when a Hyperliquid venue is configured."""
+    graduation: GraduationLock
 
 
 # -- reading the file ------------------------------------------------------------------------------
@@ -176,6 +194,56 @@ def _bool(raw: Mapping[str, Any], key: str, where: str, default: bool) -> bool:
 def _path(raw: Mapping[str, Any], key: str, where: str, default: Path) -> Path:
     value = raw.get(key)
     return (Path(_str(raw, key, where)) if value is not None else default).expanduser()
+
+
+def graduation_of(raw: Mapping[str, Any]) -> GraduationSettings:
+    """The ``[graduation]`` table, checked against the Rust core's validation settings."""
+    from quantterminal import quant
+
+    table = _table(raw, "graduation", "")
+    where = "graduation"
+    known = {
+        "lake",
+        "min_bars",
+        "max_age_days",
+        "allow_inline_bars",
+        "require_strategy_accounts",
+        "validation",
+        "costs",
+    }
+    unknown = sorted(set(table) - known)
+    if unknown:
+        raise ConfigError(f"{where} has unknown keys: {', '.join(unknown)}")
+    validation = _table(table, "validation", where)
+    costs = _table(table, "costs", where)
+    try:
+        quant.validation_config(validation)
+        for venue, venue_costs in costs.items():
+            if not isinstance(venue_costs, dict):
+                raise ConfigError(f"{where}.costs.{venue} must be a table")
+            quant.validation_config({"backtest": {"costs": venue_costs}})
+    except ValueError as error:
+        raise ConfigError(f"{where}: {error}") from None
+    accounts = table.get("require_strategy_accounts", [])
+    if not isinstance(accounts, list) or not all(isinstance(a, str) for a in accounts):
+        raise ConfigError(f"{where}.require_strategy_accounts must be a list of account ids")
+    max_age = table.get("max_age_days", 90.0)
+    if max_age is not None and (
+        not isinstance(max_age, int | float) or isinstance(max_age, bool) or max_age <= 0
+    ):
+        raise ConfigError(f"{where}.max_age_days must be a positive number")
+    min_bars = _int(table, "min_bars", where, 250)
+    if min_bars < 2:
+        raise ConfigError(f"{where}.min_bars must be at least 2")
+    return GraduationSettings(
+        validation=validation,
+        costs=costs,
+        min_bars=min_bars,
+        max_age_days=None if max_age is None else float(max_age),
+        allow_inline_bars=_bool(table, "allow_inline_bars", where, True),
+        lake=_path(table, "lake", where, Path()) if "lake" in table else None,
+        require_strategy_accounts=frozenset(accounts),
+    )
 
 
 def read_secret(
@@ -501,9 +569,11 @@ def build(
             hyperliquid = HyperliquidAgents(
                 open_vault(), clock=clock, network=_network(table, f"venues.{name}")
             )
+    graduation_settings = graduation_of(raw)
     settings.database.parent.mkdir(parents=True, exist_ok=True)
-    engine = Engine(Store(settings.database), venues, clock=clock)
-    return Built(settings, engine, venues, vault[0] if vault else None, hyperliquid)
+    graduation = GraduationLock(settings.database, graduation_settings)
+    engine = Engine(Store(settings.database), venues, clock=clock, graduation=graduation)
+    return Built(settings, engine, venues, vault[0] if vault else None, hyperliquid, graduation)
 
 
 def describe(built: Built) -> list[str]:
@@ -525,6 +595,19 @@ def describe(built: Built) -> list[str]:
             if on
         ]
         lines.append(f"venue {name}: {type(venue).__name__} ({', '.join(features) or 'basic'})")
+    from quantterminal import quant
+
+    g = built.graduation.settings
+    gates = quant.validation_config(g.validation)
+    lines.append(
+        "graduation lock: live brackets with a strategy_hash need a passing validation"
+        f" (WFE > {gates['wfa']['min_efficiency']}, PBO < {gates['pbo']['max_pbo']},"
+        f" deflated Sharpe > {gates['dsr']['min_deflated_sharpe']}"
+        f" with p < {gates['dsr']['max_p_value']}, cost stress, sensitivity drop"
+        f" <= {gates['sensitivity']['max_drop']}, Monte Carlo"
+        f" {gates['monte_carlo']['paths']} paths); bars from"
+        f" {g.lake or 'requests only'}{'' if g.allow_inline_bars or g.lake is None else ' only'}"
+    )
     return lines
 
 

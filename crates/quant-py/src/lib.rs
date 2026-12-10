@@ -301,6 +301,13 @@ fn backtest_ticks(
         .map_err(value_error)
 }
 
+/// The full validation settings with defaults filled in (rejects unknown fields), as JSON.
+#[pyfunction]
+#[pyo3(signature = (config_json=""))]
+fn validation_config(config_json: &str) -> PyResult<String> {
+    api::validation_config(config_json).map_err(value_error)
+}
+
 /// Runs the six graduation checks on a specification: the report as JSON.
 #[pyfunction]
 #[pyo3(signature = (spec_json, open, high, low, close, volume, ts_open_ms=None, config_json=""))]
@@ -405,6 +412,7 @@ fn quantterminal_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(backtest_strategy, module)?)?;
     module.add_function(wrap_pyfunction!(backtest_targets, module)?)?;
     module.add_function(wrap_pyfunction!(backtest_ticks, module)?)?;
+    module.add_function(wrap_pyfunction!(validation_config, module)?)?;
     module.add_function(wrap_pyfunction!(validate_strategy, module)?)?;
     module.add_function(wrap_pyfunction!(walk_forward, module)?)?;
     module.add_function(wrap_pyfunction!(probability_of_overfitting, module)?)?;
