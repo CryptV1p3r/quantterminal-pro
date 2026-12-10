@@ -81,7 +81,7 @@ class DuplicateFillError(Exception):
 
 
 class UnknownBracketError(KeyError):
-    pass
+    """No bracket with that order id is stored."""
 
 
 @dataclass(frozen=True)
@@ -254,9 +254,11 @@ class Store:
         return [ManagedBracket.model_validate_json(row[0]) for row in rows]
 
     def brackets(
-        self, account_id: str | None = None, state: str | None = None, limit: int = 200
+        self, account_id: str | None = None, state: str | None = None, limit: int | None = 200
     ) -> list[ManagedBracket]:
-        clauses, params = [], []
+        """Brackets, most recently updated first; ``limit=None`` returns all of them."""
+        clauses: list[str] = []
+        params: list[str | int] = []
         if account_id is not None:
             clauses.append("account_id = ?")
             params.append(account_id)
@@ -264,9 +266,11 @@ class Store:
             clauses.append("state = ?")
             params.append(state)
         where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
-        rows = self._read(
-            f"SELECT doc FROM brackets{where} ORDER BY updated_at DESC LIMIT ?", (*params, limit)
-        )
+        sql = f"SELECT doc FROM brackets{where} ORDER BY updated_at DESC"
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(limit)
+        rows = self._read(sql, params)
         return [ManagedBracket.model_validate_json(row[0]) for row in rows]
 
     def bracket_of(self, client_id: str) -> str | None:

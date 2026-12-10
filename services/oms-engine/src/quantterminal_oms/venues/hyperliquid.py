@@ -479,7 +479,7 @@ class HyperliquidVenue(Venue):
             fees = await _call(self.info.user_fees, master)
             fee = float(fees.get("userCrossRate", fee))
         except VenueConfigError:
-            pass  # no agent yet: preview with the base taker rate
+            fee = DEFAULT_TAKER_FEE  # no agent yet: preview with the base taker rate
         preview = preview_from_book(self.name, request, book, fee)
         return dataclasses.replace(
             preview,

@@ -72,7 +72,7 @@ class DelegatedKey:
 
 
 class VaultError(Exception):
-    pass
+    """The vault refused an operation (a master key, a bad key file, a missing key)."""
 
 
 class KeyVault:

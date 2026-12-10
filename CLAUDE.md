@@ -13,7 +13,10 @@ research OS, built to surpass TradingView. Full product spec: `docs/SPEC.md`.
    ruff, `mypy --strict`, `pytest`, `tsc --noEmit`, vitest, vite build, Playwright E2E.
    When a gate fails, re-run only the failing gate while fixing, then the full script once.
 3. **Security.** Never store or log master wallet private keys. DEX execution uses delegated
-   EIP-712 session (agent) keys only. Never commit `.env`, keys, or account data.
+   keys only: Hyperliquid agent keys approved by an EIP-712 signature; on dYdX v4 (no EIP-712
+   trading) permissioned trading keys, i.e. an authenticator limited to placing and cancelling
+   orders on one subaccount. Secrets come from env vars or mode-600 files, never config files.
+   Never commit `.env`, keys, or account data.
 4. **Phase order is strict:** 1 Monorepo, primitives, DuckDB/Parquet, Rust/WASM core, Export/SDK →
    2 Server-side OCO/OTO OMS and connectors → 3 1–16 chart parity and 6 quant checks →
    4 Order flow/footprint, custom sessions, NL screener → 5 Agentic chart-to-backtest and risk
@@ -36,7 +39,8 @@ research OS, built to surpass TradingView. Full product spec: `docs/SPEC.md`.
 | `packages/quant-node` (`@quantterminal/quant-node`) | The same API as `quant-wasm` over the native addon for Node services and scripts. `native/quant_core.node` is built by `scripts/build-node.sh`, not committed | Phase 1 ✓ |
 | `apps/web` | React 19 + Vite 8 + Tailwind v4 + Lightweight Charts **5.3.0** (pinned). Phase 1 shell: open or import bars, keep them in the browser lake (DuckDB-WASM on OPFS), chart them with any catalog indicator, export the active series as CSV/Parquet/Arrow | Shell ✓; grid and indicator settings in Phase 3 |
 | `apps/desktop` | Tauri v2 shell | Phase 6 (README only) |
-| `services/oms-engine` | FastAPI + TS daemon, SQLite WAL bracket state machine | Phase 2 (README only) |
+| `services/oms-engine` (`quantterminal_oms`) | Server-side OCO/OTO bracket OMS: pure state machine, SQLite WAL store (commit before send), engine with recovery and audit, FastAPI API and `quantterminal-oms` server (TOML config), account-linked export; venues: paper fill engine, Hyperliquid (agent keys), CCXT Pro, IBKR, Tradovate, and the dYdX daemon | Phase 2 ✓ |
+| `services/oms-engine/daemon` (`@quantterminal/oms-daemon`) | TypeScript dYdX v4 execution daemon (JSON-RPC over loopback WebSocket) with permissioned trading keys | Phase 2 ✓ |
 | `.claude/agents/` | Subagents: `rust-quant-engine`, `charting-ui`, `execution-oms`, `qa-verifier` | ✓ |
 | `.claude/commands/` | `/verify`, `/change-primitive` | ✓ |
 
@@ -164,6 +168,17 @@ Lightweight Charts 5.3.0 exactly.
 * Node's built-in `fetch` ignores `HTTPS_PROXY`; scripts that download through a proxy use curl.
 * Playwright runs against system Chrome (`channel: 'chrome'`); set `PLAYWRIGHT_CHANNEL=chromium`
   after `pnpm exec playwright install chromium` where Chrome is absent.
+* OMS: `dydx-v4-client` (Python) cannot be installed on Python 3.13 (pins coincurve 20 and
+  httpx<0.28), hence the TypeScript daemon. Load `@dydxprotocol/v4-client-js` through its CJS
+  build (`createRequire`); its ESM build breaks in Node. Its `placeOrder` swallows errors and its
+  REST client has no timeouts, so the daemon composes and broadcasts messages itself.
+* OMS: the daemon runs `.ts` directly on Node 22 type stripping, so its `src/` must be erasable
+  syntax (no enums, no parameter properties).
+* OMS: `websockets` ≥ 15 honours proxy variables; pass `proxy=None` for loopback connections and
+  pin adapter loggers at INFO (handshake headers carrying tokens are logged at DEBUG).
+* OMS: CCXT sends Binance USD-M stops to the algo-order service (`clientAlgoId`; cancel and fetch
+  need `{"trigger": True}`); Binance amends limit orders only, hence `amend_stops`.
+* OMS: Starlette's `TestClient` wants httpx 2; API stream tests run a real uvicorn server.
 
 ## Phase 1 status
 
@@ -177,12 +192,28 @@ and Node (napi-rs), both held to the same fixtures, the Python and TypeScript la
 (cross-checked against each other), the `quantterminal` CLI, and the web shell (indicator picker,
 browser lake on OPFS, file import, one-click CSV/Parquet/Arrow downloads) with Playwright E2E.
 
-Deferred to Phase 2: account-linked export (needs accounts, which arrive with the OMS).
+Account-linked export, deferred from Phase 1, shipped with the OMS in Phase 2.
+
+## Phase 2 status
+
+Done: `services/oms-engine`. Bracket state machine (multi-leg take-profit allocation, breakeven
+ratchet after N targets or at an R multiple, percentage and ATR trailing stops with ATR from the
+Rust core, synthetic server-side stops), SQLite WAL store with commit-before-send and a journal,
+engine with outbox, backoff, lookup-by-client-id recovery and a 30 s audit loop, FastAPI API and
+WebSocket stream, `quantterminal-oms` server, account-linked export (brackets and positions as
+canonical Parquet/CSV/Arrow). Venues: paper fill engine, Hyperliquid, CCXT Pro, IBKR,
+Tradovate, dYdX v4 via the TypeScript daemon. Gas/slippage previews on every venue. Each adapter
+is tested against a protocol-level fake; `tests/test_remote.py` runs brackets from the Python
+engine through the real daemon.
+
+Not in Phase 2: WalletConnect v2 pairing UI (the API takes the wallet's signature; the web UI
+for it comes with the trading panels in Phase 3).
 
 ## Subagents
 
 * `rust-quant-engine`: anything in `crates/quant-core` (indicators, backtester, WFA/PBO/DSR,
   Monte Carlo, VaR), numerical accuracy and WASM exports.
 * `charting-ui`: `apps/web` rendering, LWC 5.3.0 plugins, Canvas2D/WebGL2 overlays, pane sync.
-* `execution-oms`: `services/oms-engine`, bracket state machine, connectors, EIP-712 session keys.
+* `execution-oms`: `services/oms-engine` and its daemon, bracket state machine, connectors,
+  delegated keys (Hyperliquid agent keys, dYdX permissioned keys).
 * `qa-verifier`: writing/reviewing tests, reference-value checks, running and triaging gates.

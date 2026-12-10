@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import shutil
 import signal
 from collections.abc import AsyncIterator, Callable
@@ -39,10 +40,7 @@ DAEMON = Path(__file__).resolve().parents[1] / "daemon"
 NODE = shutil.which("node")
 READY = NODE is not None and (DAEMON / "node_modules" / "@dydxprotocol" / "v4-client-js").exists()
 
-pytestmark = [
-    pytest.mark.anyio,
-    pytest.mark.skipif(not READY, reason="needs node and the daemon's node_modules (pnpm install)"),
-]
+pytestmark = pytest.mark.anyio
 
 BTC = "BTC-USD"
 # BTC-USD on the simulated chain: atomic resolution -10, quantum conversion exponent -9, so a
@@ -64,6 +62,12 @@ class Daemon:
 
 @pytest.fixture
 async def daemon(tmp_path: Path) -> AsyncIterator[Daemon]:
+    if not READY:
+        # verify.sh sets QT_REQUIRE_CROSS_LANGUAGE=1: there a missing toolchain is a failure.
+        what = "node and the daemon's node_modules (pnpm install)"
+        if os.environ.get("QT_REQUIRE_CROSS_LANGUAGE") == "1":
+            pytest.fail(f"{what} are required for the daemon tests")
+        pytest.skip(f"{what} not available")
     assert NODE is not None
     log_path = tmp_path / "daemon.log"
     with log_path.open("wb") as log_file:

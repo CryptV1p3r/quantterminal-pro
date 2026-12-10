@@ -12,7 +12,15 @@ import pytest
 import uvicorn
 
 from quantterminal_oms.api import create_app
-from quantterminal_oms.server import ConfigError, build, describe, load, main, read_secret
+from quantterminal_oms.server import (
+    BUILDERS,
+    ConfigError,
+    build,
+    describe,
+    load,
+    main,
+    read_secret,
+)
 from quantterminal_oms.venues.ccxt_venue import CcxtVenue
 from quantterminal_oms.venues.hyperliquid import HyperliquidVenue
 from quantterminal_oms.venues.ibkr import IbkrVenue
@@ -211,3 +219,15 @@ async def test_serves_the_api_for_a_configured_venue(tmp_path: Path) -> None:
     finally:
         uv.should_exit = True
         await task
+
+
+def test_the_example_configuration_matches_the_documented_one() -> None:
+    import quantterminal_oms.server as module
+
+    example = Path(__file__).resolve().parents[1] / "oms.example.toml"
+    raw = load(example)
+    assert {table["kind"] for table in raw["venues"].values()} == set(BUILDERS)
+    documented = module.__doc__ or ""
+    for name, table in raw["venues"].items():
+        assert f"[venues.{name}]" in documented
+        assert f'kind = "{table["kind"]}"' in documented

@@ -13,6 +13,7 @@ import pytest
 import uvicorn
 import websockets
 
+from quantterminal import BracketOrder, DataLake, PrimitiveKind
 from quantterminal_oms.api import create_app
 from quantterminal_oms.domain import InstrumentSpec
 from quantterminal_oms.engine import Engine, RetryPolicy
@@ -250,3 +251,47 @@ async def _exercise_stream(port: int, base: str) -> None:
                 update = json.loads(await asyncio.wait_for(socket.recv(), 5))
                 if [o["status"] for o in update["data"]["orders"]] == ["OPEN"]:
                     break
+
+
+async def test_exports_the_account_as_canonical_files(
+    client: tuple[httpx.AsyncClient, Engine, PaperVenue], tmp_path: Path
+) -> None:
+    http, engine, paper = client
+    feed = "/v1/venues/paper/market/BTC-USDT"
+    await http.post(f"{feed}/book", json=BOOK, headers=AUTH)
+    await http.post("/v1/brackets", json=BRACKET, headers=AUTH)
+    await settle(engine, paper)
+    trade = {"price": 100.0, "size": 50.0, "aggressor": "SELL", "ts": 1_765_000_000_100}
+    await http.post(f"{feed}/trade", json=trade, headers=AUTH)
+    await settle(engine, paper)
+    await http.post("/v1/brackets", json={**BRACKET, "order_id": "b2"}, headers=AUTH)
+    await settle(engine, paper)
+
+    positions = await http.get("/v1/accounts/acct/export/positions?format=csv", headers=AUTH)
+    assert positions.status_code == 200, positions.text
+    assert positions.headers["content-type"].startswith("text/csv")
+    assert positions.headers["x-row-count"] == "1"
+    assert 'filename="acct-positions.csv"' in positions.headers["content-disposition"]
+    header, row = positions.text.strip().splitlines()
+    assert header.split(",")[:3] == ["position_id", "account_id", "venue"]
+    assert ",acct,paper," in f",{row},"
+
+    await http.post("/v1/brackets/b1/flatten", headers=AUTH)
+    await settle(engine, paper)
+    for fmt in ("parquet", "arrow"):
+        response = await http.get(f"/v1/accounts/acct/export/brackets?format={fmt}", headers=AUTH)
+        assert response.status_code == 200, response.text
+        path = tmp_path / f"brackets.{fmt}"
+        path.write_bytes(response.content)
+        with DataLake() as lake:
+            rows = lake.read_file(PrimitiveKind.BRACKET_ORDER, path)
+        brackets = [row for row in rows if isinstance(row, BracketOrder)]
+        assert len(brackets) == len(rows)
+        states = {row.order_id: row.state_machine_status for row in brackets}
+        assert states == {"b1": "CLOSED", "b2": "ENTRY_SUBMITTED"}
+
+    other = await http.get("/v1/accounts/nobody/export/brackets", headers=AUTH)
+    assert other.headers["x-row-count"] == "0"
+    assert (await http.get("/v1/accounts/acct/export/fills", headers=AUTH)).status_code == 422
+    bad = await http.get("/v1/accounts/acct/export/brackets?format=xlsx", headers=AUTH)
+    assert bad.status_code == 422

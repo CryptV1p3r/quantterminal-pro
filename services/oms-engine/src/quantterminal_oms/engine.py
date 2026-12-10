@@ -79,7 +79,7 @@ class RetryPolicy:
 
 
 class UnknownVenueError(KeyError):
-    pass
+    """A bracket names a venue the engine was not configured with."""
 
 
 class Engine:

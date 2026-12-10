@@ -17,7 +17,7 @@ from contextlib import asynccontextmanager
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, WebSocket, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from quantterminal import BracketOrder, PortfolioPosition
@@ -33,6 +33,7 @@ from .domain import (
     VenueOrder,
 )
 from .engine import Engine, UnknownVenueError
+from .export import AccountTable, export_account
 from .keys import DelegatedKey, KeyVault, VaultError
 from .machine import InvalidRequestError, ManagedBracket
 from .store import UnknownBracketError
@@ -395,6 +396,34 @@ def create_app(
     @router.get("/v1/accounts/{account_id}/positions")
     async def positions(account_id: str, venue: str | None = None) -> list[PortfolioPosition]:
         return await engine.positions(account_id, venue)
+
+    @router.get("/v1/accounts/{account_id}/export/{table}")
+    async def export(
+        account_id: str,
+        table: AccountTable,
+        format: Literal["parquet", "csv", "arrow"] = "parquet",
+        venue: str | None = None,
+    ) -> Response:
+        """The account's brackets (every state, from the OMS store) or open positions (from the
+        venues) as one canonical Parquet, CSV or Arrow file."""
+        rows: list[BracketOrder] | list[PortfolioPosition]
+        if table == "brackets":
+            rows = [
+                b.order
+                for b in engine.store.brackets(account_id=account_id, limit=None)
+                if venue is None or b.order.venue == venue
+            ]
+        else:
+            rows = await engine.positions(account_id, venue)
+        file = await asyncio.to_thread(export_account, account_id, table, rows, format)
+        return Response(
+            file.content,
+            media_type=file.media_type,
+            headers={
+                "Content-Disposition": f'attachment; filename="{file.filename}"',
+                "X-Row-Count": str(file.rows),
+            },
+        )
 
     @router.post("/v1/preview")
     async def preview(body: PreviewIn) -> ExecutionPreview:

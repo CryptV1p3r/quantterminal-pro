@@ -1,0 +1,61 @@
+# QuantTerminal OMS configuration (quantterminal-oms --config <this file>).
+# Every table under [venues] is one venue; its key is the venue name brackets use.
+# Secrets are never written here: give a secret field x as x_env (environment variable) or
+# x_file (a file readable only by its owner). Master wallet keys are never configured.
+
+[server]
+host = "127.0.0.1"
+port = 8710
+database = "~/.quantterminal/oms.sqlite"
+# token_env = "QT_OMS_TOKEN"          # required when host is not a loopback address
+vault = "~/.quantterminal/oms-vault.sqlite"
+vault_key_file = "~/.quantterminal/oms-vault.key"
+
+[venues.paper]
+kind = "paper"
+taker_fee = 0.0005
+instruments = { "BTC-USDT" = { tick_size = 0.1, lot_size = 0.001, min_qty = 0.001 } }
+
+[venues.hyperliquid]
+kind = "hyperliquid"                  # trades with agent keys approved by the wallet
+network = "testnet"
+
+[venues.binance]
+kind = "ccxt"
+exchange = "binanceusdm"
+market_type = "swap"
+account_id = "main"
+api_key_env = "QT_BINANCE_KEY"        # a trade-only key without withdrawal permission
+secret_env = "QT_BINANCE_SECRET"
+sandbox = true
+
+[venues.ibkr]
+kind = "ibkr"
+host = "127.0.0.1"
+port = 7497
+client_id = 17
+account_id = "DU1234567"
+
+[venues.ibkr.contracts.ES]
+secType = "FUT"
+symbol = "ES"
+lastTradeDateOrContractMonth = "202703"
+exchange = "CME"
+currency = "USD"
+
+[venues.tradovate]
+kind = "tradovate"
+environment = "demo"
+account = "DEMO123"
+name_env = "QT_TRADOVATE_NAME"
+password_env = "QT_TRADOVATE_PASSWORD"
+app_id = "QuantTerminal"
+app_version = "0.1.0"
+cid_env = "QT_TRADOVATE_CID"
+sec_env = "QT_TRADOVATE_SEC"
+device_id = "quantterminal-desk-1"
+
+[venues.dydx]
+kind = "remote"                       # the execution daemon (services/oms-engine/daemon)
+url = "ws://127.0.0.1:8765"
+token_file = "~/.quantterminal/daemon.token"

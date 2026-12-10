@@ -10,7 +10,7 @@ brackets use)::
     host = "127.0.0.1"
     port = 8710
     database = "~/.quantterminal/oms.sqlite"
-    token_env = "QT_OMS_TOKEN"            # required when host is not a loopback address
+    # token_env = "QT_OMS_TOKEN"          # required when host is not a loopback address
     vault = "~/.quantterminal/oms-vault.sqlite"
     vault_key_file = "~/.quantterminal/oms-vault.key"
 

@@ -127,7 +127,7 @@ def tradovate_client_id(client_id: str) -> str:
 
 
 class TradovateError(Exception):
-    pass
+    """Tradovate answered a request with an error."""
 
 
 class TradovateSocket:

@@ -498,7 +498,8 @@ class CcxtVenue(Venue):
                 if found and found.get("clientOrderId") == cid:
                     return dict(found)
             except (ccxt.OrderNotFound, ccxt.ArgumentsRequired, ccxt.BadRequest):
-                pass  # not every exchange looks orders up by client id: search the lists
+                # Not every exchange looks orders up by client id: search the lists.
+                found = None
         for fetch in (self.exchange.fetch_open_orders, self.exchange.fetch_closed_orders):
             for data in await self._call(fetch, market, None, None, flag):
                 if data.get("clientOrderId") == cid:
