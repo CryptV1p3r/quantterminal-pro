@@ -778,6 +778,7 @@ def _reconcile(b: ManagedBracket) -> list[Command]:
             continue  # in place, or not acknowledged yet: decide once the venue answers
         if (
             b.caps.amend
+            and (b.caps.amend_stops or current.type not in ("STOP_MARKET", "STOP_LIMIT"))
             and current.type == wanted.type
             and current.side == wanted.side
             and current.role != "ENTRY"

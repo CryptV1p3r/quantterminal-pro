@@ -204,6 +204,9 @@ class FakeHyperliquid:
                 if order is None or order.status != "open":
                     out.append({"error": "Cannot modify canceled or filled order"})
                     continue
+                if float(modify["order"]["s"]) * self.mids[order.coin] < 10:
+                    out.append({"error": "Order must have minimum value of $10."})
+                    continue  # refused before anything changed: the old order still rests
                 order.status = "canceled"
                 self._push(order)
                 out.append(self._new(user, modify["order"]))

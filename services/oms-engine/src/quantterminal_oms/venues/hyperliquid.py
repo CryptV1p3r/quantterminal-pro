@@ -554,7 +554,23 @@ class HyperliquidVenue(Venue):
             order.reduce_only,
             cloid,
         )
-        return self._order_response(order.client_id, response)
+        events = self._order_response(order.client_id, response)
+        if events and isinstance(events[0], OrderRejected):
+            return await self._withdraw(order, events[0].reason)
+        return events
+
+    async def _withdraw(self, order: VenueOrder, reason: str) -> list[Event]:
+        """A modify was refused: cancel the old order so the venue matches a rejected slot.
+
+        Reporting a rejection while the old order still rests would let the bracket re-place
+        the slot next to it. If the cancel is not confirmed, the order is looked up instead.
+        """
+        _, exchange = self._exchange(order.account_id)
+        cloid = self._remember(order.client_id)
+        response = await _call(exchange.cancel_by_cloid, coin_of(order.symbol), cloid)
+        if _statuses(response)[:1] == ["success"]:
+            return [OrderRejected(ts=self.clock(), client_id=order.client_id, reason=reason)]
+        raise VenueUnavailableError(f"modify refused ({reason}); cancel not confirmed")
 
     async def cancel(self, order: VenueOrder) -> list[Event]:
         _, exchange = self._exchange(order.account_id)

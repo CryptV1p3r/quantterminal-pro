@@ -261,8 +261,11 @@ async def test_orders_are_signed_by_the_agent_for_the_master(vault: KeyVault) ->
     assert snapshot.status == "FILLED"
     assert [(f.qty, f.price, f.liquidity) for f in snapshot.fills] == [(0.01, 99_500.0, "MAKER")]
 
-    [cancelled] = await venue.cancel(stop)
-    assert isinstance(cancelled, OrderCancelled)
+    # A refused modify must not leave the old stop resting under a rejected slot.
+    [refused] = await venue.amend(stop.model_copy(update={"qty": 0.00001}))
+    assert isinstance(refused, OrderRejected)
+    assert "minimum value" in refused.reason
+    assert not [o for o in fake.orders.values() if o.trigger and o.status == "open"]
     with pytest.raises(VenueUnavailableError, match="not confirmed"):
         await venue.cancel(stop)
     assert await venue.lookup(order("b9.ENTRY.1", "BUY", "LIMIT", 1, price=1.0)) is None

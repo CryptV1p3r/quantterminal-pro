@@ -58,6 +58,9 @@ class VenueCapabilities(_Model):
     native_stop_limit: bool
     amend: bool
     """Change quantity and prices of a working order in place."""
+    amend_stops: bool = True
+    """``amend`` also covers stop orders (some exchanges edit only limit orders); without it a
+    moved stop is cancelled and placed again under a new client id."""
     reduce_only: bool
     reserves_balance: bool
     """Open orders lock balance (spot): a stop and a take-profit cannot rest together, so the

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from helpers import NO_AMEND, SPEC, SPOT, Script, bracket_order, managed
+from helpers import NO_AMEND, PERP, SPEC, SPOT, Script, bracket_order, managed
 
 from quantterminal_oms.domain import (
     Amend,
@@ -145,6 +145,22 @@ def test_without_amend_exits_are_cancelled_then_replaced() -> None:
     assert stop.client_id == "b1.STOP.2"
     assert stop.qty == 0.5
     assert s.b.orders[first_stop.client_id].status == "CANCELLED"
+
+
+def test_stops_replaced_where_only_limits_amend() -> None:
+    caps = PERP.model_copy(update={"amend_stops": False})
+    s = Script(managed(caps=caps))
+    s.start()
+    s.fill("ENTRY")
+    commands = s.send(
+        TargetMoveRequested(ts=s.tick(), order_id="b1", leg_id="tp2", target_price=125)
+    )
+    assert [(type(c).__name__, c.order.slot) for c in commands] == [("Amend", "TP:tp2")]
+    commands = s.fill("TP:tp1")
+    assert [(type(c).__name__, c.order.slot) for c in commands] == [("Cancel", "STOP")]
+    stop = s.b.slot_order("STOP")
+    assert stop is not None
+    assert (stop.client_id, stop.qty) == ("b1.STOP.2", 0.5)
 
 
 def test_runner_keeps_its_stop() -> None:
