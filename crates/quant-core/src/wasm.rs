@@ -10,6 +10,7 @@ use wasm_bindgen::prelude::*;
 use crate::api::{self, Mode};
 use crate::backtest::TickInput;
 use crate::indicators::{self, BarInput, IndicatorOutput};
+use crate::orderflow::{Trades, book::BookUpdates};
 use crate::primitives::PrimitiveKind;
 use crate::schema;
 use crate::validation::validate_json;
@@ -324,4 +325,185 @@ pub fn monte_carlo(trade_returns: &[f64], config_json: &str) -> Result<String, J
 pub fn seasonals(ts_open_ms: &[f64], close: &[f64]) -> Result<String, JsError> {
     let ts = api::ts_from_f64(ts_open_ms).map_err(js)?;
     api::seasonals(&ts, close).map_err(js)
+}
+
+fn trades<'a>(ts: &'a [f64], price: &'a [f64], size: &'a [f64], side: &'a [f64]) -> Trades<'a> {
+    Trades {
+        ts_ms: ts,
+        price,
+        size,
+        side,
+    }
+}
+
+fn book<'a>(
+    ts: &'a [f64],
+    side: &'a [f64],
+    price: &'a [f64],
+    size: &'a [f64],
+    snapshot: &'a [f64],
+) -> BookUpdates<'a> {
+    BookUpdates {
+        ts_ms: ts,
+        side,
+        price,
+        size,
+        snapshot,
+    }
+}
+
+/// Signs trades (Lee-Ready quote rule, tick test fallback; `bid`/`ask` may be empty):
+/// `{side, rule}`.
+#[wasm_bindgen(js_name = classifyTrades)]
+pub fn classify_trades(price: &[f64], bid: &[f64], ask: &[f64]) -> Result<String, JsError> {
+    api::classify_trades(price, bid, ask).map_err(js)
+}
+
+/// Best bid and ask prevailing just before each trade: `{bid, ask}`.
+#[wasm_bindgen(js_name = prevailingQuotes)]
+#[allow(clippy::too_many_arguments)]
+pub fn prevailing_quotes(
+    book_ts: &[f64],
+    book_side: &[f64],
+    book_price: &[f64],
+    book_size: &[f64],
+    book_snapshot: &[f64],
+    tick_size: f64,
+    trade_ts: &[f64],
+) -> Result<String, JsError> {
+    let updates = book(book_ts, book_side, book_price, book_size, book_snapshot);
+    api::prevailing_quotes(updates, tick_size, trade_ts).map_err(js)
+}
+
+/// The best `depth` levels of the book at each time in `at_ms`.
+#[wasm_bindgen(js_name = bookSnapshots)]
+#[allow(clippy::too_many_arguments)]
+pub fn book_snapshots(
+    book_ts: &[f64],
+    book_side: &[f64],
+    book_price: &[f64],
+    book_size: &[f64],
+    book_snapshot: &[f64],
+    tick_size: f64,
+    at_ms: &[f64],
+    depth: usize,
+) -> Result<String, JsError> {
+    let updates = book(book_ts, book_side, book_price, book_size, book_snapshot);
+    api::book_snapshots(updates, tick_size, at_ms, depth).map_err(js)
+}
+
+/// Footprint bars with imbalances and stacked imbalance zones.
+#[wasm_bindgen]
+pub fn footprint(
+    ts: &[f64],
+    price: &[f64],
+    size: &[f64],
+    side: &[f64],
+    tick_size: f64,
+    config_json: &str,
+) -> Result<String, JsError> {
+    api::footprint(&trades(ts, price, size, side), tick_size, config_json).map_err(js)
+}
+
+/// Volume profile of trades on the tick grid, split by aggressor.
+#[wasm_bindgen(js_name = tradeProfile)]
+#[allow(clippy::too_many_arguments)]
+pub fn trade_profile(
+    ts: &[f64],
+    price: &[f64],
+    size: &[f64],
+    side: &[f64],
+    tick_size: f64,
+    row_ticks: f64,
+    value_area: f64,
+) -> Result<String, JsError> {
+    let row_ticks = api::ts_from_f64(&[row_ticks]).map_err(js)?[0];
+    api::trade_profile(
+        &trades(ts, price, size, side),
+        tick_size,
+        row_ticks,
+        value_area,
+    )
+    .map_err(js)
+}
+
+/// Cumulative volume delta candles.
+#[wasm_bindgen(js_name = deltaBars)]
+pub fn delta_bars(
+    ts: &[f64],
+    price: &[f64],
+    size: &[f64],
+    side: &[f64],
+    timeframe_ms: f64,
+    reset_ms: &[f64],
+) -> Result<String, JsError> {
+    let timeframe = api::ts_from_f64(&[timeframe_ms]).map_err(js)?[0];
+    api::delta_bars(&trades(ts, price, size, side), timeframe, reset_ms).map_err(js)
+}
+
+/// Iceberg orders from book updates and trades.
+#[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
+pub fn icebergs(
+    book_ts: &[f64],
+    book_side: &[f64],
+    book_price: &[f64],
+    book_size: &[f64],
+    book_snapshot: &[f64],
+    ts: &[f64],
+    price: &[f64],
+    size: &[f64],
+    side: &[f64],
+    tick_size: f64,
+    config_json: &str,
+) -> Result<String, JsError> {
+    let updates = book(book_ts, book_side, book_price, book_size, book_snapshot);
+    api::icebergs(
+        updates,
+        &trades(ts, price, size, side),
+        tick_size,
+        config_json,
+    )
+    .map_err(js)
+}
+
+/// Absorption events in trades.
+#[wasm_bindgen]
+pub fn absorption(
+    ts: &[f64],
+    price: &[f64],
+    size: &[f64],
+    side: &[f64],
+    tick_size: f64,
+    config_json: &str,
+) -> Result<String, JsError> {
+    api::absorption(&trades(ts, price, size, side), tick_size, config_json).map_err(js)
+}
+
+/// Default footprint, DOM and session settings.
+#[wasm_bindgen(js_name = orderflowDefaults)]
+pub fn orderflow_defaults() -> String {
+    api::orderflow_defaults()
+}
+
+/// Session VWAP, bands, initial balance, profiles and events.
+#[wasm_bindgen(js_name = sessionAnalytics)]
+#[allow(clippy::too_many_arguments)]
+pub fn session_analytics(
+    ts_open_ms: &[f64],
+    high: &[f64],
+    low: &[f64],
+    close: &[f64],
+    volume: &[f64],
+    windows_json: &str,
+    config_json: &str,
+) -> Result<String, JsError> {
+    let ts = api::ts_from_f64(ts_open_ms).map_err(js)?;
+    api::session_analytics(&ts, high, low, close, volume, windows_json, config_json).map_err(js)
+}
+
+/// Compiles an English screener query to a DuckDB plan.
+#[wasm_bindgen(js_name = screenerCompile)]
+pub fn screener_compile(query: &str, options_json: &str) -> Result<String, JsError> {
+    api::screener_compile(query, options_json).map_err(js)
 }

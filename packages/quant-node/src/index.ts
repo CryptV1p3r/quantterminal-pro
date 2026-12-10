@@ -1,7 +1,8 @@
 /**
  * QuantTerminal Pro's Rust core in Node.js as a native addon (napi-rs): the indicator catalog
  * and engine, volume profile, cumulative volume delta, canonical primitive validation, the
- * backtest runners, the six graduation checks and seasonals.
+ * backtest runners, the six graduation checks, seasonals, order flow, session analytics and
+ * the natural-language screener compiler.
  *
  * Same API and the same numbers as `@quantterminal/quant-wasm` in the browser, without loading
  * WebAssembly: services, scripts and backtests on the server compute exactly what the chart
@@ -13,6 +14,7 @@ import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
+import { orderflowApi, type RawOrderflowCore } from '@quantterminal/quant-wasm/orderflow';
 import { strategyApi } from '@quantterminal/quant-wasm/strategy';
 import type {
   BarArrays,
@@ -33,11 +35,13 @@ export type {
   ParamSpec,
   VolumeProfile,
 } from '@quantterminal/quant-wasm';
+export type * from '@quantterminal/quant-wasm/orderflow';
 export type * from '@quantterminal/quant-wasm/strategy';
+export { ScreenerCompileError } from '@quantterminal/quant-wasm/orderflow';
 export { CHECK_NAMES } from '@quantterminal/quant-wasm/strategy';
 
 /** The functions `crates/quant-node` exports. */
-interface NativeCore extends RawStrategyCore {
+interface NativeCore extends RawStrategyCore, RawOrderflowCore {
   indicatorCatalog(): string;
   computeIndicator(
     id: string,
@@ -159,3 +163,28 @@ export const deflatedSharpe = strategy.deflatedSharpe;
 export const monteCarlo = strategy.monteCarlo;
 /** Year × month return matrix and weekday statistics. */
 export const seasonals = strategy.seasonals;
+
+const orderflow = orderflowApi(core);
+
+/** Signs trades: Lee-Ready quote rule, tick test otherwise. */
+export const classifyTrades = orderflow.classifyTrades;
+/** Best bid and ask prevailing before each trade. */
+export const prevailingQuotes = orderflow.prevailingQuotes;
+/** Order book ladders at given times. */
+export const bookSnapshots = orderflow.bookSnapshots;
+/** Footprint bars with imbalances and stacked zones. */
+export const footprint = orderflow.footprint;
+/** Trade volume profile with the bid/ask split. */
+export const tradeProfile = orderflow.tradeProfile;
+/** Cumulative volume delta candles. */
+export const deltaBars = orderflow.deltaBars;
+/** Iceberg orders. */
+export const icebergs = orderflow.icebergs;
+/** Absorption events. */
+export const absorption = orderflow.absorption;
+/** Default footprint, DOM and session settings. */
+export const orderflowDefaults = orderflow.orderflowDefaults;
+/** Session VWAP, bands, initial balance, profiles and events. */
+export const sessionAnalytics = orderflow.sessionAnalytics;
+/** Compiles an English screener query to DuckDB SQL. */
+export const screenerCompile = orderflow.screenerCompile;

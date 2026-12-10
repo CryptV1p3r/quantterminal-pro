@@ -17,7 +17,16 @@ use crate::checks::{
     pbo::PboConfig, wfa::WfaConfig,
 };
 use crate::indicators::BarInput;
+use crate::orderflow::{
+    OrderflowError, Trades,
+    book::{self, BookUpdates},
+    classify,
+    dom::{self, DomConfig},
+    footprint::{self as fp, FootprintConfig},
+};
+use crate::screener::{self, CompileOptions, ScreenerError};
 use crate::seasonals::{self, SeasonalsError};
+use crate::sessions::{self, SessionBars, SessionConfig, SessionError, SessionWindow};
 
 /// Why an API call failed.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -39,6 +48,15 @@ pub enum ApiError {
     /// Seasonals rejected their input.
     #[error(transparent)]
     Seasonals(#[from] SeasonalsError),
+    /// An order flow computation rejected its input.
+    #[error(transparent)]
+    Orderflow(#[from] OrderflowError),
+    /// Session analytics rejected their input.
+    #[error(transparent)]
+    Session(#[from] SessionError),
+    /// A screener query did not compile.
+    #[error(transparent)]
+    Screener(#[from] ScreenerError),
 }
 
 /// Result alias for the API.
@@ -327,6 +345,140 @@ pub fn monte_carlo(trade_returns: &[f64], config_json: &str) -> Result<String> {
 /// Seasonals of a close series (see [`crate::seasonals`]).
 pub fn seasonals(ts_open_ms: &[i64], close: &[f64]) -> Result<String> {
     Ok(to_json(&seasonals::seasonals(ts_open_ms, close)?))
+}
+
+/// Signs trades by the Lee-Ready quote rule with the tick test as fallback (`bid`/`ask` may be
+/// empty). Returns `{side: [+1|-1|0], rule: ["quote"|"tick"|"none"]}`.
+pub fn classify_trades(price: &[f64], bid: &[f64], ask: &[f64]) -> Result<String> {
+    #[derive(Serialize)]
+    struct Out {
+        side: Vec<i8>,
+        rule: Vec<classify::Rule>,
+    }
+    let (side, rule) = classify::classify_trades(price, bid, ask)?;
+    Ok(to_json(&Out { side, rule }))
+}
+
+/// Best bid and ask prevailing just before each trade time, replayed from book updates:
+/// `{bid, ask}` (`null` where a side is empty).
+pub fn prevailing_quotes(
+    updates: BookUpdates<'_>,
+    tick_size: f64,
+    trade_ts_ms: &[f64],
+) -> Result<String> {
+    #[derive(Serialize)]
+    struct Out {
+        bid: Vec<f64>,
+        ask: Vec<f64>,
+    }
+    let (bid, ask) = book::prevailing_quotes(updates, tick_size, trade_ts_ms)?;
+    Ok(to_json(&Out { bid, ask }))
+}
+
+/// The best `depth` levels of the book at each time in `at_ms` (non-decreasing):
+/// `[{ts_ms, bids, asks, bid_levels, ask_levels}]`.
+pub fn book_snapshots(
+    updates: BookUpdates<'_>,
+    tick_size: f64,
+    at_ms: &[f64],
+    depth: usize,
+) -> Result<String> {
+    Ok(to_json(&book::book_snapshots(
+        updates, tick_size, at_ms, depth,
+    )?))
+}
+
+/// Footprint bars with imbalances and stacked zones (`config_json`: a [`FootprintConfig`]).
+pub fn footprint(trades: &Trades<'_>, tick_size: f64, config_json: &str) -> Result<String> {
+    let config: FootprintConfig = settings("footprint config", config_json)?;
+    Ok(to_json(&fp::footprint(trades, tick_size, &config)?))
+}
+
+/// Volume profile of trades on the tick grid, split by aggressor.
+pub fn trade_profile(
+    trades: &Trades<'_>,
+    tick_size: f64,
+    row_ticks: i64,
+    value_area: f64,
+) -> Result<String> {
+    Ok(to_json(&fp::trade_profile(
+        trades, tick_size, row_ticks, value_area,
+    )?))
+}
+
+/// Cumulative volume delta candles (`reset_ms`: times the running total restarts).
+pub fn delta_bars(trades: &Trades<'_>, timeframe_ms: i64, reset_ms: &[f64]) -> Result<String> {
+    Ok(to_json(&fp::delta_bars(trades, timeframe_ms, reset_ms)?))
+}
+
+/// Iceberg orders found by replaying book updates and trades (`config_json`: a [`DomConfig`]).
+pub fn icebergs(
+    updates: BookUpdates<'_>,
+    trades: &Trades<'_>,
+    tick_size: f64,
+    config_json: &str,
+) -> Result<String> {
+    let config: DomConfig = settings("DOM config", config_json)?;
+    Ok(to_json(&dom::icebergs(
+        updates, trades, tick_size, &config,
+    )?))
+}
+
+/// Absorption events in trades (`config_json`: a [`DomConfig`]).
+pub fn absorption(trades: &Trades<'_>, tick_size: f64, config_json: &str) -> Result<String> {
+    let config: DomConfig = settings("DOM config", config_json)?;
+    Ok(to_json(&dom::absorption(trades, tick_size, &config)?))
+}
+
+/// The order flow settings with defaults filled in: `{footprint, dom, session}`.
+pub fn orderflow_defaults() -> String {
+    #[derive(Serialize)]
+    struct Defaults {
+        footprint: FootprintConfig,
+        dom: DomConfig,
+        session: SessionConfig,
+    }
+    to_json(&Defaults {
+        footprint: FootprintConfig::default(),
+        dom: DomConfig::default(),
+        session: SessionConfig::default(),
+    })
+}
+
+/// Session VWAP and bands, initial balance, per-session profiles and events
+/// (`windows_json`: `[{start_ms, end_ms}]`, sorted and disjoint; `config_json`: a
+/// [`SessionConfig`]).
+pub fn session_analytics(
+    ts_open_ms: &[i64],
+    high: &[f64],
+    low: &[f64],
+    close: &[f64],
+    volume: &[f64],
+    windows_json: &str,
+    config_json: &str,
+) -> Result<String> {
+    let windows: Vec<SessionWindow> =
+        serde_json::from_str(windows_json).map_err(|e| ApiError::Json {
+            what: "session windows",
+            message: e.to_string(),
+        })?;
+    let config: SessionConfig = settings("session config", config_json)?;
+    let bars = SessionBars {
+        ts_open_ms,
+        high,
+        low,
+        close,
+        volume,
+    };
+    Ok(to_json(&sessions::session_analytics(
+        &bars, &windows, &config,
+    )?))
+}
+
+/// Compiles an English screener query to a DuckDB plan (`options_json`: [`CompileOptions`]).
+pub fn screener_compile(query: &str, options_json: &str) -> Result<String> {
+    let options: CompileOptions = settings("screener options", options_json)?;
+    Ok(to_json(&screener::compile(query, &options)?))
 }
 
 /// Converts epoch-millisecond times that crossed a JavaScript boundary as `f64`.
