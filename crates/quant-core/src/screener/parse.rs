@@ -1651,6 +1651,11 @@ impl Parser {
             parts.push(self.and_expr()?);
         }
         if parts.len() > 1 {
+            // "forex with atr > 0.01 or rsi > 70 on the 4h chart": universe words before the
+            // first alternative and after the last one scope the whole query, not one branch.
+            let prefix = hoist_modifiers(&mut parts[0], true);
+            let last = parts.len() - 1;
+            let suffix = hoist_modifiers(&mut parts[last], false);
             for p in &parts {
                 if let Some((s, e)) = modifier_span(p) {
                     return Err(ScreenerError::at(
@@ -1660,10 +1665,43 @@ impl Parser {
                     ));
                 }
             }
-            return Ok(Expr::Or(parts));
+            if prefix.is_empty() && suffix.is_empty() {
+                return Ok(Expr::Or(parts));
+            }
+            let mut all = prefix;
+            all.push(Expr::Or(parts));
+            all.extend(suffix);
+            return Ok(Expr::And(all));
         }
         Ok(parts.remove(0))
     }
+}
+
+/// Moves the universe words at the start (`leading`) or end of an `and` out of it, as long as
+/// a condition stays behind; returns them in query order.
+fn hoist_modifiers(part: &mut Expr, leading: bool) -> Vec<Expr> {
+    let Expr::And(items) = part else {
+        return Vec::new();
+    };
+    let is_modifier = |e: &Expr| matches!(e, Expr::Modifier { .. });
+    let count = if leading {
+        items.iter().take_while(|e| is_modifier(e)).count()
+    } else {
+        items.iter().rev().take_while(|e| is_modifier(e)).count()
+    };
+    if count == 0 || count == items.len() {
+        return Vec::new();
+    }
+    let hoisted: Vec<Expr> = if leading {
+        items.drain(..count).collect()
+    } else {
+        let at = items.len() - count;
+        items.drain(at..).collect()
+    };
+    if items.len() == 1 {
+        *part = items.remove(0);
+    }
+    hoisted
 }
 
 fn rsi(op: CmpOp, level: f64) -> Expr {

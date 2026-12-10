@@ -143,7 +143,12 @@ fn assert_matches(what: &str, json: &str, expected: &Value, rel: f64) {
     let actual: Value = serde_json::from_str(json).unwrap();
     let mut out = Vec::new();
     diff(what, &actual, expected, rel, &mut out);
-    assert!(out.is_empty(), "{} differences:\n{}", out.len(), out.join("\n"));
+    assert!(
+        out.is_empty(),
+        "{} differences:\n{}",
+        out.len(),
+        out.join("\n")
+    );
 }
 
 #[test]
@@ -169,7 +174,11 @@ fn classification_and_prevailing_quotes() {
         .zip(&t.trades.side)
         .filter(|(s, t)| s.as_f64() == Some(**t))
         .count();
-    assert!(agree * 100 >= sides.len() * 99, "{agree} of {}", sides.len());
+    assert!(
+        agree * 100 >= sides.len() * 99,
+        "{agree} of {}",
+        sides.len()
+    );
 }
 
 #[test]
@@ -187,8 +196,8 @@ fn footprints_match_reference() {
     let t = tape();
     let cases: Vec<Case> = serde_json::from_value(expected()["footprint"].clone()).unwrap();
     for (k, case) in cases.iter().enumerate() {
-        let json = api::footprint(&t.trades.trades(), t.tick_size, &case.config.to_string())
-            .unwrap();
+        let json =
+            api::footprint(&t.trades.trades(), t.tick_size, &case.config.to_string()).unwrap();
         assert_matches(&format!("footprint[{k}]"), &json, &case.result, 0.0);
     }
 }

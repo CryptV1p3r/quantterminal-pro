@@ -15,11 +15,12 @@ import json
 import os
 import shutil
 import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from quantterminal import FORMATS, DataLake, PrimitiveKind, decode
+from quantterminal import FORMATS, DataLake, PrimitiveKind, decode, sessions
 
 from conftest import CONFORMANCE_DIR, REPO_ROOT, valid_rows
 
@@ -87,13 +88,13 @@ SDK_TS = REPO_ROOT / "packages" / "sdk-ts"
 SUFFIX = {"parquet": ".parquet", "csv": ".csv", "arrow": ".arrow"}
 
 
-def _run_ts(*args: str) -> subprocess.CompletedProcess[str]:
+def _run_ts(*args: str, script: str = "scripts/interchange.ts") -> subprocess.CompletedProcess[str]:
     node = shutil.which("node")
     _require(node is not None, "node")
     _require((SDK_TS / "node_modules" / "@duckdb" / "node-api").exists(), "pnpm install")
     assert node is not None
     return subprocess.run(
-        [node, "--experimental-transform-types", "--no-warnings", "scripts/interchange.ts", *args],
+        [node, "--experimental-transform-types", "--no-warnings", script, *args],
         cwd=SDK_TS,
         capture_output=True,
         text=True,
@@ -137,3 +138,18 @@ def test_python_exports_load_in_typescript(tmp_path: Path) -> None:
         expected = sorted(r.model_dump_json() for r in valid_rows(kind))
         for fmt in FORMATS:
             assert _wire_keys(kind, decoded[kind.type_name][fmt]) == expected, (kind, fmt)
+
+
+def test_session_templates_expand_identically_in_typescript() -> None:
+    """Every built-in template over all of 2026 (both daylight saving changes on three
+    continents): the TypeScript SDK (Intl) and Python (zoneinfo) give the same UTC windows."""
+    start = int(datetime(2026, 1, 1, tzinfo=UTC).timestamp() * 1000)
+    end = int(datetime(2027, 1, 1, tzinfo=UTC).timestamp() * 1000)
+    result = _run_ts(str(start), str(end), script="scripts/sessions.ts")
+    assert result.returncode == 0, result.stderr
+    typescript = json.loads(result.stdout)
+    assert set(typescript) == {t.id for t in sessions.TEMPLATES}
+    for template in sessions.TEMPLATES:
+        python = template.windows(start, end)
+        assert len(python) > 50
+        assert typescript[template.id] == python, template.id

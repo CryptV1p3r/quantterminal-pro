@@ -230,6 +230,9 @@ fn errors_point_at_the_text() {
     assert!(e.message.contains("percentage"));
     assert!(parse("(rsi < 30").is_err());
     assert!(parse("rsi < 30 or coins").is_err());
+    let e = parse("rsi < 30 or stocks with rsi > 70").unwrap_err();
+    assert!(e.message.contains("“or”"));
+    assert!(parse("not (forex with rsi < 30 or rsi > 70)").is_err());
     assert!(parse("").is_err());
     assert!(compile("market cap crossed above 1b", &CompileOptions::default()).is_err());
     assert!(
@@ -288,4 +291,35 @@ fn sql_shape() {
     assert!(!ath.sql.contains("latest AS"));
     assert_eq!(timeframe_ms("4h"), Some(14_400_000));
     assert_eq!(timeframe_ms("0m"), None);
+}
+
+#[test]
+fn universe_words_around_an_or_scope_the_whole_query() {
+    let q = parse("forex with atr 14 > 0.01 or rsi > 70 on the 4h chart").unwrap();
+    assert_eq!(
+        q.universe.asset_classes.iter().copied().collect::<Vec<_>>(),
+        vec!["FX"]
+    );
+    assert_eq!(q.timeframe.as_deref(), Some("4h"));
+    let Some(Expr::Or(alternatives)) = q.condition else {
+        panic!("expected one disjunction, got {:?}", q.condition);
+    };
+    assert_eq!(alternatives.len(), 2);
+    assert_eq!(alternatives[1], cmp(Kind::Rsi, 14, CmpOp::Gt, 70.0));
+    // The same query with the alternatives in parentheses compiles to the same SQL.
+    let options = CompileOptions::default();
+    assert_eq!(
+        compile(
+            "forex with atr 14 > 0.01 or rsi > 70 on the 4h chart",
+            &options
+        )
+        .unwrap()
+        .sql,
+        compile(
+            "forex with (atr 14 > 0.01 or rsi > 70) on the 4h chart",
+            &options
+        )
+        .unwrap()
+        .sql
+    );
 }
