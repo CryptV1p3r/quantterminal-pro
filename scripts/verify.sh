@@ -51,6 +51,13 @@ uv sync --frozen
 step "TypeScript: install"
 pnpm install --frozen-lockfile
 
+# pytest compares Python reports with the native Node addon, so both bindings are built first.
+step "WASM: build JS bindings for packages/quant-wasm"
+bash scripts/build-wasm.sh
+
+step "Node: build the native addon for packages/quant-node (napi-rs)"
+bash scripts/build-node.sh
+
 step "Python: ruff"
 uv run ruff check
 uv run ruff format --check
@@ -64,12 +71,6 @@ uv run pytest packages/sdk-python
 # The OMS suite includes the cross-language tests against the TypeScript dYdX daemon.
 step "OMS: pytest (engine, venues, API, server, daemon integration)"
 uv run pytest services/oms-engine
-
-step "WASM: build JS bindings for packages/quant-wasm"
-bash scripts/build-wasm.sh
-
-step "Node: build the native addon for packages/quant-node (napi-rs)"
-bash scripts/build-node.sh
 
 step "TypeScript: tsc --noEmit"
 pnpm -r typecheck
