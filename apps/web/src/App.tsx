@@ -3,8 +3,10 @@ import {
   EXPORT_FORMATS,
   FILE_SUFFIXES,
   timeframeDurationMs,
+  MarketStore,
   type DataLake,
   type ExportFormat,
+  type MacroEvent,
   type NormalizedBar,
 } from '@quantterminal/sdk';
 import { useCallback, useEffect, useMemo, useReducer, useState, type ChangeEvent } from 'react';
@@ -15,6 +17,11 @@ import { downloadFile } from './data/download.ts';
 import { groupSeries, loadBars, type BarSeries, type LoadResult } from './data/loadBars.ts';
 import { DRAWING_KINDS, DRAWING_LABELS } from './drawings/model.ts';
 import { groupByCategory, toBarArrays } from './indicators/series.ts';
+import { eventMarkers } from './market/calendar.ts';
+import { CalendarPanel } from './market/CalendarPanel.tsx';
+import { FundamentalsPanel } from './market/FundamentalsPanel.tsx';
+import { HeatmapPanel } from './market/HeatmapPanel.tsx';
+import { SeasonalsPanel } from './market/SeasonalsPanel.tsx';
 import { CommandPalette } from './palette/CommandPalette.tsx';
 import type { Command } from './palette/commands.ts';
 import { tradesByBar, type RecordedTrade, type ReplaySnapshot } from './replay/engine.ts';
@@ -107,6 +114,10 @@ function computeIndicators(
 const PANELS = [
   { id: 'tester', label: 'Strategy Tester' },
   { id: 'replay', label: 'Bar replay' },
+  { id: 'heatmap', label: 'Heatmap' },
+  { id: 'seasonals', label: 'Seasonals' },
+  { id: 'fundamentals', label: 'Fundamentals' },
+  { id: 'calendar', label: 'Calendar' },
 ] as const;
 type PanelId = (typeof PANELS)[number]['id'];
 
@@ -141,6 +152,15 @@ function replayPriceLines(snapshot: ReplaySnapshot): ChartPriceLine[] {
   return lines;
 }
 
+const NO_MARKERS: readonly ChartMarker[] = [];
+
+/** Sorted union of marker lists (the chart wants them in time order). */
+const mergeMarkers = (...lists: readonly (readonly ChartMarker[])[]): readonly ChartMarker[] => {
+  const nonEmpty = lists.filter((l) => l.length > 0);
+  if (nonEmpty.length <= 1) return nonEmpty[0] ?? NO_MARKERS;
+  return nonEmpty.flat().sort((a, b) => a.time - b.time);
+};
+
 const isTyping = (target: EventTarget | null) =>
   target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
 
@@ -173,6 +193,10 @@ export function App() {
   const [lakeError, setLakeError] = useState<string | null>(null);
   const [exportFormat, setExportFormat] = useState<ExportFormat>('csv');
   const [activity, setActivity] = useState<string | null>(null);
+  const [market, setMarket] = useState<MarketStore | null>(null);
+  const [marketVersion, setMarketVersion] = useState(0);
+  const [calendarShown, setCalendarShown] = useState(false);
+  const [calendarEvents, setCalendarEvents] = useState<MacroEvent[]>([]);
 
   useEffect(() => {
     let live = true;
@@ -200,6 +224,24 @@ export function App() {
       live = false;
     };
   }, []);
+
+  const openedLake = lakeState.status === 'ready' ? lakeState.lake : null;
+  const lakePersistent = lakeState.status === 'ready' && lakeState.persistent;
+  useEffect(() => {
+    if (openedLake === null) return;
+    let live = true;
+    MarketStore.open(openedLake.engine)
+      .then((store) => live && setMarket(store))
+      .catch((error: unknown) => live && setLakeError(`Market tables: ${message(error)}`));
+    return () => {
+      live = false;
+    };
+  }, [openedLake]);
+  const onMarketWritten = useCallback(() => {
+    setMarketVersion((v) => v + 1);
+    if (openedLake !== null && lakePersistent) void openedLake.checkpoint();
+  }, [openedLake, lakePersistent]);
+  const calendarMarkers = useMemo(() => (calendarShown ? eventMarkers(calendarEvents) : NO_MARKERS), [calendarShown, calendarEvents]);
 
   useEffect(() => {
     hub.settings = { crosshair: workspace.sync.crosshair, dateRange: workspace.sync.dateRange };
@@ -369,6 +411,20 @@ export function App() {
     });
     return list;
   }, [workspace.active, workspace.layoutId, workspace.sync, activePane, seriesCatalog, indicatorSpecs]);
+
+  const seasonalBars = useMemo(() => {
+    const instrument = activePane?.instrument ?? null;
+    if (instrument === null || !seriesCatalog.timeframes(instrument).includes('1d')) return null;
+    return seriesCatalog.resolve(instrument, '1d')?.bars ?? null;
+  }, [activePane?.instrument, seriesCatalog]);
+  const priceOf = useCallback(
+    (symbol: string) => {
+      const instrument = seriesCatalog.instruments.find((i) => i.split('@')[0] === symbol);
+      const bars = instrument === undefined ? undefined : seriesCatalog.resolve(instrument, null)?.bars;
+      return bars?.[bars.length - 1]?.close ?? null;
+    },
+    [seriesCatalog],
+  );
 
   const indicatorError = activeIndicators.errors[0] ?? (core.status === 'failed' ? core.error : null);
 
@@ -614,11 +670,11 @@ export function App() {
                   bars={replaying?.bars ?? shown.bars}
                   dataKey={replaying === null ? shown.key : `${shown.key} replay`}
                   indicators={replaying?.indicators ?? (paneIndicators[i] ?? NO_PANE_INDICATORS).indicators}
-                  {...(replaying === null
-                    ? testerMarkers.paneId === pane.id
-                      ? { markers: testerMarkers.markers }
-                      : {}
-                    : { markers: replaying.markers, priceLines: replaying.priceLines })}
+                  markers={mergeMarkers(
+                    replaying === null ? (testerMarkers.paneId === pane.id ? testerMarkers.markers : NO_MARKERS) : replaying.markers,
+                    calendarMarkers,
+                  )}
+                  {...(replaying === null ? {} : { priceLines: replaying.priceLines })}
                   drawings={drawingsForPane(workspace, pane)}
                   selectedDrawing={workspace.selectedDrawing}
                   tool={i === workspace.active ? workspace.tool : null}
@@ -648,6 +704,36 @@ export function App() {
               replay={replay}
               target={activePane === undefined || active === undefined ? null : { paneId: activePane.id, key: active.key, bars: active.bars }}
               loadTrades={loadTrades}
+            />
+          )}
+          {panel === 'heatmap' && (
+            <HeatmapPanel
+              store={market}
+              series={result.series}
+              instruments={seriesCatalog.instruments}
+              onSelect={(instrument) => dispatch({ type: 'series', pane: workspace.active, instrument })}
+              version={marketVersion}
+              onWritten={onMarketWritten}
+            />
+          )}
+          {panel === 'seasonals' && <SeasonalsPanel instrument={activePane?.instrument ?? null} bars={seasonalBars} coreReady={core.status === 'ready'} />}
+          {panel === 'fundamentals' && (
+            <FundamentalsPanel
+              store={market}
+              activeSymbol={activePane?.instrument?.split('@')[0] ?? null}
+              priceOf={priceOf}
+              version={marketVersion}
+              onWritten={onMarketWritten}
+            />
+          )}
+          {panel === 'calendar' && (
+            <CalendarPanel
+              store={market}
+              showOnCharts={calendarShown}
+              onShowOnCharts={setCalendarShown}
+              onEvents={setCalendarEvents}
+              version={marketVersion}
+              onWritten={onMarketWritten}
             />
           )}
         </section>
