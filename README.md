@@ -12,6 +12,8 @@ research operating system. See [`docs/SPEC.md`](docs/SPEC.md) for the product sp
 | `packages/sdk-python` | Python | `quantterminal`: models + DuckDB/Parquet data lake |
 | `packages/sdk-ts` | TypeScript | `@quantterminal/sdk`: types, decoders, validators, DuckDB schema |
 | `apps/web` | React 19 / Vite | Workstation UI on Lightweight Charts 5.3.0 |
+| `services/oms-engine` | Python | `quantterminal_oms`: server-side OCO/OTO bracket OMS, venue adapters, paper engine |
+| `services/oms-engine/daemon` | TypeScript | dYdX v4 execution daemon with permissioned trading keys |
 | `schemas/` | SQL / JSON | Canonical DuckDB DDL and cross-language conformance fixtures |
 
 ## Quick start

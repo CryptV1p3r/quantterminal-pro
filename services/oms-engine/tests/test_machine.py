@@ -1,0 +1,467 @@
+"""The bracket state machine, one behaviour per test."""
+
+from __future__ import annotations
+
+import pytest
+from helpers import NO_AMEND, PERP, SPEC, SPOT, Script, bracket_order, managed
+
+from quantterminal_oms.domain import (
+    Amend,
+    AtrTrail,
+    AtrUpdate,
+    BracketPolicy,
+    BreakevenRule,
+    Cancel,
+    CancelRequested,
+    FlattenRequested,
+    OrderRejected,
+    Place,
+    PriceUpdate,
+    SendFailed,
+    StopMoveRequested,
+    TargetMoveRequested,
+)
+from quantterminal_oms.machine import InvalidRequestError, start, step
+
+
+def price(script: Script, value: float) -> None:
+    script.send(PriceUpdate(ts=script.tick(), venue="paper", symbol="BTC-USDT", price=value))
+
+
+def legs(script: Script) -> list[str]:
+    o = script.b.order
+    return [str(leg.status) for leg in o.take_profit_legs] + [str(o.stop_loss_leg.status)]
+
+
+# -- creation and entry ----------------------------------------------------------------------------
+
+
+def test_prepare_rounds_to_tick_and_lot() -> None:
+    b = managed(
+        bracket_order(
+            entry_price=100.26,
+            qty=1.0004,
+            stop_loss_leg={"stop_price": 95.1, "trigger_type": "MARKET", "status": "PENDING"},
+        )
+    )
+    assert (b.order.entry_price, b.order.qty, b.order.stop_loss_leg.stop_price) == (
+        100.5,
+        1.0,
+        95.0,
+    )
+    assert b.state == "IDLE"
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"qty": 0.0004}, "below the minimum"),
+        ({"state_machine_status": "ENTRY_SUBMITTED"}, "must start in IDLE"),
+        (
+            {"stop_loss_leg": {"stop_price": 105.0, "trigger_type": "MARKET", "status": "PENDING"}},
+            "STOP_WRONG_SIDE",
+        ),
+        ({"symbol": "ETH-USDT"}, "instrument rules are for BTC-USDT"),
+    ],
+)
+def test_prepare_refuses_bad_brackets(changes: dict[str, object], message: str) -> None:
+    with pytest.raises(InvalidRequestError, match=message):
+        managed(bracket_order(**changes))
+
+
+def test_atr_trail_needs_an_absolute_trailing_config() -> None:
+    with pytest.raises(InvalidRequestError, match="ABSOLUTE trailing_config"):
+        managed(policy=BracketPolicy(atr_trail=AtrTrail(timeframe="1h")))
+
+
+def test_entry_then_exits_then_active() -> None:
+    s = Script(managed())
+    placed = s.start()
+    assert [c.order.slot for c in placed if isinstance(c, Place)] == ["ENTRY"]
+    entry = s.b.slot_order("ENTRY")
+    assert entry is not None
+    assert entry.status == "OPEN"
+    assert entry.type == "LIMIT"
+    assert entry.client_id == "b1.ENTRY.1"
+    assert s.b.state == "ENTRY_SUBMITTED"
+
+    s.fill("ENTRY")
+    working = s.working()
+    assert sorted(working) == ["STOP", "TP:tp1", "TP:tp2"]
+    assert (working["TP:tp1"].qty, working["TP:tp1"].price, working["TP:tp1"].reduce_only) == (
+        0.5,
+        110.0,
+        True,
+    )
+    assert (working["STOP"].type, working["STOP"].trigger_price, working["STOP"].qty) == (
+        "STOP_MARKET",
+        95.0,
+        1.0,
+    )
+    assert s.b.state == "BRACKETS_ACTIVE"
+    assert legs(s) == ["PENDING", "PENDING", "PENDING"]
+
+
+def test_take_profits_then_close() -> None:
+    s = Script(managed())
+    s.start()
+    s.fill("ENTRY")
+    commands = s.fill("TP:tp1")
+    amend = [c for c in commands if isinstance(c, Amend)]
+    assert [(c.order.slot, c.order.qty) for c in amend] == [("STOP", 0.5)]
+    assert legs(s) == ["FILLED", "PENDING", "PENDING"]
+    commands = s.fill("TP:tp2")
+    assert [c.order.slot for c in commands if isinstance(c, Cancel)] == ["STOP"]
+    assert s.b.state == "CLOSED"
+    assert legs(s) == ["FILLED", "FILLED", "CANCELLED"]
+    assert s.b.progress.close_reason == "take-profits filled"
+    assert s.b.progress.realized_pnl == pytest.approx(0.5 * 10 + 0.5 * 20)
+    assert s.b.terminal
+
+
+def test_stop_out_cancels_the_take_profits() -> None:
+    s = Script(managed())
+    s.start()
+    s.fill("ENTRY")
+    commands = s.fill("STOP", price=94.5)
+    assert sorted(c.order.slot for c in commands if isinstance(c, Cancel)) == ["TP:tp1", "TP:tp2"]
+    assert s.b.state == "CLOSED"
+    assert legs(s) == ["CANCELLED", "CANCELLED", "FILLED"]
+    assert s.b.progress.realized_pnl == pytest.approx(-5.5)
+    assert s.b.progress.close_reason == "stopped out"
+
+
+def test_without_amend_exits_are_cancelled_then_replaced() -> None:
+    s = Script(managed(caps=NO_AMEND))
+    s.start()
+    s.fill("ENTRY")
+    first_stop = s.b.slot_order("STOP")
+    assert first_stop is not None
+    commands = s.fill("TP:tp1")
+    assert [type(c).__name__ for c in commands] == ["Cancel"]
+    # The cancel confirmation (answered by the script) let the replacement through.
+    stop = s.b.slot_order("STOP")
+    assert stop is not None
+    assert stop.client_id == "b1.STOP.2"
+    assert stop.qty == 0.5
+    assert s.b.orders[first_stop.client_id].status == "CANCELLED"
+
+
+def test_stops_replaced_where_only_limits_amend() -> None:
+    caps = PERP.model_copy(update={"amend_stops": False})
+    s = Script(managed(caps=caps))
+    s.start()
+    s.fill("ENTRY")
+    commands = s.send(
+        TargetMoveRequested(ts=s.tick(), order_id="b1", leg_id="tp2", target_price=125)
+    )
+    assert [(type(c).__name__, c.order.slot) for c in commands] == [("Amend", "TP:tp2")]
+    commands = s.fill("TP:tp1")
+    assert [(type(c).__name__, c.order.slot) for c in commands] == [("Cancel", "STOP")]
+    stop = s.b.slot_order("STOP")
+    assert stop is not None
+    assert (stop.client_id, stop.qty) == ("b1.STOP.2", 0.5)
+
+
+def test_runner_keeps_its_stop() -> None:
+    order = bracket_order(
+        take_profit_legs=[
+            {"leg_id": "tp1", "target_price": 110.0, "qty_fraction": 0.3, "status": "PENDING"},
+            {"leg_id": "tp2", "target_price": 120.0, "qty_fraction": 0.3, "status": "PENDING"},
+        ]
+    )
+    s = Script(managed(order))
+    s.start()
+    s.fill("ENTRY")
+    s.fill("TP:tp1")
+    s.fill("TP:tp2")
+    stop = s.b.slot_order("STOP")
+    assert stop is not None
+    assert stop.remaining == pytest.approx(0.4)
+    assert s.b.state == "BRACKETS_ACTIVE"
+    assert legs(s) == ["FILLED", "FILLED", "PENDING"]
+
+
+def test_partial_entry_fills_size_the_exits() -> None:
+    s = Script(managed())
+    s.start()
+    s.fill("ENTRY", qty=0.301)
+    working = s.working()
+    # 0.301 split 50/50 in lots of 0.001: 0.150 + 0.151 (largest remainder, earlier leg first).
+    assert (working["TP:tp1"].qty, working["TP:tp2"].qty, working["STOP"].qty) == (
+        0.151,
+        0.15,
+        0.301,
+    )
+    assert s.b.state == "BRACKETS_ACTIVE"
+    s.fill("ENTRY", qty=0.699)
+    working = s.working()
+    assert [
+        working["TP:tp1"].remaining,
+        working["TP:tp2"].remaining,
+        working["STOP"].remaining,
+    ] == pytest.approx([0.5, 0.5, 1.0])
+    assert s.b.progress.entry_done
+
+
+def test_take_profits_never_exceed_the_position() -> None:
+    s = Script(managed())
+    s.start()
+    s.fill("ENTRY", qty=0.6)
+    s.fill("STOP", qty=0.4, price=95.0)  # a partially filled stop-market (thin book)
+    working = s.working()
+    covered = sum(o.remaining for o in working.values() if o.role == "TAKE_PROFIT")
+    assert covered <= s.b.progress.position + 1e-12
+    assert working["STOP"].remaining == pytest.approx(0.2)
+    assert "ENTRY" not in working  # a stop fill ends the entry
+
+
+# -- break-even and trailing -----------------------------------------------------------------------
+
+
+def test_breakeven_after_first_target() -> None:
+    policy = BracketPolicy(breakeven=BreakevenRule(after_take_profits=1, offset=0.5))
+    s = Script(managed(policy=policy))
+    s.start()
+    s.fill("ENTRY")
+    price(s, 111)
+    s.fill("TP:tp1")
+    stop = s.b.slot_order("STOP")
+    assert stop is not None
+    assert stop.trigger_price == 100.5
+    assert s.b.order.stop_loss_leg.stop_price == 100.5
+    assert s.b.order.is_valid()
+
+
+def test_breakeven_at_r_multiple_waits_for_price() -> None:
+    policy = BracketPolicy(breakeven=BreakevenRule(at_r_multiple=1.0))
+    s = Script(managed(policy=policy))
+    s.start()
+    s.fill("ENTRY")
+    price(s, 104.5)
+    assert s.b.order.stop_loss_leg.stop_price == 95.0
+    price(s, 105.0)  # 1R = 5
+    assert s.b.order.stop_loss_leg.stop_price == 100.0
+    price(s, 101.0)
+    assert s.b.order.stop_loss_leg.stop_price == 100.0  # never moves back
+
+
+def test_percent_trail_with_activation_ratchets_up_only() -> None:
+    order = bracket_order(
+        stop_loss_leg={
+            "stop_price": 95.0,
+            "trigger_type": "MARKET",
+            "trailing_config": {
+                "trail_type": "PERCENT",
+                "trail_value": 2.0,
+                "activation_price": 105.0,
+            },
+            "status": "PENDING",
+        }
+    )
+    s = Script(managed(order))
+    s.start()
+    s.fill("ENTRY")
+    price(s, 104.0)
+    assert s.b.order.stop_loss_leg.stop_price == 95.0  # not active yet
+    price(s, 106.0)  # 106 * 0.98 = 103.88 -> 103.5 (rounded down for a long)
+    assert s.b.order.stop_loss_leg.stop_price == 103.5
+    price(s, 104.0)
+    assert s.b.order.stop_loss_leg.stop_price == 103.5
+    price(s, 110.0)  # 107.8 -> 107.5
+    stop = s.b.slot_order("STOP")
+    assert stop is not None
+    assert stop.trigger_price == 107.5
+
+
+def test_atr_updates_the_absolute_trail() -> None:
+    order = bracket_order(
+        side="SELL",
+        entry_price=100.0,
+        take_profit_legs=[
+            {"leg_id": "tp1", "target_price": 80.0, "qty_fraction": 1.0, "status": "PENDING"},
+        ],
+        stop_loss_leg={
+            "stop_price": 105.0,
+            "trigger_type": "MARKET",
+            "trailing_config": {"trail_type": "ABSOLUTE", "trail_value": 4.0},
+            "status": "PENDING",
+        },
+    )
+    policy = BracketPolicy(atr_trail=AtrTrail(timeframe="1h", multiplier=2.0))
+    s = Script(managed(order, policy))
+    s.start()
+    s.fill("ENTRY")
+    price(s, 98.0)  # best 98 + 4 = 102
+    assert s.b.order.stop_loss_leg.stop_price == 102.0
+    s.send(AtrUpdate(ts=s.tick(), venue="paper", symbol="BTC-USDT", timeframe="1h", atr=1.2))
+    # 98 + 2 * 1.2 = 100.4 -> rounded up for a short: 100.5
+    assert s.b.order.stop_loss_leg.stop_price == 100.5
+    trail = s.b.order.stop_loss_leg.trailing_config
+    assert trail is not None
+    assert trail.trail_value == pytest.approx(2.4)
+    s.send(AtrUpdate(ts=s.tick(), venue="paper", symbol="BTC-USDT", timeframe="4h", atr=9.0))
+    assert s.b.order.stop_loss_leg.stop_price == 100.5  # other timeframe ignored
+
+
+# -- server-side stops -----------------------------------------------------------------------------
+
+
+def test_spot_keeps_the_stop_server_side_and_clears_balance_first() -> None:
+    s = Script(managed(caps=SPOT))
+    s.start()
+    s.fill("ENTRY")
+    assert sorted(s.working()) == ["TP:tp1", "TP:tp2"]
+    assert s.b.state == "BRACKETS_ACTIVE"
+    price(s, 96.0)
+    assert sorted(s.working()) == ["TP:tp1", "TP:tp2"]
+    s.ts += 1
+    commands = s.send(
+        PriceUpdate(ts=s.ts, venue="paper", symbol="BTC-USDT", price=94.0), auto=False
+    )
+    assert sorted(type(c).__name__ for c in commands) == ["Cancel", "Cancel"]
+    assert "STOP" not in s.working()
+    for command in commands:
+        s.answer(command)  # take-profits confirmed cancelled: now the market stop goes out
+    stop = s.b.slot_order("STOP")
+    assert stop is not None
+    assert (stop.type, stop.qty, stop.reduce_only) == ("MARKET", 1.0, False)
+    assert legs(s) == ["CANCELLED", "CANCELLED", "TRIGGERED"]
+    s.fill("STOP", price=93.5)
+    assert s.b.state == "CLOSED"
+
+
+def test_rejected_native_stop_falls_back_to_server_side() -> None:
+    s = Script(managed())
+    s.start()
+    price(s, 100.0)
+    s.ts += 1
+    commands = s.fill("ENTRY")
+    stop = next(c.order for c in commands if isinstance(c, Place) and c.order.slot == "STOP")
+    price(s, 94.0)
+    rejected = OrderRejected(
+        ts=s.tick(), client_id=stop.client_id, reason="would immediately trigger"
+    )
+    commands = s.send(rejected, auto=False)
+    assert s.b.progress.native_stop_failed
+    assert s.b.progress.stop_fired
+    # Perps do not lock balance: the market stop goes out with the take-profit cancels.
+    assert sorted((type(c).__name__, c.order.slot, c.order.type) for c in commands) == [
+        ("Cancel", "TP:tp1", "LIMIT"),
+        ("Cancel", "TP:tp2", "LIMIT"),
+        ("Place", "STOP", "MARKET"),
+    ]
+
+
+def test_stop_limit_entry_armed_server_side() -> None:
+    order = bracket_order(entry_type="STOP_LIMIT", entry_price=102.0)
+    s = Script(managed(order, BracketPolicy(entry_limit_price=102.5), caps=SPOT))
+    commands = s.start()
+    assert commands == []
+    assert s.b.state == "ENTRY_SUBMITTED"
+    price(s, 101.5)
+    assert s.working() == {}
+    price(s, 102.0)
+    entry = s.b.slot_order("ENTRY")
+    assert entry is not None
+    assert (entry.type, entry.price) == ("LIMIT", 102.5)
+
+
+# -- user requests and failures --------------------------------------------------------------------
+
+
+def test_cancel_before_fill_closes() -> None:
+    s = Script(managed())
+    s.start()
+    s.send(CancelRequested(ts=s.tick(), order_id="b1"))
+    assert s.b.state == "CLOSED"
+    assert legs(s) == ["CANCELLED", "CANCELLED", "CANCELLED"]
+    assert s.b.progress.close_reason == "cancelled before any fill"
+    with pytest.raises(InvalidRequestError, match="closed"):
+        step(s.b, CancelRequested(ts=s.tick(), order_id="b1"))
+
+
+def test_cancel_after_partial_fill_keeps_the_exits() -> None:
+    s = Script(managed())
+    s.start()
+    s.fill("ENTRY", qty=0.4)
+    s.send(CancelRequested(ts=s.tick(), order_id="b1"))
+    working = s.working()
+    assert "ENTRY" not in working
+    assert working["STOP"].remaining == pytest.approx(0.4)
+    assert s.b.state == "BRACKETS_ACTIVE"
+
+
+def test_flatten_cancels_exits_then_sells_at_market() -> None:
+    s = Script(managed())
+    s.start()
+    s.fill("ENTRY")
+    s.ts += 1
+    commands = s.send(FlattenRequested(ts=s.ts, order_id="b1"), auto=False)
+    assert sorted(c.order.slot for c in commands) == ["STOP", "TP:tp1", "TP:tp2"]
+    assert all(isinstance(c, Cancel) for c in commands)
+    for command in commands:
+        s.answer(command)
+    flatten = s.b.slot_order("FLATTEN")
+    assert flatten is not None
+    assert (flatten.type, flatten.side, flatten.qty) == (
+        "MARKET",
+        "SELL",
+        1.0,
+    )
+    s.fill("FLATTEN", price=101.0)
+    assert s.b.state == "CLOSED"
+    assert s.b.progress.close_reason == "flattened"
+    assert legs(s) == ["CANCELLED", "CANCELLED", "CANCELLED"]
+
+
+def test_rejected_entry_rejects_the_bracket() -> None:
+    s = Script(managed())
+    s.start()
+    entry = s.b.slot_order("ENTRY")
+    assert entry is not None
+    s.send(OrderRejected(ts=s.tick(), client_id=entry.client_id, reason="insufficient margin"))
+    assert s.b.state == "REJECTED"
+    assert legs(s) == ["CANCELLED", "CANCELLED", "CANCELLED"]
+    assert s.b.progress.close_reason == "entry rejected: insufficient margin"
+
+
+def test_failed_send_retries_with_the_same_client_id() -> None:
+    s = Script(managed())
+    commands = s.run(start(s.b, s.tick()), auto=False)
+    entry = commands[0].order
+    retry = s.send(SendFailed(ts=s.tick(), client_id=entry.client_id, error="timeout"), auto=False)
+    assert [type(c).__name__ for c in retry] == ["Place"]
+    assert retry[0].order.client_id == entry.client_id
+    assert s.b.progress.alerts == ["sending ENTRY failed: timeout"]
+
+
+def test_manual_moves() -> None:
+    s = Script(managed())
+    s.start()
+    with pytest.raises(InvalidRequestError, match="risk side"):
+        step(s.b, StopMoveRequested(ts=s.tick(), order_id="b1", stop_price=101.0))
+    s.fill("ENTRY")
+    price(s, 104.0)
+    s.send(StopMoveRequested(ts=s.tick(), order_id="b1", stop_price=102.0))
+    stop = s.b.slot_order("STOP")
+    assert stop is not None
+    assert stop.trigger_price == 102.0
+    with pytest.raises(InvalidRequestError, match="through the market"):
+        step(s.b, StopMoveRequested(ts=s.tick(), order_id="b1", stop_price=104.5))
+    s.send(TargetMoveRequested(ts=s.tick(), order_id="b1", leg_id="tp2", target_price=125.2))
+    tp2 = s.b.slot_order("TP:tp2")
+    assert tp2 is not None
+    assert tp2.price == 125.0
+    with pytest.raises(InvalidRequestError, match="in profit"):
+        step(s.b, TargetMoveRequested(ts=s.tick(), order_id="b1", leg_id="tp1", target_price=99.0))
+    with pytest.raises(InvalidRequestError, match="no take-profit leg"):
+        step(s.b, TargetMoveRequested(ts=s.tick(), order_id="b1", leg_id="tp9", target_price=130.0))
+
+
+def test_late_events_for_unknown_orders_are_alerted() -> None:
+    s = Script(managed())
+    s.start()
+    s.send(OrderRejected(ts=s.tick(), client_id="b1.STOP.7", reason="?"))
+    assert s.b.progress.alerts == ["event for unknown order b1.STOP.7"]
+    assert SPEC.smallest_qty == 0.001
