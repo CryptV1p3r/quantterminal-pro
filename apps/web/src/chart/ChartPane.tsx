@@ -5,10 +5,12 @@ import {
   ColorType,
   HistogramSeries,
   LineSeries,
+  LineStyle,
   createChart,
   createSeriesMarkers,
   type IChartApi,
   type ISeriesApi,
+  type IPriceLine,
   type ISeriesMarkersPluginApi,
   type MouseEventParams,
   type SeriesMarker,
@@ -51,6 +53,14 @@ export interface ChartMarker {
   text?: string;
 }
 
+/** A horizontal price line (working orders, position average). */
+export interface ChartPriceLine {
+  price: number;
+  color: string;
+  title: string;
+  dashed?: boolean;
+}
+
 /** A new drawing, before the workspace gives it an id and owner. */
 export type NewDrawing = Pick<Drawing, 'kind' | 'anchors' | 'text'>;
 
@@ -62,6 +72,7 @@ interface ChartPaneProps {
   dataKey?: string;
   indicators?: readonly ChartIndicator[];
   markers?: readonly ChartMarker[];
+  priceLines?: readonly ChartPriceLine[];
   drawings?: readonly Drawing[];
   selectedDrawing?: string | null;
   tool?: DrawingKind | null;
@@ -103,6 +114,7 @@ interface NoteEditor {
 
 const NO_INDICATORS: readonly ChartIndicator[] = [];
 const NO_MARKERS: readonly ChartMarker[] = [];
+const NO_PRICE_LINES: readonly ChartPriceLine[] = [];
 const NO_DRAWINGS: readonly Drawing[] = [];
 
 /** Decimals the prices of a series are quoted in (at most 8). */
@@ -129,6 +141,7 @@ export function ChartPane({
   dataKey = '',
   indicators = NO_INDICATORS,
   markers = NO_MARKERS,
+  priceLines = NO_PRICE_LINES,
   drawings = NO_DRAWINGS,
   selectedDrawing = null,
   tool = null,
@@ -144,6 +157,7 @@ export function ChartPane({
   const containerRef = useRef<HTMLDivElement>(null);
   const handlesRef = useRef<ChartHandles | null>(null);
   const linesRef = useRef<ISeriesApi<'Line'>[]>([]);
+  const priceLinesRef = useRef<IPriceLine[]>([]);
   const shownRef = useRef<{ key: string; bars: readonly NormalizedBar[] }>({ key: '\u0000', bars: [] });
   const placingRef = useRef<Placing | null>(null);
   const draggingRef = useRef<Dragging | null>(null);
@@ -245,6 +259,7 @@ export function ChartPane({
       chart.timeScale().unsubscribeVisibleLogicalRangeChange(onRange);
       handlesRef.current = null;
       linesRef.current = [];
+      priceLinesRef.current = [];
       shownRef.current = { key: '\u0000', bars: [] };
       chart.remove();
     };
@@ -372,6 +387,23 @@ export function ChartPane({
     handles.markers.setMarkers(placed);
     if (wrapperRef.current !== null) wrapperRef.current.dataset.markers = String(placed.length);
   }, [markers, bars, times, stepMs]);
+
+  useEffect(() => {
+    const handles = handlesRef.current;
+    if (handles === null) return;
+    for (const line of priceLinesRef.current) handles.candles.removePriceLine(line);
+    priceLinesRef.current = priceLines.map((line) =>
+      handles.candles.createPriceLine({
+        price: line.price,
+        color: line.color,
+        title: line.title,
+        lineWidth: 1,
+        lineStyle: line.dashed === true ? LineStyle.Dashed : LineStyle.Solid,
+        axisLabelVisible: true,
+      }),
+    );
+    if (wrapperRef.current !== null) wrapperRef.current.dataset.priceLines = String(priceLines.length);
+  }, [priceLines]);
 
   useEffect(paintDrawings, [drawings, selectedDrawing, index, times, decimals]);
 

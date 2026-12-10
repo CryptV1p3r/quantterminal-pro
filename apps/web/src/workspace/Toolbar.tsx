@@ -1,3 +1,5 @@
+import type { ReactNode } from 'react';
+
 import { DRAWING_KINDS, DRAWING_LABELS, type DrawingKind } from '../drawings/model.ts';
 import { LAYOUTS, PANE_COUNTS } from './layouts.ts';
 import { SYNC_KEYS, SYNC_LABELS, type SyncKey, type SyncSettings } from './state.ts';
@@ -29,6 +31,8 @@ interface ToolbarProps {
   onTool: (tool: DrawingKind | null) => void;
   onClearDrawings: () => void;
   onPalette: () => void;
+  /** Extra controls at the end of the bar (panel toggles). */
+  children?: ReactNode;
 }
 
 const button = (on: boolean) =>
@@ -128,6 +132,7 @@ export function Toolbar(props: ToolbarProps) {
       <button type="button" data-testid="palette-button" className={button(false)} onClick={props.onPalette}>
         Commands <kbd className="ml-1 text-[10px]">Ctrl/⌘ K</kbd>
       </button>
+      {props.children}
     </div>
   );
 }

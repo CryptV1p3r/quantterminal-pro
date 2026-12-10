@@ -1,8 +1,15 @@
 import { computeIndicator, indicatorCatalog, loadQuantCore, type IndicatorSpec } from '@quantterminal/quant-wasm';
-import { EXPORT_FORMATS, FILE_SUFFIXES, type DataLake, type ExportFormat, type NormalizedBar } from '@quantterminal/sdk';
+import {
+  EXPORT_FORMATS,
+  FILE_SUFFIXES,
+  timeframeDurationMs,
+  type DataLake,
+  type ExportFormat,
+  type NormalizedBar,
+} from '@quantterminal/sdk';
 import { useCallback, useEffect, useMemo, useReducer, useState, type ChangeEvent } from 'react';
 
-import { ChartPane, type ChartIndicator, type NewDrawing } from './chart/ChartPane.tsx';
+import { ChartPane, type ChartIndicator, type ChartMarker, type ChartPriceLine, type NewDrawing } from './chart/ChartPane.tsx';
 import type { BrowserLake } from './data/browserLake.ts';
 import { downloadFile } from './data/download.ts';
 import { groupSeries, loadBars, type BarSeries, type LoadResult } from './data/loadBars.ts';
@@ -10,6 +17,9 @@ import { DRAWING_KINDS, DRAWING_LABELS } from './drawings/model.ts';
 import { groupByCategory, toBarArrays } from './indicators/series.ts';
 import { CommandPalette } from './palette/CommandPalette.tsx';
 import type { Command } from './palette/commands.ts';
+import { tradesByBar, type RecordedTrade, type ReplaySnapshot } from './replay/engine.ts';
+import { ReplayPanel } from './replay/ReplayPanel.tsx';
+import { useReplay } from './replay/useReplay.ts';
 import { SeriesCatalog } from './workspace/catalog.ts';
 import { ChartGrid } from './workspace/ChartGrid.tsx';
 import { LAYOUTS } from './workspace/layouts.ts';
@@ -92,6 +102,41 @@ function computeIndicators(
   return out;
 }
 
+/** Panels of the dock under the charts. */
+const PANELS = [{ id: 'replay', label: 'Bar replay' }] as const;
+type PanelId = (typeof PANELS)[number]['id'];
+
+const FILL_COLORS = { BUY: '#26a69a', SELL: '#ef5350' } as const;
+
+/** Fill arrows for the replay pane. */
+function replayMarkers(snapshot: ReplaySnapshot): ChartMarker[] {
+  return snapshot.fills.map((f) => ({
+    time: f.time,
+    position: f.side === 'BUY' ? 'belowBar' : 'aboveBar',
+    shape: f.side === 'BUY' ? 'arrowUp' : 'arrowDown',
+    color: FILL_COLORS[f.side],
+    text: `${f.side === 'BUY' ? 'B' : 'S'} ${f.qty} @ ${f.price.toFixed(2)}`,
+  }));
+}
+
+/** Working orders and the position's average price as lines on the replay pane. */
+function replayPriceLines(snapshot: ReplaySnapshot): ChartPriceLine[] {
+  const lines: ChartPriceLine[] = [];
+  for (const view of snapshot.orders) {
+    if (view.state === 'working' && view.order.price !== undefined) {
+      lines.push({ price: view.order.price, color: '#f5a623', title: `${view.order.side} ${view.order.type} ${view.order.qty}`, dashed: true });
+    }
+    for (const exit of view.exits) {
+      if (exit.state !== 'working') continue;
+      lines.push({ price: exit.price, color: exit.role === 'take_profit' ? '#26a69a' : '#ef5350', title: exit.role === 'take_profit' ? 'TP' : 'SL', dashed: true });
+    }
+  }
+  if (snapshot.account.netQty !== 0) {
+    lines.push({ price: snapshot.account.avgPrice, color: '#4fc3f7', title: `Pos ${snapshot.account.netQty}` });
+  }
+  return lines;
+}
+
 const isTyping = (target: EventTarget | null) =>
   target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
 
@@ -115,7 +160,9 @@ export function App() {
   const [core, setCore] = useState<CoreState>({ status: 'loading' });
   const [workspace, dispatch] = useReducer(workspaceReducer, undefined, () => initialWorkspace());
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [panel, setPanel] = useState<PanelId | null>(null);
   const hub = useMemo(() => new SyncHub(), []);
+  const replay = useReplay();
   const [lakeState, setLakeState] = useState<LakeState>({ status: 'opening' });
   const [lakeError, setLakeError] = useState<string | null>(null);
   const [exportFormat, setExportFormat] = useState<ExportFormat>('csv');
@@ -176,6 +223,42 @@ export function App() {
     [panes, resolved, indicatorSpecs],
   );
   const activeIndicators = paneIndicators[workspace.active] ?? NO_PANE_INDICATORS;
+
+  // A replay ends when its pane switches to other data.
+  const replayPane = replay.session === null ? -1 : panes.findIndex((p) => p.id === replay.session?.paneId);
+  const replayKey = replayPane < 0 ? null : (resolved[replayPane]?.key ?? null);
+  useEffect(() => {
+    if (replay.session !== null && replayKey !== replay.session.key) replay.stop();
+  }, [replay, replayKey]);
+  const replayView = useMemo(
+    () =>
+      replay.snapshot === null || indicatorSpecs === null
+        ? null
+        : {
+            bars: replay.snapshot.bars,
+            markers: replayMarkers(replay.snapshot),
+            priceLines: replayPriceLines(replay.snapshot),
+            indicators: computeIndicators(indicatorSpecs, replay.snapshot.bars, panes[replayPane]?.indicators ?? []).indicators,
+          },
+    [replay.snapshot, indicatorSpecs, panes, replayPane],
+  );
+
+  const loadTrades = useCallback(
+    async (bars: readonly NormalizedBar[], start: number): Promise<ReadonlyMap<number, readonly RecordedTrade[]>> => {
+      const first = bars[start];
+      const last = bars[bars.length - 1];
+      if (lakeState.status !== 'ready' || first === undefined || last === undefined) return new Map();
+      const ticks = await lakeState.lake.fetch('NormalizedTick', {
+        symbols: [first.symbol],
+        venues: [first.venue],
+        startMs: first.ts_open,
+        endMs: last.ts_open + (timeframeDurationMs(last.timeframe) ?? 60_000),
+      });
+      const trades = ticks.map((t) => ({ time: Number(t.ts_ns / 1_000_000n), price: t.price, size: t.size }));
+      return tradesByBar(bars, trades);
+    },
+    [lakeState],
+  );
 
   const createDrawing = useCallback(
     (paneIndex: number, drawing: NewDrawing) => {
@@ -268,6 +351,9 @@ export function App() {
         keywords: `${spec.id} ${spec.category}`,
         run: () => dispatch({ type: 'add-indicator', pane, id: spec.id }),
       });
+    }
+    for (const p of PANELS) {
+      list.push({ id: `panel/${p.id}`, group: 'Panel', title: p.label, keywords: 'open show', run: () => setPanel(p.id) });
     }
     list.push({
       id: 'indicator/clear',
@@ -482,7 +568,22 @@ export function App() {
         onTool={(tool) => dispatch({ type: 'tool', tool })}
         onClearDrawings={() => dispatch({ type: 'clear-drawings' })}
         onPalette={() => setPaletteOpen(true)}
-      />
+      >
+        <span className="flex items-center gap-1" role="group" aria-label="Panels">
+          {PANELS.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              data-testid={`panel-${p.id}`}
+              aria-pressed={panel === p.id}
+              className={`rounded border px-2 py-0.5 ${panel === p.id ? 'border-accent bg-accent/15 text-accent' : 'border-panel-edge text-ink-muted hover:bg-panel-edge'}`}
+              onClick={() => setPanel(panel === p.id ? null : p.id)}
+            >
+              {p.label}
+            </button>
+          ))}
+        </span>
+      </Toolbar>
       <main className="min-h-0 flex-1">
         {result.series.length === 0 ? (
           <EmptyState />
@@ -499,13 +600,15 @@ export function App() {
               if (pane === undefined || shown === null || shown === undefined) {
                 return <div className="flex h-full items-center justify-center text-xs text-ink-muted">No bars for this pane</div>;
               }
+              const replaying = i === replayPane ? replayView : null;
               return (
                 <ChartPane
                   paneId={pane.id}
                   instrument={pane.instrument}
-                  bars={shown.bars}
-                  dataKey={shown.key}
-                  indicators={(paneIndicators[i] ?? NO_PANE_INDICATORS).indicators}
+                  bars={replaying?.bars ?? shown.bars}
+                  dataKey={replaying === null ? shown.key : `${shown.key} replay`}
+                  indicators={replaying?.indicators ?? (paneIndicators[i] ?? NO_PANE_INDICATORS).indicators}
+                  {...(replaying === null ? {} : { markers: replaying.markers, priceLines: replaying.priceLines })}
                   drawings={drawingsForPane(workspace, pane)}
                   selectedDrawing={workspace.selectedDrawing}
                   tool={i === workspace.active ? workspace.tool : null}
@@ -522,6 +625,17 @@ export function App() {
           />
         )}
       </main>
+      {panel !== null && (
+        <section data-testid="dock" className="h-[40vh] min-h-48 shrink-0 overflow-auto border-t border-panel-edge bg-panel-raised">
+          {panel === 'replay' && (
+            <ReplayPanel
+              replay={replay}
+              target={activePane === undefined || active === undefined ? null : { paneId: activePane.id, key: active.key, bars: active.bars }}
+              loadTrades={loadTrades}
+            />
+          )}
+        </section>
+      )}
       {paletteOpen && <CommandPalette commands={commands} onClose={() => setPaletteOpen(false)} />}
     </div>
   );
