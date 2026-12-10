@@ -100,3 +100,33 @@ export function market(count = 600) {
 
 /** Where E2E screenshots go (`QT_SCREENSHOT_DIR`, default `e2e/screenshots`). */
 export const SCREENSHOT_DIR = process.env.QT_SCREENSHOT_DIR ?? 'e2e/screenshots';
+
+/**
+ * Daily bars with alternating 40-day up and down swings (a trend follower's market), like the
+ * OMS graduation tests use: an EMA cross searched near its live parameters passes all six checks.
+ */
+export function swingDaily(count = 1500, seed = 42) {
+  const random = rng(seed);
+  const start = Date.UTC(2021, 0, 4);
+  let price = 100;
+  return Array.from({ length: count }, (_, i) => {
+    const swing = Math.floor(i / 40) % 2 === 0 ? 0.004 : -0.0015;
+    const open = price;
+    price *= 1 + swing + (random() + random() + random() - 1.5) * 0.012;
+    const wick = () => 1 + random() * 0.006;
+    return {
+      symbol: 'SWING',
+      venue: 'sim',
+      asset_class: 'EQUITY',
+      timeframe: '1d',
+      ts_open: start + i * 86_400_000,
+      open,
+      high: Math.max(open, price) * wick(),
+      low: Math.min(open, price) / wick(),
+      close: price,
+      volume: 1000,
+      quote_volume: 1000 * price,
+      trades_count: 100,
+    };
+  });
+}

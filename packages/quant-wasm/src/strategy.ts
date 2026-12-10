@@ -209,6 +209,7 @@ export interface WfaResult {
   windows: WfaWindow[];
   efficiency: number | null;
   min_efficiency: number;
+  /** Share of windows with a positive out-of-sample return. */
   profitable_windows: number;
   oos_sharpe: number | null;
   oos_total_return: number;
@@ -367,8 +368,7 @@ export interface ValidationConfig {
 
 /** Partial settings, nested. */
 export type ValidationConfigInput = {
-  [K in keyof ValidationConfig]?: Partial<ValidationConfig[K]> &
-    (K extends 'backtest' ? { costs?: Partial<Costs> } : unknown);
+  [K in keyof ValidationConfig]?: K extends 'backtest' ? BacktestConfigInput : Partial<ValidationConfig[K]>;
 };
 
 /** One check in a report: its figures, or the reason it could not run (which fails it). */

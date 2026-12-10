@@ -22,7 +22,7 @@ import { ANCHOR_COUNT, TimeIndex, hitTest, moveDrawing, type Anchor, type Drawin
 import { DrawingsPrimitive } from '../drawings/primitive.ts';
 import { toLineData } from '../indicators/series.ts';
 import { indexAtOrBefore, type SyncHub } from '../workspace/sync.ts';
-import { toCandles, toChartTime, toVolume } from './adapters.ts';
+import { priceDecimals, toCandles, toChartTime, toVolume } from './adapters.ts';
 
 const COLORS = {
   background: '#0f141a',
@@ -116,17 +116,6 @@ const NO_INDICATORS: readonly ChartIndicator[] = [];
 const NO_MARKERS: readonly ChartMarker[] = [];
 const NO_PRICE_LINES: readonly ChartPriceLine[] = [];
 const NO_DRAWINGS: readonly Drawing[] = [];
-
-/** Decimals the prices of a series are quoted in (at most 8). */
-function priceDecimals(bars: readonly NormalizedBar[]): number {
-  let decimals = 2;
-  for (const bar of bars.slice(-50)) {
-    const text = String(bar.close);
-    const dot = text.indexOf('.');
-    if (dot >= 0 && !text.includes('e')) decimals = Math.max(decimals, text.length - dot - 1);
-  }
-  return Math.min(decimals, 8);
-}
 
 /**
  * One Lightweight Charts v5 chart: candles, a volume overlay, any number of indicators (over

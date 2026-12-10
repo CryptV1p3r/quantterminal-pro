@@ -20,6 +20,7 @@ import type { Command } from './palette/commands.ts';
 import { tradesByBar, type RecordedTrade, type ReplaySnapshot } from './replay/engine.ts';
 import { ReplayPanel } from './replay/ReplayPanel.tsx';
 import { useReplay } from './replay/useReplay.ts';
+import { StrategyTester } from './tester/StrategyTester.tsx';
 import { SeriesCatalog } from './workspace/catalog.ts';
 import { ChartGrid } from './workspace/ChartGrid.tsx';
 import { LAYOUTS } from './workspace/layouts.ts';
@@ -103,7 +104,10 @@ function computeIndicators(
 }
 
 /** Panels of the dock under the charts. */
-const PANELS = [{ id: 'replay', label: 'Bar replay' }] as const;
+const PANELS = [
+  { id: 'tester', label: 'Strategy Tester' },
+  { id: 'replay', label: 'Bar replay' },
+] as const;
 type PanelId = (typeof PANELS)[number]['id'];
 
 const FILL_COLORS = { BUY: '#26a69a', SELL: '#ef5350' } as const;
@@ -163,6 +167,8 @@ export function App() {
   const [panel, setPanel] = useState<PanelId | null>(null);
   const hub = useMemo(() => new SyncHub(), []);
   const replay = useReplay();
+  const [testerMarkers, setTesterMarkers] = useState<{ paneId: string | null; markers: ChartMarker[] }>({ paneId: null, markers: [] });
+  const onTesterTrades = useCallback((paneId: string | null, markers: ChartMarker[]) => setTesterMarkers({ paneId, markers }), []);
   const [lakeState, setLakeState] = useState<LakeState>({ status: 'opening' });
   const [lakeError, setLakeError] = useState<string | null>(null);
   const [exportFormat, setExportFormat] = useState<ExportFormat>('csv');
@@ -608,7 +614,11 @@ export function App() {
                   bars={replaying?.bars ?? shown.bars}
                   dataKey={replaying === null ? shown.key : `${shown.key} replay`}
                   indicators={replaying?.indicators ?? (paneIndicators[i] ?? NO_PANE_INDICATORS).indicators}
-                  {...(replaying === null ? {} : { markers: replaying.markers, priceLines: replaying.priceLines })}
+                  {...(replaying === null
+                    ? testerMarkers.paneId === pane.id
+                      ? { markers: testerMarkers.markers }
+                      : {}
+                    : { markers: replaying.markers, priceLines: replaying.priceLines })}
                   drawings={drawingsForPane(workspace, pane)}
                   selectedDrawing={workspace.selectedDrawing}
                   tool={i === workspace.active ? workspace.tool : null}
@@ -626,7 +636,13 @@ export function App() {
         )}
       </main>
       {panel !== null && (
-        <section data-testid="dock" className="h-[40vh] min-h-48 shrink-0 overflow-auto border-t border-panel-edge bg-panel-raised">
+        <section data-testid="dock" className="h-[46vh] min-h-48 shrink-0 overflow-auto border-t border-panel-edge bg-panel-raised">
+          {panel === 'tester' && (
+            <StrategyTester
+              target={activePane === undefined || active === undefined ? null : { paneId: activePane.id, key: active.key, bars: active.bars }}
+              onTrades={onTesterTrades}
+            />
+          )}
           {panel === 'replay' && (
             <ReplayPanel
               replay={replay}

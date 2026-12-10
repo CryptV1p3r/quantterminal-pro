@@ -1,0 +1,40 @@
+/** Promise-based access to the Strategy Tester's worker. */
+
+import type { RequestType, WorkerRequest, WorkerRequests, WorkerResponse } from './protocol.ts';
+
+export class TesterClient {
+  private readonly worker: Worker;
+  private nextId = 1;
+  private readonly pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
+
+  constructor() {
+    this.worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module', name: 'strategy-tester' });
+    this.worker.addEventListener('message', (event: MessageEvent<WorkerResponse>) => {
+      const response = event.data;
+      const waiter = this.pending.get(response.id);
+      if (waiter === undefined) return;
+      this.pending.delete(response.id);
+      if (response.ok) waiter.resolve(response.result);
+      else waiter.reject(new Error(response.error));
+    });
+    this.worker.addEventListener('error', (event) => {
+      const error = new Error(`strategy worker failed: ${event.message}`);
+      for (const waiter of this.pending.values()) waiter.reject(error);
+      this.pending.clear();
+    });
+  }
+
+  request<K extends RequestType>(type: K, args: WorkerRequests[K]['args']): Promise<WorkerRequests[K]['result']> {
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve: resolve as (value: unknown) => void, reject });
+      this.worker.postMessage({ id, type, args } as WorkerRequest);
+    });
+  }
+
+  terminate(): void {
+    this.worker.terminate();
+    for (const waiter of this.pending.values()) waiter.reject(new Error('strategy worker stopped'));
+    this.pending.clear();
+  }
+}

@@ -12,11 +12,12 @@ import asyncio
 import hmac
 import ipaddress
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, WebSocket, status
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -304,9 +305,12 @@ def create_app(
     manage_engine: bool = True,
     vault: KeyVault | None = None,
     hyperliquid: HyperliquidAgents | None = None,
+    cors_origins: Sequence[str] = (),
 ) -> FastAPI:
     """The API over ``engine``. With ``manage_engine`` the app starts and stops the engine.
-    ``vault`` and ``hyperliquid`` enable the delegated-key routes."""
+    ``vault`` and ``hyperliquid`` enable the delegated-key routes. ``cors_origins`` lists the
+    browser origins (the web workstation's Strategy Tester and trading panels) allowed to call
+    it; they still need the bearer token, or a loopback address without one."""
     allowed = _authorizer(token)
 
     @asynccontextmanager
@@ -320,6 +324,15 @@ def create_app(
                 await engine.stop()
 
     app = FastAPI(title="QuantTerminal OMS", version=__version__, lifespan=lifespan)
+    if cors_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=list(cors_origins),
+            allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+            allow_headers=["Authorization", "Content-Type"],
+            allow_credentials=False,
+            max_age=600,
+        )
 
     async def authorized(request: Request) -> None:
         host = request.client.host if request.client else None

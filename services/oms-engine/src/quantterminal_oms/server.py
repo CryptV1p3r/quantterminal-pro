@@ -11,6 +11,7 @@ brackets use)::
     port = 8710
     database = "~/.quantterminal/oms.sqlite"
     # token_env = "QT_OMS_TOKEN"          # required when host is not a loopback address
+    # cors_origins = ["http://localhost:5173"]  # web workstation origins allowed to call the API
     vault = "~/.quantterminal/oms-vault.sqlite"
     vault_key_file = "~/.quantterminal/oms-vault.key"
 
@@ -91,6 +92,7 @@ import argparse
 import ipaddress
 import logging
 import os
+import re
 import stat
 import sys
 import tomllib
@@ -129,6 +131,29 @@ class ServerSettings:
     token: Secret | None = None
     vault: Path = field(default_factory=lambda: Path("~/.quantterminal/oms-vault.sqlite"))
     vault_key_file: Path = field(default_factory=lambda: Path("~/.quantterminal/oms-vault.key"))
+    cors_origins: tuple[str, ...] = ()
+    """Browser origins (the web workstation) allowed to call the API. Empty: none."""
+
+
+_ORIGIN = re.compile(
+    r"^https?://[A-Za-z0-9.\-]+(:\d{1,5})?$|^https?://\[[0-9A-Fa-f:.]+\](:\d{1,5})?$"
+)
+
+
+def _origins(raw: Mapping[str, Any], where: str) -> tuple[str, ...]:
+    value = raw.get("cors_origins", [])
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise ConfigError(f"{where}.cors_origins must be a list of strings")
+    for origin in value:
+        if origin == "*":
+            raise ConfigError(
+                f"{where}.cors_origins: '*' would let any web page send orders; list the origins"
+            )
+        if not _ORIGIN.match(origin):
+            raise ConfigError(
+                f"{where}.cors_origins: {origin!r} is not an origin like http://localhost:5173"
+            )
+    return tuple(value)
 
 
 @dataclass
@@ -300,6 +325,7 @@ def settings_of(raw: Mapping[str, Any], environ: Mapping[str, str] = os.environ)
         token=read_secret(server, "token", where, environ=environ, required=False),
         vault=_path(server, "vault", where, ServerSettings().vault),
         vault_key_file=_path(server, "vault_key_file", where, ServerSettings().vault_key_file),
+        cors_origins=_origins(server, where),
     )
     if not 0 <= settings.port <= 65_535:
         raise ConfigError("server.port must be between 0 and 65535")
@@ -658,6 +684,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         token=None if built.settings.token is None else built.settings.token.reveal(),
         vault=built.vault,
         hyperliquid=built.hyperliquid,
+        cors_origins=built.settings.cors_origins,
     )
     uvicorn.run(
         app,

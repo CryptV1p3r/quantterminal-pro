@@ -157,6 +157,23 @@ def test_a_public_address_needs_a_token(tmp_path: Path) -> None:
     built.engine.store.close()
 
 
+def test_cors_origins_are_explicit(tmp_path: Path) -> None:
+    web = "http://localhost:5173"
+    raw = {"server": server(tmp_path, cors_origins=[web]), "venues": {"paper": PAPER}}
+    built = build(raw, environ={})
+    assert built.settings.cors_origins == (web,)
+    built.engine.store.close()
+    bad_origins = [
+        ("*", "any web page"),
+        ("http://x.test/path", "not an origin"),
+        ("ftp://x", "not an origin"),
+    ]
+    for bad, message in bad_origins:
+        raw = {"server": server(tmp_path, cors_origins=[bad]), "venues": {"paper": PAPER}}
+        with pytest.raises(ConfigError, match=message):
+            build(raw, environ={})
+
+
 @pytest.mark.parametrize(
     ("venues", "message"),
     [
