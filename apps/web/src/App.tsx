@@ -1,12 +1,29 @@
 import { computeIndicator, indicatorCatalog, loadQuantCore, type IndicatorSpec } from '@quantterminal/quant-wasm';
 import { EXPORT_FORMATS, FILE_SUFFIXES, type DataLake, type ExportFormat, type NormalizedBar } from '@quantterminal/sdk';
-import { useEffect, useMemo, useState, type ChangeEvent } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useState, type ChangeEvent } from 'react';
 
-import { ChartPane, type ChartIndicator } from './chart/ChartPane.tsx';
+import { ChartPane, type ChartIndicator, type NewDrawing } from './chart/ChartPane.tsx';
 import type { BrowserLake } from './data/browserLake.ts';
 import { downloadFile } from './data/download.ts';
 import { groupSeries, loadBars, type BarSeries, type LoadResult } from './data/loadBars.ts';
+import { DRAWING_KINDS, DRAWING_LABELS } from './drawings/model.ts';
 import { groupByCategory, toBarArrays } from './indicators/series.ts';
+import { CommandPalette } from './palette/CommandPalette.tsx';
+import type { Command } from './palette/commands.ts';
+import { SeriesCatalog } from './workspace/catalog.ts';
+import { ChartGrid } from './workspace/ChartGrid.tsx';
+import { LAYOUTS } from './workspace/layouts.ts';
+import {
+  SYNC_KEYS,
+  SYNC_LABELS,
+  drawingsForPane,
+  initialWorkspace,
+  layoutOf,
+  visiblePanes,
+  workspaceReducer,
+} from './workspace/state.ts';
+import { SyncHub } from './workspace/sync.ts';
+import { Toolbar } from './workspace/Toolbar.tsx';
 
 const EMPTY: LoadResult = { series: [], rejected: [] };
 const FORMAT_LABELS: Record<ExportFormat, string> = { csv: 'CSV', parquet: 'Parquet', arrow: 'Arrow' };
@@ -20,6 +37,64 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 /** DuckDB-WASM and Arrow load in their own chunk, so the chart shell renders first. */
 const openBrowserLake = async (): Promise<BrowserLake> => (await import('./data/browserLake.ts')).openBrowserLake();
 
+/** Indicators computed per bar array, so panes showing the same bars share the work. */
+const indicatorCache = new WeakMap<readonly NormalizedBar[], Map<string, ChartIndicator | string>>();
+/** Results per bar array and indicator list, so an unchanged pane keeps the same arrays. */
+const resultCache = new WeakMap<readonly NormalizedBar[], Map<string, PaneIndicators>>();
+
+interface PaneIndicators {
+  indicators: ChartIndicator[];
+  errors: string[];
+}
+const NO_PANE_INDICATORS: PaneIndicators = { indicators: [], errors: [] };
+
+/** The pane's indicators computed by the Rust core, and the errors of those that failed. */
+function computeIndicators(
+  catalog: readonly IndicatorSpec[],
+  bars: readonly NormalizedBar[],
+  ids: readonly string[],
+): PaneIndicators {
+  const key = ids.join('|');
+  let results = resultCache.get(bars);
+  if (results === undefined) {
+    results = new Map();
+    resultCache.set(bars, results);
+  }
+  const known = results.get(key);
+  if (known !== undefined) return known;
+  let cache = indicatorCache.get(bars);
+  if (cache === undefined) {
+    cache = new Map();
+    indicatorCache.set(bars, cache);
+  }
+  const indicators: ChartIndicator[] = [];
+  const errors: string[] = [];
+  for (const id of ids) {
+    let entry = cache.get(id);
+    if (entry === undefined) {
+      const spec = catalog.find((s) => s.id === id);
+      if (spec === undefined) {
+        entry = `unknown indicator ${id}`;
+      } else {
+        try {
+          entry = { spec, series: computeIndicator(spec.id, {}, toBarArrays(bars)) };
+        } catch (error) {
+          entry = message(error);
+        }
+      }
+      cache.set(id, entry);
+    }
+    if (typeof entry === 'string') errors.push(entry);
+    else indicators.push(entry);
+  }
+  const out = { indicators, errors };
+  results.set(key, out);
+  return out;
+}
+
+const isTyping = (target: EventTarget | null) =>
+  target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
+
 /** Safe file name for a series export, e.g. `ESZ6_cme_1m.csv.gz`. */
 function exportName(series: BarSeries, sdkFileName: string): string {
   const bar = series.bars[0] as NormalizedBar;
@@ -28,17 +103,19 @@ function exportName(series: BarSeries, sdkFileName: string): string {
 }
 
 /**
- * Phase 1 workspace shell: load bars (JSON, or CSV/Parquet/Arrow through the lake), validate them
- * with the SDK, keep them in the browser's DuckDB lake (OPFS), chart them, draw any catalog
- * indicator computed by the Rust core in WebAssembly, and export the active series as CSV,
- * Parquet or Arrow. The 1-16 pane grid and indicator settings arrive in Phase 3.
+ * The workstation: load bars (JSON, or CSV/Parquet/Arrow through the lake), validate them with
+ * the SDK, keep them in the browser's DuckDB lake (OPFS), and chart them on a 1–16 pane grid
+ * with synchronized crosshair, symbol, timeframe, date range and drawings, Rust/WASM
+ * indicators, drawing tools and a Cmd/Ctrl+K command palette; export the active series as CSV,
+ * Parquet or Arrow.
  */
 export function App() {
   const [result, setResult] = useState<LoadResult>(EMPTY);
   const [fileName, setFileName] = useState<string | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
   const [core, setCore] = useState<CoreState>({ status: 'loading' });
-  const [indicatorId, setIndicatorId] = useState('');
+  const [workspace, dispatch] = useReducer(workspaceReducer, undefined, () => initialWorkspace());
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const hub = useMemo(() => new SyncHub(), []);
   const [lakeState, setLakeState] = useState<LakeState>({ status: 'opening' });
   const [lakeError, setLakeError] = useState<string | null>(null);
   const [exportFormat, setExportFormat] = useState<ExportFormat>('csv');
@@ -71,21 +148,137 @@ export function App() {
     };
   }, []);
 
-  const active = useMemo(
-    () => result.series.find((s) => s.key === selected) ?? result.series[0],
-    [result, selected],
+  useEffect(() => {
+    hub.settings = { crosshair: workspace.sync.crosshair, dateRange: workspace.sync.dateRange };
+  }, [hub, workspace.sync]);
+
+  const seriesCatalog = useMemo(() => new SeriesCatalog(result.series), [result]);
+  useEffect(() => dispatch({ type: 'data', available: seriesCatalog.available }), [seriesCatalog]);
+
+  const layout = layoutOf(workspace);
+  const panes = useMemo(() => visiblePanes(workspace), [workspace.panes, workspace.layoutId]);
+  const resolved = useMemo(
+    () => panes.map((pane) => seriesCatalog.resolve(pane.instrument, pane.timeframe)),
+    [panes, seriesCatalog],
+  );
+  const activePane = panes[workspace.active];
+  const active = resolved[workspace.active] ?? undefined;
+  const indicatorSpecs = core.status === 'ready' ? core.catalog : null;
+
+  const paneIndicators = useMemo(
+    () =>
+      panes.map((pane, i) => {
+        const bars = resolved[i]?.bars;
+        return indicatorSpecs === null || bars === undefined || bars.length === 0
+          ? NO_PANE_INDICATORS
+          : computeIndicators(indicatorSpecs, bars, pane.indicators);
+      }),
+    [panes, resolved, indicatorSpecs],
+  );
+  const activeIndicators = paneIndicators[workspace.active] ?? NO_PANE_INDICATORS;
+
+  const createDrawing = useCallback(
+    (paneIndex: number, drawing: NewDrawing) => {
+      const pane = workspace.panes[paneIndex];
+      if (pane === undefined || pane.instrument === null) return;
+      dispatch({
+        type: 'draw',
+        drawing: { ...drawing, id: crypto.randomUUID(), paneId: pane.id, instrument: pane.instrument },
+      });
+    },
+    [workspace.panes],
   );
 
-  const computed = useMemo((): { indicator: ChartIndicator | null; error: string | null } => {
-    if (core.status !== 'ready' || active === undefined || indicatorId === '') return { indicator: null, error: null };
-    const spec = core.catalog.find((s) => s.id === indicatorId);
-    if (spec === undefined) return { indicator: null, error: `unknown indicator ${indicatorId}` };
-    try {
-      return { indicator: { spec, series: computeIndicator(spec.id, {}, toBarArrays(active.bars)) }, error: null };
-    } catch (error) {
-      return { indicator: null, error: error instanceof Error ? error.message : String(error) };
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setPaletteOpen((open) => !open);
+        return;
+      }
+      if (isTyping(event.target)) return;
+      if ((event.key === 'Delete' || event.key === 'Backspace') && workspace.selectedDrawing !== null) {
+        event.preventDefault();
+        dispatch({ type: 'delete-drawing', id: workspace.selectedDrawing });
+      } else if (event.key === 'Escape') {
+        dispatch({ type: 'tool', tool: null });
+        dispatch({ type: 'select-drawing', id: null });
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [workspace.selectedDrawing]);
+
+  const commands = useMemo((): Command[] => {
+    const list: Command[] = [];
+    const pane = workspace.active;
+    for (const l of LAYOUTS) {
+      list.push({
+        id: `layout/${l.id}`,
+        group: 'Layout',
+        title: l.label,
+        keywords: `${l.cells.length} charts panes grid`,
+        hint: l.id === workspace.layoutId ? 'current' : `${l.cells.length}`,
+        run: () => dispatch({ type: 'layout', id: l.id }),
+      });
     }
-  }, [core, active, indicatorId]);
+    for (const key of SYNC_KEYS) {
+      const on = workspace.sync[key];
+      list.push({
+        id: `sync/${key}`,
+        group: 'Sync',
+        title: `${on ? 'Stop syncing' : 'Sync'} ${SYNC_LABELS[key].toLowerCase()}`,
+        keywords: `synchronize link ${SYNC_LABELS[key]}`,
+        hint: on ? 'on' : 'off',
+        run: () => dispatch({ type: 'sync', key, on: !on }),
+      });
+    }
+    for (const instrument of seriesCatalog.instruments) {
+      list.push({
+        id: `symbol/${instrument}`,
+        group: 'Symbol',
+        title: instrument,
+        run: () => dispatch({ type: 'series', pane, instrument }),
+      });
+    }
+    for (const tf of activePane?.instrument ? seriesCatalog.timeframes(activePane.instrument) : []) {
+      list.push({
+        id: `timeframe/${tf}`,
+        group: 'Timeframe',
+        title: tf,
+        keywords: 'interval resolution',
+        run: () => dispatch({ type: 'series', pane, timeframe: tf }),
+      });
+    }
+    for (const kind of DRAWING_KINDS) {
+      list.push({
+        id: `draw/${kind}`,
+        group: 'Draw',
+        title: DRAWING_LABELS[kind],
+        keywords: 'drawing tool',
+        run: () => dispatch({ type: 'tool', tool: kind }),
+      });
+    }
+    list.push({ id: 'draw/clear', group: 'Draw', title: 'Clear all drawings', run: () => dispatch({ type: 'clear-drawings' }) });
+    for (const spec of indicatorSpecs ?? []) {
+      list.push({
+        id: `indicator/${spec.id}`,
+        group: 'Indicator',
+        title: spec.name,
+        keywords: `${spec.id} ${spec.category}`,
+        run: () => dispatch({ type: 'add-indicator', pane, id: spec.id }),
+      });
+    }
+    list.push({
+      id: 'indicator/clear',
+      group: 'Indicator',
+      title: 'Remove all indicators from this chart',
+      run: () => dispatch({ type: 'indicators', pane, ids: [] }),
+    });
+    return list;
+  }, [workspace.active, workspace.layoutId, workspace.sync, activePane, seriesCatalog, indicatorSpecs]);
+
+  const indicatorError = activeIndicators.errors[0] ?? (core.status === 'failed' ? core.error : null);
 
   /** Runs a lake write (waiting for the lake to open), makes it durable, and refreshes the count. */
   async function writeLake(write: (lake: DataLake) => Promise<string>): Promise<void> {
@@ -109,7 +302,6 @@ export function App() {
     const loaded = loadBars(await file.text());
     setFileName(file.name);
     setResult(loaded);
-    setSelected(loaded.series[0]?.key ?? null);
     const bars = loaded.series.flatMap((s) => s.bars);
     if (bars.length > 0) {
       await writeLake(async (lake) => `Saved ${await lake.ingest('NormalizedBar', bars)} bars from ${file.name}`);
@@ -153,7 +345,7 @@ export function App() {
 
   return (
     <div className="flex h-full flex-col">
-      <header className="flex items-center gap-4 border-b border-panel-edge px-4 py-2 text-sm">
+      <header className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-panel-edge px-4 py-2 text-sm [&>*]:whitespace-nowrap">
         <span className="font-semibold tracking-wide">QuantTerminal Pro</span>
         <label className="cursor-pointer rounded border border-panel-edge px-2 py-1 hover:bg-panel-edge">
           Open bars (JSON)
@@ -177,7 +369,12 @@ export function App() {
             data-testid="series-select"
             className="rounded border border-panel-edge bg-panel px-2 py-1"
             value={active?.key}
-            onChange={(e) => setSelected(e.target.value)}
+            onChange={(e) => {
+              const bar = result.series.find((x) => x.key === e.target.value)?.bars[0];
+              if (bar !== undefined) {
+                dispatch({ type: 'series', pane: workspace.active, instrument: `${bar.symbol}@${bar.venue}`, timeframe: bar.timeframe });
+              }
+            }}
           >
             {result.series.map((s) => (
               <option key={s.key} value={s.key}>
@@ -191,8 +388,8 @@ export function App() {
           aria-label="Indicator"
           className="rounded border border-panel-edge bg-panel px-2 py-1"
           disabled={core.status !== 'ready'}
-          value={indicatorId}
-          onChange={(e) => setIndicatorId(e.target.value)}
+          value={activePane?.indicators.at(-1) ?? ''}
+          onChange={(e) => dispatch({ type: 'indicators', pane: workspace.active, ids: e.target.value === '' ? [] : [e.target.value] })}
         >
           <option value="">{core.status === 'ready' ? `Indicators (${core.catalog.length})` : 'Loading indicators…'}</option>
           {core.status === 'ready' &&
@@ -258,20 +455,74 @@ export function App() {
             {result.rejected.length} rejected
           </span>
         )}
-        {computed.indicator && (
+        {activeIndicators.indicators.length > 0 && (
           <span data-testid="indicator-status" className="text-ink-muted">
-            {computed.indicator.spec.name}: {computed.indicator.series.map((s) => s.name).join(', ')}
+            {activeIndicators.indicators.map((i) => `${i.spec.name}: ${i.series.map((s) => s.name).join(', ')}`).join(' · ')}
           </span>
         )}
-        {(computed.error ?? (core.status === 'failed' ? core.error : null)) !== null && (
+        {indicatorError !== null && (
           <span data-testid="indicator-error" className="text-down">
-            {computed.error ?? (core.status === 'failed' ? core.error : '')}
+            {indicatorError}
           </span>
         )}
       </header>
+      <Toolbar
+        layoutId={workspace.layoutId}
+        instruments={seriesCatalog.instruments}
+        instrument={activePane?.instrument ?? null}
+        timeframes={activePane?.instrument ? seriesCatalog.timeframes(activePane.instrument) : []}
+        timeframe={active?.bars[0]?.timeframe ?? activePane?.timeframe ?? null}
+        sync={workspace.sync}
+        tool={workspace.tool}
+        drawingCount={workspace.drawings.length}
+        onLayout={(id) => dispatch({ type: 'layout', id })}
+        onInstrument={(instrument) => dispatch({ type: 'series', pane: workspace.active, instrument })}
+        onTimeframe={(timeframe) => dispatch({ type: 'series', pane: workspace.active, timeframe })}
+        onSync={(key, on) => dispatch({ type: 'sync', key, on })}
+        onTool={(tool) => dispatch({ type: 'tool', tool })}
+        onClearDrawings={() => dispatch({ type: 'clear-drawings' })}
+        onPalette={() => setPaletteOpen(true)}
+      />
       <main className="min-h-0 flex-1">
-        {active ? <ChartPane bars={active.bars} indicator={computed.indicator} /> : <EmptyState />}
+        {result.series.length === 0 ? (
+          <EmptyState />
+        ) : (
+          <ChartGrid
+            layout={layout}
+            cols={workspace.cols}
+            rows={workspace.rows}
+            active={workspace.active}
+            onResize={(axis, index, delta) => dispatch({ type: 'resize', axis, index, delta })}
+            renderPane={(i) => {
+              const pane = panes[i];
+              const shown = resolved[i];
+              if (pane === undefined || shown === null || shown === undefined) {
+                return <div className="flex h-full items-center justify-center text-xs text-ink-muted">No bars for this pane</div>;
+              }
+              return (
+                <ChartPane
+                  paneId={pane.id}
+                  instrument={pane.instrument}
+                  bars={shown.bars}
+                  dataKey={shown.key}
+                  indicators={(paneIndicators[i] ?? NO_PANE_INDICATORS).indicators}
+                  drawings={drawingsForPane(workspace, pane)}
+                  selectedDrawing={workspace.selectedDrawing}
+                  tool={i === workspace.active ? workspace.tool : null}
+                  hub={hub}
+                  active={i === workspace.active}
+                  syncDateRange={workspace.sync.dateRange}
+                  onActivate={() => dispatch({ type: 'activate', pane: i })}
+                  onDrawingCreate={(drawing) => createDrawing(i, drawing)}
+                  onDrawingChange={(drawing) => dispatch({ type: 'update-drawing', drawing })}
+                  onDrawingSelect={(id) => dispatch({ type: 'select-drawing', id })}
+                />
+              );
+            }}
+          />
+        )}
       </main>
+      {paletteOpen && <CommandPalette commands={commands} onClose={() => setPaletteOpen(false)} />}
     </div>
   );
 }
