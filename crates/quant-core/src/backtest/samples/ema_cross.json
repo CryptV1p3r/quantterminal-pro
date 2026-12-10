@@ -1,0 +1,17 @@
+{
+  "name": "EMA Cross",
+  "description": "Long when the fast EMA crosses above the slow EMA, flat when it crosses back below. ATR stop.",
+  "params": {
+    "fast": {"default": 12, "min": 6, "max": 30, "step": 2, "integer": true},
+    "slow": {"default": 26, "min": 20, "max": 80, "step": 5, "integer": true},
+    "stop_atr": {"default": 3, "min": 2, "max": 4, "step": 0.5}
+  },
+  "constraints": [{"lt": ["fast", "slow"]}],
+  "indicators": {
+    "fast_ema": {"id": "ema", "params": {"period": {"param": "fast"}}},
+    "slow_ema": {"id": "ema", "params": {"period": {"param": "slow"}}}
+  },
+  "entry_long": {"cross_above": ["fast_ema", "slow_ema"]},
+  "exit_long": {"cross_below": ["fast_ema", "slow_ema"]},
+  "stop": {"atr": {"period": 14, "multiple": {"param": "stop_atr"}}}
+}

@@ -11,9 +11,11 @@ repository.workspace = true
 crate-type = ["rlib", "cdylib"]
 
 [features]
-default = ["parquet"]
+default = ["parquet", "parallel"]
 # Parquet file I/O (native targets). Off for the browser build, where DuckDB-WASM owns Parquet.
 parquet = ["dep:parquet"]
+# Multi-threaded trials and Monte Carlo paths (native targets). Results are identical without it.
+parallel = ["dep:rayon"]
 # wasm-bindgen exports for the browser / mobile build.
 wasm = ["dep:wasm-bindgen"]
 
@@ -23,8 +25,11 @@ arrow-buffer = "60"
 arrow-cast = "60"
 arrow-schema = "60"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
 thiserror = "2"
+libm = "0.2"
+sha2 = "0.10"
+rayon = { version = "1", optional = true }
 parquet = { version = "60", optional = true, default-features = false, features = ["arrow", "snap", "zstd"] }
 wasm-bindgen = { version = "0.2", optional = true }
 

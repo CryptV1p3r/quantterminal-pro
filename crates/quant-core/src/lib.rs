@@ -9,15 +9,24 @@
 //! * [`columnar`]: Arrow `RecordBatch` encode/decode plus zero-copy column views for hot paths.
 //! * [`indicators`]: 91 chart indicators (61 pinned to TA-Lib, 30 TradingView built-ins pinned
 //!   to their published formulas), plus volume profile, CVD and two-series statistics.
+//! * [`backtest`]: vectorized and event-driven (bar and tick) backtest runners and declarative
+//!   JSON strategies.
+//! * [`checks`]: the six validation checks a strategy must pass before live trading
+//!   (walk-forward, PBO, deflated Sharpe, cost stress, parameter sensitivity, Monte Carlo).
+//! * [`stats`], [`rng`]: the statistics and the deterministic generator they share.
 //! * `parquet_io` (feature `parquet`): validated Parquet writer and tolerant reader.
 //! * `wasm` (feature `wasm`): wasm-bindgen exports.
 
+pub mod backtest;
+pub mod checks;
 pub mod columnar;
 pub mod error;
 pub mod indicators;
 pub mod primitives;
+pub mod rng;
 pub mod schema;
 mod serde_ext;
+pub mod stats;
 pub mod validation;
 
 #[cfg(feature = "parquet")]

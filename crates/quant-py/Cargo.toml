@@ -15,7 +15,7 @@ test = false
 doctest = false
 
 [dependencies]
-quant-core = { path = "../quant-core", default-features = false }
+quant-core = { path = "../quant-core", default-features = false, features = ["parallel"] }
 # arrow-pyarrow 60 pins PyO3 0.29; move both together.
 arrow-pyarrow = "60"
 arrow-array = "60"
