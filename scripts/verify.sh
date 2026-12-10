@@ -5,7 +5,7 @@
 #   QT_SKIP_E2E=1 bash scripts/verify.sh   # skip Playwright (no Chrome available)
 #
 # Gates: rustfmt, clippy (-D warnings), cargo check --release, cargo test, wasm32 build check,
-# indicator reference fixtures reproducible from TA-Lib, ruff, mypy --strict, pytest (incl. the
+# indicator and quant-check reference fixtures reproducible from TA-Lib / NumPy / SciPy, ruff, mypy --strict, pytest (incl. the
 # PyO3 indicator engine against the references, Rust<->DuckDB Parquet and TypeScript<->Python
 # interchange round trips), wasm-bindgen build, napi-rs addon build, tsc --noEmit, vitest (incl.
 # WASM and native-addon parity with the references and with each other, and the TypeScript
@@ -41,7 +41,8 @@ cargo check -p quant-core --target wasm32-unknown-unknown --no-default-features 
 
 step "Reference fixtures: regenerate and require no diff"
 uv run --quiet scripts/reference/indicator_fixtures.py
-git diff --exit-code -- fixtures/indicators
+uv run --quiet scripts/reference/quant_fixtures.py
+git diff --exit-code -- fixtures/indicators fixtures/quant
 
 step "Python: sync"
 uv sync --frozen
@@ -49,6 +50,13 @@ uv sync --frozen
 # pytest drives the TypeScript SDK for the cross-language interchange tests.
 step "TypeScript: install"
 pnpm install --frozen-lockfile
+
+# pytest compares Python reports with the native Node addon, so both bindings are built first.
+step "WASM: build JS bindings for packages/quant-wasm"
+bash scripts/build-wasm.sh
+
+step "Node: build the native addon for packages/quant-node (napi-rs)"
+bash scripts/build-node.sh
 
 step "Python: ruff"
 uv run ruff check
@@ -63,12 +71,6 @@ uv run pytest packages/sdk-python
 # The OMS suite includes the cross-language tests against the TypeScript dYdX daemon.
 step "OMS: pytest (engine, venues, API, server, daemon integration)"
 uv run pytest services/oms-engine
-
-step "WASM: build JS bindings for packages/quant-wasm"
-bash scripts/build-wasm.sh
-
-step "Node: build the native addon for packages/quant-node (napi-rs)"
-bash scripts/build-node.sh
 
 step "TypeScript: tsc --noEmit"
 pnpm -r typecheck

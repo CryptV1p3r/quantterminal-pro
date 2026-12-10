@@ -20,3 +20,4 @@ export * from './lake/engine.ts';
 export * from './lake/formats.ts';
 export * from './lake/arrow.ts';
 export * from './lake/lake.ts';
+export * from './market/market.ts';

@@ -1,6 +1,7 @@
 /**
  * QuantTerminal Pro's Rust core in Node.js as a native addon (napi-rs): the indicator catalog
- * and engine, volume profile, cumulative volume delta and canonical primitive validation.
+ * and engine, volume profile, cumulative volume delta, canonical primitive validation, the
+ * backtest runners, the six graduation checks and seasonals.
  *
  * Same API and the same numbers as `@quantterminal/quant-wasm` in the browser, without loading
  * WebAssembly: services, scripts and backtests on the server compute exactly what the chart
@@ -12,11 +13,13 @@ import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
+import { strategyApi } from '@quantterminal/quant-wasm/strategy';
 import type {
   BarArrays,
   IndicatorParams,
   IndicatorSeries,
   IndicatorSpec,
+  RawStrategyCore,
   VolumeProfile,
 } from '@quantterminal/quant-wasm';
 
@@ -30,9 +33,11 @@ export type {
   ParamSpec,
   VolumeProfile,
 } from '@quantterminal/quant-wasm';
+export type * from '@quantterminal/quant-wasm/strategy';
+export { CHECK_NAMES } from '@quantterminal/quant-wasm/strategy';
 
 /** The functions `crates/quant-node` exports. */
-interface NativeCore {
+interface NativeCore extends RawStrategyCore {
   indicatorCatalog(): string;
   computeIndicator(
     id: string,
@@ -127,3 +132,30 @@ export function validatePrimitiveJson(primitive: string, json: string): { code: 
 export function canonicalDdl(): string {
   return core().canonicalDdl();
 }
+
+const strategy = strategyApi(core);
+
+/** The sample strategies shipped with the Strategy Tester. */
+export const strategySamples = strategy.strategySamples;
+/** Checks a specification; throws with the reason when it is invalid. */
+export const strategyInfo = strategy.strategyInfo;
+/** Backtests a specification (`bars`: event-driven with stops and targets; `vectorized`: signals). */
+export const backtestStrategy = strategy.backtestStrategy;
+/** Backtests a target-exposure series. */
+export const backtestTargets = strategy.backtestTargets;
+/** Aggregates trades into bars and backtests a specification trade by trade. */
+export const backtestTicks = strategy.backtestTicks;
+/** Runs the six graduation checks on a specification. */
+export const validateStrategy = strategy.validateStrategy;
+/** The full validation settings, defaults filled in; throws on unknown fields. */
+export const validationConfig = strategy.validationConfig;
+/** Walk-forward analysis of trial return series. */
+export const walkForward = strategy.walkForward;
+/** Probability of backtest overfitting (CSCV). */
+export const probabilityOfOverfitting = strategy.probabilityOfOverfitting;
+/** Deflated Sharpe ratio. */
+export const deflatedSharpe = strategy.deflatedSharpe;
+/** Monte Carlo trade resampling. */
+export const monteCarlo = strategy.monteCarlo;
+/** Year × month return matrix and weekday statistics. */
+export const seasonals = strategy.seasonals;

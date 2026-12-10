@@ -1,0 +1,21 @@
+{
+  "name": "RSI Mean Reversion",
+  "description": "Buys oversold RSI dips while price is above its long-term average; exits on recovery.",
+  "params": {
+    "rsi_period": {"default": 14, "min": 6, "max": 24, "step": 2, "integer": true},
+    "oversold": {"default": 30, "min": 20, "max": 40, "step": 5},
+    "exit_level": {"default": 55, "min": 45, "max": 70, "step": 5},
+    "trend": {"default": 200, "min": 100, "max": 250, "step": 50, "integer": true}
+  },
+  "constraints": [{"lt": ["oversold", "exit_level"]}],
+  "indicators": {
+    "rsi": {"id": "rsi", "params": {"period": {"param": "rsi_period"}}},
+    "trend_sma": {"id": "sma", "params": {"period": {"param": "trend"}}}
+  },
+  "entry_long": {"all": [
+    {"cross_below": ["rsi", {"param": "oversold"}]},
+    {"gt": ["close", "trend_sma"]}
+  ]},
+  "exit_long": {"gt": ["rsi", {"param": "exit_level"}]},
+  "stop": {"percent": 0.05}
+}

@@ -58,4 +58,60 @@ upper, middle, lower = indicators.compute("bbands", bars, period=20, multiplier=
 `uv sync` compiles the extension (Rust toolchain required) and rebuilds it when the Rust
 sources change.
 
+## Strategies and the six validation checks
+
+`quantterminal.strategy` builds a strategy specification in plain Python (no dependencies, so the
+browser's Strategy Tester runs the same file in Pyodide); `quantterminal.quant` backtests it and
+runs the six graduation checks in the Rust core. The specification's `strategy_hash` is what the
+OMS graduation lock keys on.
+
+```python
+from quantterminal import quant
+from quantterminal.strategy import (
+    cross_above,
+    cross_below,
+    indicator,
+    lt,
+    param,
+    param_range,
+    percent,
+    strategy,
+)
+
+spec = strategy(
+    "EMA cross",
+    params={
+        "fast": param_range(12, 6, 30, 2, integer=True),
+        "slow": param_range(26, 20, 80, 5, integer=True),
+    },
+    constraints=[lt("fast", "slow")],
+    indicators={
+        "fast_ema": indicator("ema", period=param("fast")),
+        "slow_ema": indicator("ema", period=param("slow")),
+    },
+    entry_long=cross_above("fast_ema", "slow_ema"),
+    exit_long=cross_below("fast_ema", "slow_ema"),
+    stop=percent(0.05),
+)
+result = quant.backtest(spec, bars, config={"costs": {"fee_rate": 0.0005, "slippage_bps": 1}})
+report = quant.validate(spec, bars)  # WFA, PBO, DSR, cost stress, sensitivity, Monte Carlo
+report["passed"], quant.strategy_hash(spec)
+```
+
+## Market reference data
+
+`quantterminal.market` loads the tables in `schemas/duckdb/002_market_data.sql`: company
+fundamentals from SEC EDGAR XBRL company facts (set `QT_SEC_USER_AGENT` to an identifying
+User-Agent, as the SEC requires), the macro release calendar from FRED/ALFRED (first-release
+actual and previous values; set `FRED_API_KEY`), S&P 500 constituents and weights from iShares
+IVV holdings, and the crypto market from CoinGecko. `--from-file` loads a payload downloaded
+elsewhere; `--export` writes Parquet that the web workstation imports.
+
+```bash
+quantterminal market lake.duckdb fundamentals AAPL MSFT --export fundamentals.parquet
+quantterminal market lake.duckdb sp500 --export sp500.parquet
+quantterminal market lake.duckdb crypto --from-file coins.json
+quantterminal market lake.duckdb calendar --start 2026-01-01 --end 2026-12-31 --export calendar.parquet
+```
+
 Run the tests from the repository root with `uv run pytest packages/sdk-python`.

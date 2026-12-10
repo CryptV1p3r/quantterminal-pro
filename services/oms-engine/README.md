@@ -1,4 +1,4 @@
-# services/oms-engine: execution OMS (Phase 2)
+# services/oms-engine: execution OMS (Phase 2, graduation lock Phase 3)
 
 Disconnect-safe, server-side OCO/OTO bracket orders over a SQLite WAL state machine, with venue
 adapters for paper trading, Hyperliquid, CCXT Pro exchanges, Interactive Brokers, Tradovate and
@@ -66,6 +66,32 @@ Secrets are never written in the file: a secret field `x` is given as `x_env` (a
 variable) or `x_file` (a file only its owner can read). Binding to a non-loopback address
 requires `server.token_env` or `server.token_file`; clients then send `Authorization: Bearer`.
 
+## Graduation lock (Phase 3)
+
+A bracket may carry a `strategy_hash`: the SHA-256 of a canonical `StrategySpec` (the same hash
+the Strategy Tester, `quantterminal.quant.strategy_hash` and the WASM/Node bindings compute). On
+every non-simulated venue such a bracket is refused unless the latest graduation of that hash
+passed all six checks and is younger than `max_age_days`. `POST /v1/strategies/graduations`
+never trusts a client's report: the OMS reruns the backtest and the six checks itself in the Rust
+core (PyO3), on its own lake or on bars sent with the request, with the gate thresholds and fill
+costs of the `[graduation]` table and an annualization derived from the bars. Passing and failing
+runs are both stored with their full report and a fingerprint of the bars; the latest decides,
+and `DELETE /v1/strategies/graduations/{hash}` revokes. Accounts listed in
+`require_strategy_accounts` accept only graduated strategies.
+
+| Check | Gate |
+| --- | --- |
+| Walk-forward analysis | 6 rolling windows, in-sample = 4 × out-of-sample; WFE > 0.60 |
+| PBO (CSCV) | 16 blocks; PBO < 0.25 |
+| Deflated Sharpe | annualized `(SR − SR*)·√ppy > 1.0` and `p = 1 − DSR < 0.05` (skew, kurtosis, trials) |
+| Cost stress | profitable at 1×, 2×, 3× costs (fees, spread widening) with 0 and 1 bar latency |
+| Sensitivity surface | ±10 % and ±20 % parameter grid; no drop > 40 %, base Sharpe > 0 |
+| Monte Carlo | 10,000 bootstrap + 10,000 reshuffled paths; ruin (50 % drawdown) ≤ 1 %, p99 drawdown ≤ 50 % |
+
+**Browser access.** The web workstation calls the API from its own origin. List those origins
+in `server.cors_origins` (exact `scheme://host[:port]`; `*` is refused); the bearer token is still
+required, and the workstation keeps it in memory only.
+
 ## API
 
 | Method | Path | |
@@ -80,6 +106,8 @@ requires `server.token_env` or `server.token_file`; clients then send `Authoriza
 | GET | `/v1/accounts/{account}/positions` | `PortfolioPosition` rows from the venues |
 | GET | `/v1/accounts/{account}/export/{brackets,positions}` | Account-linked export as canonical Parquet, CSV or Arrow (`format=`), importable by both SDKs and the browser lake |
 | POST | `/v1/preview` | Expected fill, slippage, fees and gas |
+| POST / GET | `/v1/strategies/graduations` | Validate a strategy (the OMS reruns the six checks); list graduations |
+| GET / DELETE | `/v1/strategies/graduations/{strategy_hash}` | Latest graduation with its report; revoke |
 | POST | `/v1/venues/{venue}/market/{symbol}/book`, `/trade` | Market data for paper venues (replay) |
 | POST | `/v1/dex/hyperliquid/agents`, `/agents/{address}/approve` | Create an agent key, submit the wallet's approval |
 | GET / POST | `/v1/dex/keys`, `/v1/dex/keys/{venue}/{account}/{address}/revoke` | Delegated keys |
@@ -87,7 +115,7 @@ requires `server.token_env` or `server.token_file`; clients then send `Authoriza
 
 ## Tests
 
-`uv run pytest services/oms-engine` (132 tests): the state machine (including property tests),
+`uv run pytest services/oms-engine`: the state machine (including property tests),
 the store, the engine (crash and replay, lost sends, audit), the API and server, every adapter
 against a protocol-level fake of its venue, and `tests/test_remote.py`, which runs a full
 bracket from the Python engine through the real TypeScript daemon (needs `pnpm install`;

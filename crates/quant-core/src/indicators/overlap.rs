@@ -237,7 +237,7 @@ pub fn alma(input: &[f64], period: usize, offset: f64, sigma: f64) -> Result<Vec
     let m = offset * (period - 1) as f64;
     let s = period as f64 / sigma;
     let weights: Vec<f64> = (0..period)
-        .map(|i| (-(i as f64 - m).powi(2) / (2.0 * s * s)).exp())
+        .map(|i| libm::exp(-(i as f64 - m).powi(2) / (2.0 * s * s)))
         .collect();
     let norm: f64 = weights.iter().sum();
     Ok(rolling_apply(input, period, |w| {

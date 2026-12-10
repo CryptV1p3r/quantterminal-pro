@@ -14,7 +14,7 @@ test = false
 doctest = false
 
 [dependencies]
-quant-core = { path = "../quant-core", default-features = false }
+quant-core = { path = "../quant-core", default-features = false, features = ["parallel"] }
 napi = { version = "3", default-features = false, features = ["napi8"] }
 napi-derive = "3"
 serde_json = "1"

@@ -1,0 +1,567 @@
+//! The JSON-level API shared by the WASM, Python (PyO3) and Node (napi-rs) bindings.
+//!
+//! Strategy specifications, parameter sets, settings and results cross the language boundary
+//! as JSON text, and price columns as `f64` slices, so the three bindings are thin wrappers over
+//! these functions and return byte-identical JSON for the same inputs. Settings use the serde
+//! defaults of their Rust types: `""` or `"{}"` selects every default.
+
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use crate::backtest::{
+    BacktestConfig, BacktestError, BacktestResult, ParamSet, StrategySpec, TickInput, aggregate,
+    run_bars, run_ticks, run_vectorized, spec,
+};
+use crate::checks::{
+    self, CheckError, ValidationConfig, dsr::DsrConfig, monte_carlo::MonteCarloConfig,
+    pbo::PboConfig, wfa::WfaConfig,
+};
+use crate::indicators::BarInput;
+use crate::seasonals::{self, SeasonalsError};
+
+/// Why an API call failed.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum ApiError {
+    /// A JSON argument could not be decoded.
+    #[error("invalid {what}: {message}")]
+    Json {
+        /// Which argument.
+        what: &'static str,
+        /// The decoder's message.
+        message: String,
+    },
+    /// The backtest rejected its input.
+    #[error(transparent)]
+    Backtest(#[from] BacktestError),
+    /// A check could not run.
+    #[error(transparent)]
+    Check(#[from] CheckError),
+    /// Seasonals rejected their input.
+    #[error(transparent)]
+    Seasonals(#[from] SeasonalsError),
+}
+
+/// Result alias for the API.
+pub type Result<T, E = ApiError> = std::result::Result<T, E>;
+
+fn settings<T: DeserializeOwned + Default>(what: &'static str, json: &str) -> Result<T> {
+    if json.trim().is_empty() {
+        return Ok(T::default());
+    }
+    serde_json::from_str(json).map_err(|e| ApiError::Json {
+        what,
+        message: e.to_string(),
+    })
+}
+
+fn to_json<T: Serialize>(value: &T) -> String {
+    // Every type serialized here is plain data: numbers, strings, vectors and maps with string
+    // keys. Non-finite floats become `null`.
+    serde_json::to_string(value).expect("API results always serialize")
+}
+
+fn strategy(json: &str) -> Result<StrategySpec> {
+    Ok(StrategySpec::from_json(json)?)
+}
+
+/// The parameter set to run: the specification's defaults, overridden by `params_json` (an
+/// object of parameter name to number; `""` for the defaults). Unknown names are rejected.
+pub fn resolve_params(spec: &StrategySpec, params_json: &str) -> Result<ParamSet> {
+    let mut params = spec.defaults();
+    if params_json.trim().is_empty() {
+        return Ok(params);
+    }
+    let given: ParamSet = serde_json::from_str(params_json).map_err(|e| ApiError::Json {
+        what: "params",
+        message: e.to_string(),
+    })?;
+    for (name, value) in given {
+        if !params.contains_key(&name) {
+            return Err(BacktestError::InvalidStrategy(format!(
+                "{} has no parameter {name}",
+                spec.name
+            ))
+            .into());
+        }
+        if !value.is_finite() {
+            return Err(BacktestError::InvalidStrategy(format!(
+                "parameter {name} must be a finite number"
+            ))
+            .into());
+        }
+        params.insert(name, value);
+    }
+    Ok(params)
+}
+
+/// One sample strategy.
+#[derive(Debug, Clone, Serialize)]
+struct Sample {
+    id: &'static str,
+    strategy_hash: String,
+    spec: StrategySpec,
+}
+
+/// The sample strategies as a JSON array of `{id, strategy_hash, spec}`.
+pub fn strategy_samples() -> String {
+    let samples: Vec<Sample> = spec::samples()
+        .iter()
+        .map(|(id, json)| {
+            let spec = StrategySpec::from_json(json).expect("bundled samples are valid");
+            Sample {
+                id,
+                strategy_hash: spec.hash(),
+                spec,
+            }
+        })
+        .collect();
+    to_json(&samples)
+}
+
+/// Checks a specification and returns `{strategy_hash, canonical, grid_size}`: its hash, its
+/// canonical JSON text and the number of parameter combinations of its grid.
+pub fn strategy_info(spec_json: &str) -> Result<String> {
+    #[derive(Serialize)]
+    struct Info {
+        strategy_hash: String,
+        canonical: String,
+        defaults: ParamSet,
+        grid_size: usize,
+    }
+    let spec = strategy(spec_json)?;
+    let grid_size = spec.grid(crate::backtest::spec::MAX_GRID)?.len();
+    Ok(to_json(&Info {
+        strategy_hash: spec.hash(),
+        canonical: spec.canonical_json(),
+        defaults: spec.defaults(),
+        grid_size,
+    }))
+}
+
+/// The `strategy_hash` of a specification.
+pub fn strategy_hash(spec_json: &str) -> Result<String> {
+    Ok(strategy(spec_json)?.hash())
+}
+
+/// How [`backtest`] simulates a specification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Event-driven bar runner with stops and targets.
+    Bars,
+    /// Vectorized runner on the specification's signals (no stops or targets).
+    Vectorized,
+}
+
+impl Mode {
+    /// Parses `bars` or `vectorized`.
+    pub fn parse(name: &str) -> Result<Self> {
+        match name {
+            "" | "bars" => Ok(Self::Bars),
+            "vectorized" => Ok(Self::Vectorized),
+            other => Err(ApiError::Json {
+                what: "mode",
+                message: format!("unknown mode {other:?} (expected \"bars\" or \"vectorized\")"),
+            }),
+        }
+    }
+}
+
+/// Backtest output: the specification's hash, the parameters used and the result.
+#[derive(Debug, Clone, Serialize)]
+struct Backtest<'a> {
+    strategy_hash: String,
+    params: ParamSet,
+    mode: &'static str,
+    #[serde(flatten)]
+    result: &'a BacktestResult,
+}
+
+/// Backtests `spec_json` with `params_json` on `bars` (`config_json`: a
+/// [`BacktestConfig`]). Returns `{strategy_hash, params, mode, equity, returns, position,
+/// trades, metrics}`.
+pub fn backtest(
+    spec_json: &str,
+    params_json: &str,
+    bars: &BarInput<'_>,
+    config_json: &str,
+    mode: Mode,
+) -> Result<String> {
+    let spec = strategy(spec_json)?;
+    let params = resolve_params(&spec, params_json)?;
+    let config: BacktestConfig = settings("backtest config", config_json)?;
+    let mut compiled = spec.compile(&params, bars)?;
+    let (result, mode_name) = match mode {
+        Mode::Bars => (run_bars(bars, &mut compiled, &config)?, "bars"),
+        Mode::Vectorized => {
+            let targets = compiled.targets(bars.close.len());
+            (run_vectorized(bars, &targets, &config)?, "vectorized")
+        }
+    };
+    Ok(to_json(&Backtest {
+        strategy_hash: spec.hash(),
+        params,
+        mode: mode_name,
+        result: &result,
+    }))
+}
+
+/// Backtests a target-exposure series (see [`run_vectorized`]). Returns `{equity, returns,
+/// position, trades, metrics}`.
+pub fn backtest_targets(bars: &BarInput<'_>, targets: &[f64], config_json: &str) -> Result<String> {
+    let config: BacktestConfig = settings("backtest config", config_json)?;
+    Ok(to_json(&run_vectorized(bars, targets, &config)?))
+}
+
+/// Aggregates trades into `timeframe_ms` bars and backtests `spec_json` trade by trade.
+/// Returns the backtest fields plus `bars: {ts_open_ms, open, high, low, close, volume}`.
+pub fn backtest_ticks(
+    spec_json: &str,
+    params_json: &str,
+    ticks: &TickInput<'_>,
+    timeframe_ms: i64,
+    config_json: &str,
+) -> Result<String> {
+    #[derive(Serialize)]
+    struct Bars<'a> {
+        ts_open_ms: &'a [i64],
+        open: &'a [f64],
+        high: &'a [f64],
+        low: &'a [f64],
+        close: &'a [f64],
+        volume: &'a [f64],
+    }
+    #[derive(Serialize)]
+    struct TickBacktest<'a> {
+        #[serde(flatten)]
+        backtest: Backtest<'a>,
+        bars: Bars<'a>,
+    }
+    let spec = strategy(spec_json)?;
+    let params = resolve_params(&spec, params_json)?;
+    let config: BacktestConfig = settings("backtest config", config_json)?;
+    let bars = aggregate(ticks, timeframe_ms)?;
+    let mut compiled = spec.compile(&params, &bars.input())?;
+    let result = run_ticks(ticks, &bars, timeframe_ms, &mut compiled, &config)?;
+    Ok(to_json(&TickBacktest {
+        backtest: Backtest {
+            strategy_hash: spec.hash(),
+            params,
+            mode: "ticks",
+            result: &result,
+        },
+        bars: Bars {
+            ts_open_ms: &bars.ts_open_ms,
+            open: &bars.open,
+            high: &bars.high,
+            low: &bars.low,
+            close: &bars.close,
+            volume: &bars.volume,
+        },
+    }))
+}
+
+/// The full validation settings `config_json` stands for, with every default filled in
+/// (rejects unknown fields): what a report will hold in its `config`.
+pub fn validation_config(config_json: &str) -> Result<String> {
+    let config: ValidationConfig = settings("validation config", config_json)?;
+    Ok(to_json(&config))
+}
+
+/// Runs the six checks on `spec_json` (`config_json`: a [`ValidationConfig`]) and returns the
+/// [`checks::ValidationReport`] as JSON.
+pub fn validate(spec_json: &str, bars: &BarInput<'_>, config_json: &str) -> Result<String> {
+    let spec = strategy(spec_json)?;
+    let config: ValidationConfig = settings("validation config", config_json)?;
+    Ok(to_json(&checks::validate(&spec, bars, &config)?))
+}
+
+/// Walk-forward analysis of `trials` (one return series per parameter combination, equal
+/// lengths). Returns the [`checks::wfa::WfaResult`].
+pub fn walk_forward(
+    trials: &[Vec<f64>],
+    periods_per_year: f64,
+    config_json: &str,
+) -> Result<String> {
+    let config: WfaConfig = settings("walk-forward config", config_json)?;
+    Ok(to_json(&checks::wfa::walk_forward(
+        trials,
+        periods_per_year,
+        &config,
+    )?))
+}
+
+/// Probability of backtest overfitting of `trials` by CSCV.
+pub fn pbo(trials: &[Vec<f64>], config_json: &str) -> Result<String> {
+    let config: PboConfig = settings("PBO config", config_json)?;
+    let r = checks::pbo::pbo(trials, &config)?;
+    Ok(to_json(&r))
+}
+
+/// Deflated Sharpe ratio of `returns` given the number of trials and the variance of their
+/// (per-period) Sharpe ratios.
+pub fn deflated_sharpe(
+    returns: &[f64],
+    trials: usize,
+    trial_sharpe_variance: f64,
+    periods_per_year: f64,
+    config_json: &str,
+) -> Result<String> {
+    let config: DsrConfig = settings("deflated Sharpe config", config_json)?;
+    let r = checks::dsr::deflated_sharpe(
+        returns,
+        trials,
+        trial_sharpe_variance,
+        periods_per_year,
+        &config,
+    )?;
+    Ok(to_json(&r))
+}
+
+/// Monte Carlo resampling of per-trade returns on equity.
+pub fn monte_carlo(trade_returns: &[f64], config_json: &str) -> Result<String> {
+    let config: MonteCarloConfig = settings("Monte Carlo config", config_json)?;
+    let r = checks::monte_carlo::monte_carlo(trade_returns, &config)?;
+    Ok(to_json(&r))
+}
+
+/// Seasonals of a close series (see [`crate::seasonals`]).
+pub fn seasonals(ts_open_ms: &[i64], close: &[f64]) -> Result<String> {
+    Ok(to_json(&seasonals::seasonals(ts_open_ms, close)?))
+}
+
+/// Converts epoch-millisecond times that crossed a JavaScript boundary as `f64`.
+pub fn ts_from_f64(ts: &[f64]) -> Result<Vec<i64>> {
+    ts.iter()
+        .map(|&t| {
+            // Exact integers up to 2^53 ms (year 287,396) survive the f64 round trip.
+            if t.is_finite() && t.fract() == 0.0 && t.abs() <= 9_007_199_254_740_992.0 {
+                Ok(t as i64)
+            } else {
+                Err(ApiError::Json {
+                    what: "timestamps",
+                    message: format!("{t} is not an integer millisecond time"),
+                })
+            }
+        })
+        .collect()
+}
+
+/// Splits a flat row-major `rows × cols` buffer into `rows` series (how trial matrices cross
+/// the JavaScript boundary).
+pub fn split_rows(flat: &[f64], rows: usize) -> Result<Vec<Vec<f64>>> {
+    if rows == 0 || flat.len() % rows != 0 {
+        return Err(ApiError::Json {
+            what: "trial matrix",
+            message: format!("{} values do not split into {rows} equal rows", flat.len()),
+        });
+    }
+    Ok(flat
+        .chunks(flat.len() / rows)
+        .map(<[f64]>::to_vec)
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+
+    type Columns = (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, Vec<i64>);
+
+    fn bars(n: usize) -> Columns {
+        let mut rng = crate::rng::Xoshiro256::new(7);
+        let mut price = 100.0;
+        let (mut o, mut h, mut l, mut c, mut v, mut t) =
+            (vec![], vec![], vec![], vec![], vec![], vec![]);
+        for i in 0..n {
+            let swing = if (i / 30) % 2 == 0 { 0.004 } else { -0.003 };
+            let open = price;
+            price *= 1.0 + swing + (rng.unit() - 0.5) * 0.01;
+            o.push(open);
+            c.push(price);
+            h.push(open.max(price) * 1.002);
+            l.push(open.min(price) * 0.998);
+            v.push(1000.0);
+            t.push(1_700_000_000_000 + i as i64 * 86_400_000);
+        }
+        (o, h, l, c, v, t)
+    }
+
+    fn ema() -> &'static str {
+        spec::samples()[0].1
+    }
+
+    #[test]
+    fn samples_carry_their_hash() {
+        let samples: Value = serde_json::from_str(&strategy_samples()).unwrap();
+        let list = samples.as_array().unwrap();
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0]["id"], "ema_cross");
+        let hash = strategy_hash(&list[0]["spec"].to_string()).unwrap();
+        assert_eq!(list[0]["strategy_hash"], hash.as_str());
+        assert_eq!(hash, strategy_hash(ema()).unwrap());
+        let info: Value = serde_json::from_str(&strategy_info(ema()).unwrap()).unwrap();
+        assert_eq!(info["strategy_hash"], hash.as_str());
+        assert_eq!(info["defaults"]["fast"], 12.0);
+        assert!(info["grid_size"].as_u64().unwrap() > 100);
+    }
+
+    #[test]
+    fn params_override_defaults_and_reject_unknown_names() {
+        let spec = StrategySpec::from_json(ema()).unwrap();
+        let p = resolve_params(&spec, r#"{"fast": 10}"#).unwrap();
+        assert_eq!(p["fast"], 10.0);
+        assert_eq!(p["slow"], 26.0);
+        assert!(resolve_params(&spec, r#"{"nope": 1}"#).is_err());
+        assert!(resolve_params(&spec, "[1]").is_err());
+    }
+
+    #[test]
+    fn backtest_modes_and_settings() {
+        let (o, h, l, c, v, t) = bars(400);
+        let input = BarInput {
+            open: &o,
+            high: &h,
+            low: &l,
+            close: &c,
+            volume: &v,
+            ts_open_ms: Some(&t),
+        };
+        let out: Value =
+            serde_json::from_str(&backtest(ema(), "", &input, "", Mode::Bars).unwrap()).unwrap();
+        assert_eq!(out["mode"], "bars");
+        assert_eq!(out["equity"].as_array().unwrap().len(), 400);
+        assert!(!out["trades"].as_array().unwrap().is_empty());
+        let vec: Value = serde_json::from_str(
+            &backtest(
+                ema(),
+                "",
+                &input,
+                r#"{"initial_equity": 5000}"#,
+                Mode::Vectorized,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(vec["mode"], "vectorized");
+        assert_eq!(vec["equity"][0], 5000.0);
+        assert!(backtest(ema(), "", &input, r#"{"bogus": 1}"#, Mode::Bars).is_err());
+        assert!(Mode::parse("ticks").is_err());
+    }
+
+    #[test]
+    fn vectorized_signals_match_the_event_runner_without_brackets() {
+        // Without stops or targets, both runners trade the same signals at the same opens.
+        let (o, h, l, c, v, _) = bars(300);
+        let input = BarInput {
+            open: &o,
+            high: &h,
+            low: &l,
+            close: &c,
+            volume: &v,
+            ts_open_ms: None,
+        };
+        let mut spec: Value = serde_json::from_str(ema()).unwrap();
+        spec.as_object_mut().unwrap().remove("stop");
+        spec.as_object_mut().unwrap().remove("target");
+        spec["params"].as_object_mut().unwrap().remove("stop_atr");
+        let spec = spec.to_string();
+        let a: Value =
+            serde_json::from_str(&backtest(&spec, "", &input, "", Mode::Bars).unwrap()).unwrap();
+        let b: Value =
+            serde_json::from_str(&backtest(&spec, "", &input, "", Mode::Vectorized).unwrap())
+                .unwrap();
+        let ea = a["equity"].as_array().unwrap();
+        let eb = b["equity"].as_array().unwrap();
+        for (x, y) in ea.iter().zip(eb) {
+            let (x, y) = (x.as_f64().unwrap(), y.as_f64().unwrap());
+            assert!((x - y).abs() <= 1e-9 * x.abs(), "{x} vs {y}");
+        }
+        assert_eq!(
+            a["trades"].as_array().unwrap().len(),
+            b["trades"].as_array().unwrap().len()
+        );
+    }
+
+    #[test]
+    fn tick_backtest_returns_its_bars() {
+        let n = 2000;
+        // Minute-aligned start: 2,000 trades 15 s apart make exactly 500 one-minute bars.
+        let ts: Vec<i64> = (0..n).map(|i| 1_699_999_980_000 + i * 15_000).collect();
+        let mut rng = crate::rng::Xoshiro256::new(11);
+        let mut p = 100.0;
+        let price: Vec<f64> = (0..n)
+            .map(|i| {
+                let drift = if (i / 400) % 2 == 0 { 0.0006 } else { -0.0004 };
+                p *= 1.0 + drift + (rng.unit() - 0.5) * 0.002;
+                p
+            })
+            .collect();
+        let size = vec![1.0; n as usize];
+        let ticks = TickInput {
+            ts_ms: &ts,
+            price: &price,
+            size: &size,
+        };
+        let out: Value = serde_json::from_str(
+            &backtest_ticks(ema(), r#"{"fast": 6, "slow": 20}"#, &ticks, 60_000, "").unwrap(),
+        )
+        .unwrap();
+        assert_eq!(out["mode"], "ticks");
+        let bars = out["bars"]["close"].as_array().unwrap().len();
+        assert_eq!(bars, 500);
+        assert_eq!(out["equity"].as_array().unwrap().len(), bars);
+    }
+
+    #[test]
+    fn standalone_checks_report_their_gate() {
+        let mut rng = crate::rng::Xoshiro256::new(3);
+        let trades: Vec<f64> = (0..60).map(|_| 0.01 + (rng.unit() - 0.5) * 0.02).collect();
+        let mc: Value =
+            serde_json::from_str(&monte_carlo(&trades, r#"{"paths": 500}"#).unwrap()).unwrap();
+        assert_eq!(mc["passed"], true);
+        assert_eq!(mc["paths"], 500);
+        let returns: Vec<f64> = (0..200)
+            .map(|_| 0.001 + (rng.unit() - 0.5) * 0.01)
+            .collect();
+        let dsr: Value =
+            serde_json::from_str(&deflated_sharpe(&returns, 1, 0.0, 365.0, "").unwrap()).unwrap();
+        assert!(dsr["passed"].is_boolean());
+        let trials: Vec<Vec<f64>> = (0..8)
+            .map(|_| (0..240).map(|_| (rng.unit() - 0.5) * 0.01).collect())
+            .collect();
+        let p: Value =
+            serde_json::from_str(&pbo(&trials, r#"{"partitions": 8}"#).unwrap()).unwrap();
+        assert!(p["pbo"].as_f64().unwrap() >= 0.0);
+        let w: Value = serde_json::from_str(&walk_forward(&trials, 365.0, "").unwrap()).unwrap();
+        assert!(w["windows"].is_array());
+        assert!(monte_carlo(&trades, r#"{"paths": "many"}"#).is_err());
+    }
+
+    #[test]
+    fn validation_config_fills_defaults_and_rejects_typos() {
+        let full: Value =
+            serde_json::from_str(&validation_config(r#"{"max_trials": 50}"#).unwrap()).unwrap();
+        assert_eq!(full["max_trials"], 50);
+        assert_eq!(full["monte_carlo"]["paths"], 10_000);
+        assert_eq!(full["wfa"]["min_efficiency"], 0.6);
+        assert_eq!(full["pbo"]["max_pbo"], 0.25);
+        assert_eq!(full["dsr"]["min_deflated_sharpe"], 1.0);
+        assert_eq!(full["sensitivity"]["max_drop"], 0.4);
+        assert!(validation_config(r#"{"max_trails": 50}"#).is_err());
+        assert!(validation_config(r#"{"wfa": {"min_eff": 0.5}}"#).is_err());
+    }
+
+    #[test]
+    fn helpers_validate_their_input() {
+        assert_eq!(ts_from_f64(&[1.0, 2.0]).unwrap(), vec![1, 2]);
+        assert!(ts_from_f64(&[1.5]).is_err());
+        assert!(ts_from_f64(&[f64::NAN]).is_err());
+        assert_eq!(
+            split_rows(&[1.0, 2.0, 3.0, 4.0], 2).unwrap(),
+            vec![vec![1.0, 2.0], vec![3.0, 4.0]]
+        );
+        assert!(split_rows(&[1.0, 2.0, 3.0], 2).is_err());
+        assert!(split_rows(&[], 0).is_err());
+    }
+}

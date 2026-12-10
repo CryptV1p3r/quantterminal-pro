@@ -8,6 +8,7 @@ host = "127.0.0.1"
 port = 8710
 database = "~/.quantterminal/oms.sqlite"
 # token_env = "QT_OMS_TOKEN"          # required when host is not a loopback address
+# cors_origins = ["http://localhost:5173"]  # web workstation origins allowed to call the API
 vault = "~/.quantterminal/oms-vault.sqlite"
 vault_key_file = "~/.quantterminal/oms-vault.key"
 

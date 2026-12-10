@@ -8,10 +8,12 @@ research operating system. See [`docs/SPEC.md`](docs/SPEC.md) for the product sp
 
 | Path | Language | Purpose |
 | --- | --- | --- |
-| `crates/quant-core` | Rust → native + WASM | Primitives, validation, Arrow/Parquet, compute core |
-| `packages/sdk-python` | Python | `quantterminal`: models + DuckDB/Parquet data lake |
-| `packages/sdk-ts` | TypeScript | `@quantterminal/sdk`: types, decoders, validators, DuckDB schema |
-| `apps/web` | React 19 / Vite | Workstation UI on Lightweight Charts 5.3.0 |
+| `crates/quant-core` | Rust → native + WASM | Primitives, validation, Arrow/Parquet, indicators, backtests, the six validation checks, seasonals |
+| `crates/quant-py`, `crates/quant-node` | Rust | PyO3 and napi-rs bindings of the core |
+| `packages/sdk-python` | Python | `quantterminal`: models, DuckDB/Parquet data lake, quant API, strategy builder, market data loaders |
+| `packages/sdk-ts` | TypeScript | `@quantterminal/sdk`: types, decoders, validators, DuckDB lake, market tables |
+| `packages/quant-wasm`, `packages/quant-node` | TypeScript | The core for browsers and Node |
+| `apps/web` | React 19 / Vite | Workstation: 1–16 synchronized charts, drawings, replay, Strategy Tester with the six checks, heatmaps, seasonals, fundamentals, macro calendar |
 | `services/oms-engine` | Python | `quantterminal_oms`: server-side OCO/OTO bracket OMS, venue adapters, paper engine |
 | `services/oms-engine/daemon` | TypeScript | dYdX v4 execution daemon with permissioned trading keys |
 | `schemas/` | SQL / JSON | Canonical DuckDB DDL and cross-language conformance fixtures |

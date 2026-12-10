@@ -1,0 +1,17 @@
+iShares Core S&P 500 ETF
+Fund Holdings as of,"Dec 08, 2026"
+Inception Date,"May 15, 2000"
+Shares Outstanding,"1,000,000,000.00"
+Stock,"-"
+Bond,"-"
+Cash,"-"
+Other,"-"
+ 
+Ticker,Name,Sector,Asset Class,Market Value,Weight (%),Notional Value,Quantity,Price,Location,Exchange,Currency,FX Rate,Market Currency,Accrual Date
+"NVDA","NVIDIA CORP","Information Technology","Equity","45,000,000,000.00","7.10","45,000,000,000.00","250,000,000.00","180.00","United States","NASDAQ","USD","1.00","USD","-"
+"MSFT","MICROSOFT CORP","Information Technology","Equity","40,000,000,000.00","6.30","40,000,000,000.00","80,000,000.00","500.00","United States","NASDAQ","USD","1.00","USD","-"
+"JPM","JPMORGAN CHASE & CO","Financials","Equity","10,000,000,000.00","1.55","10,000,000,000.00","33,000,000.00","300.00","United States","New York Stock Exchange Inc.","USD","1.00","USD","-"
+"XTSLA","BLK CSH FND TREASURY SL AGENCY","Cash and/or Derivatives","Money Market","500,000,000.00","0.08","500,000,000.00","500,000,000.00","1.00","United States","-","USD","1.00","USD","-"
+"ESZ6","S&P500 EMINI DEC 26","Cash and/or Derivatives","Futures","0.00","0.00","800,000,000.00","2,000.00","6,500.00","United States","Chicago Mercantile Exchange","USD","1.00","USD","-"
+ 
+"The content contained herein is owned or licensed by BlackRock and/or its third-party information providers."

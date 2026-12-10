@@ -219,6 +219,7 @@ class DataLake:
 
     def __init__(self, database: str | Path = ":memory:", *, read_only: bool = False) -> None:
         self.database = str(database)
+        self.read_only = read_only
         self.con = duckdb.connect(self.database, read_only=read_only)
         self.con.execute("SET TimeZone = 'UTC'")
         if not read_only:

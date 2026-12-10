@@ -1,20 +1,36 @@
 /**
  * QuantTerminal Pro's Rust core in the browser: the indicator catalog and engine, volume
- * profile, cumulative volume delta and canonical primitive validation, compiled to WebAssembly.
+ * profile, cumulative volume delta, canonical primitive validation, the backtest runners, the
+ * six graduation checks and seasonals, compiled to WebAssembly.
  *
  * Call {@link loadQuantCore} (async, fetches the `.wasm`) or {@link loadQuantCoreSync} (with
  * the bytes in hand, e.g. in tests or workers) once before anything else.
  */
 
 import init, {
+  backtestStrategy as rawBacktestStrategy,
+  backtestTargets as rawBacktestTargets,
+  backtestTicks as rawBacktestTicks,
   canonicalDdl as rawCanonicalDdl,
   computeIndicator as rawComputeIndicator,
   cumulativeVolumeDelta as rawCumulativeVolumeDelta,
+  deflatedSharpe as rawDeflatedSharpe,
   indicatorCatalog as rawIndicatorCatalog,
   initSync,
+  monteCarlo as rawMonteCarlo,
+  probabilityOfOverfitting as rawProbabilityOfOverfitting,
+  seasonals as rawSeasonals,
+  strategyInfo as rawStrategyInfo,
+  strategySamples as rawStrategySamples,
   validatePrimitiveJson as rawValidatePrimitiveJson,
+  validateStrategy as rawValidateStrategy,
+  validationConfig as rawValidationConfig,
   volumeProfile as rawVolumeProfile,
+  walkForward as rawWalkForward,
 } from '../pkg/quant_core.js';
+import { strategyApi } from './strategy.js';
+
+export * from './strategy.js';
 
 /** Picker group. */
 export type IndicatorCategory =
@@ -203,3 +219,46 @@ export function canonicalDdl(): string {
   requireLoaded();
   return rawCanonicalDdl();
 }
+
+const strategy = strategyApi(() => {
+  requireLoaded();
+  return {
+    strategySamples: rawStrategySamples,
+    strategyInfo: rawStrategyInfo,
+    backtestStrategy: rawBacktestStrategy,
+    backtestTargets: rawBacktestTargets,
+    backtestTicks: rawBacktestTicks,
+    validateStrategy: rawValidateStrategy,
+    validationConfig: rawValidationConfig,
+    walkForward: rawWalkForward,
+    probabilityOfOverfitting: rawProbabilityOfOverfitting,
+    deflatedSharpe: rawDeflatedSharpe,
+    monteCarlo: rawMonteCarlo,
+    seasonals: rawSeasonals,
+  };
+});
+
+/** The sample strategies shipped with the Strategy Tester. */
+export const strategySamples = strategy.strategySamples;
+/** Checks a specification; throws with the reason when it is invalid. */
+export const strategyInfo = strategy.strategyInfo;
+/** Backtests a specification (`bars`: event-driven with stops and targets; `vectorized`: signals). */
+export const backtestStrategy = strategy.backtestStrategy;
+/** Backtests a target-exposure series. */
+export const backtestTargets = strategy.backtestTargets;
+/** Aggregates trades into bars and backtests a specification trade by trade. */
+export const backtestTicks = strategy.backtestTicks;
+/** Runs the six graduation checks on a specification. */
+export const validateStrategy = strategy.validateStrategy;
+/** The full validation settings, defaults filled in; throws on unknown fields. */
+export const validationConfig = strategy.validationConfig;
+/** Walk-forward analysis of trial return series. */
+export const walkForward = strategy.walkForward;
+/** Probability of backtest overfitting (CSCV). */
+export const probabilityOfOverfitting = strategy.probabilityOfOverfitting;
+/** Deflated Sharpe ratio. */
+export const deflatedSharpe = strategy.deflatedSharpe;
+/** Monte Carlo trade resampling. */
+export const monteCarlo = strategy.monteCarlo;
+/** Year × month return matrix and weekday statistics. */
+export const seasonals = strategy.seasonals;
