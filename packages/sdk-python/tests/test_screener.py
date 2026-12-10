@@ -290,3 +290,12 @@ def test_cli_screen(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert out["sql"].startswith("WITH g AS")
     assert main(["screen", str(path), "coins with rsi < banana"]) == 1
     assert "(at 17..23)" in capsys.readouterr().err
+    # A read-only lake without the market tables screens against empty temporary ones and is
+    # left unchanged.
+    assert main(["screen", str(path), "US small-caps gapping up > 2%"]) == 0
+    assert json.loads(capsys.readouterr().out)["rows"] == 0
+    with DataLake(path, read_only=True) as stored:
+        tables = {
+            r[0] for r in stored.con.execute("SELECT table_name FROM duckdb_tables()").fetchall()
+        }
+        assert "fundamentals" not in tables

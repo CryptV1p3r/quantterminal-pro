@@ -60,3 +60,11 @@ device_id = "quantterminal-desk-1"
 kind = "remote"                       # the execution daemon (services/oms-engine/daemon)
 url = "ws://127.0.0.1:8765"
 token_file = "~/.quantterminal/daemon.token"
+
+[alerts]                              # screener alerts: English screens re-run on the lake
+lake = "~/.quantterminal/lake.duckdb" # opened read-only for each scan
+default_interval_s = 60
+min_interval_s = 5
+max_alerts = 200
+# webhook_url_env = "QT_ALERT_WEBHOOK_URL"        # https (or http to loopback); a secret
+# webhook_secret_env = "QT_ALERT_WEBHOOK_SECRET"  # HMAC-SHA256 signing key (optional)

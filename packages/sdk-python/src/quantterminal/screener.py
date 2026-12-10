@@ -127,18 +127,24 @@ def resolve_params(lake: DataLake, plan: Mapping[str, Any], now_ms: int | None =
 
 
 def _ensure_tables(lake: DataLake, tables: Sequence[str]) -> None:
-    """Creates the market reference tables a plan joins (empty tables just yield no match)."""
+    """Creates the market reference tables a plan joins (empty tables just yield no match).
+    A read-only lake gets empty temporary tables, which vanish with the connection."""
     existing = {
         row[0] for row in lake.con.execute("SELECT table_name FROM duckdb_tables()").fetchall()
     }
     missing = sorted(set(tables) - existing)
     if not missing:
         return
-    if lake.read_only:
-        raise ValueError(f"the lake has no {', '.join(missing)} table (opened read-only)")
-    from .market import MarketData
+    from .market import MARKET_DATA_DDL, MarketData
 
-    MarketData(lake)
+    if not lake.read_only:
+        MarketData(lake)
+        return
+    for statement in MARKET_DATA_DDL.split(";"):
+        head = statement.strip()
+        name = head.removeprefix("CREATE TABLE IF NOT EXISTS ").split(" ", 1)[0]
+        if head and name in missing:
+            lake.con.execute(head.replace("CREATE TABLE", "CREATE TEMP TABLE", 1))
 
 
 @dataclass(frozen=True)
