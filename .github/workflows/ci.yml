@@ -1,0 +1,51 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain (from rust-toolchain.toml)
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Read the wasm-bindgen version pinned by Cargo.lock
+        run: |
+          version="$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/"/, "", $3); print $3; exit }' Cargo.lock)"
+          echo "WASM_BINDGEN_VERSION=${version}" >> "$GITHUB_ENV"
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@${{ env.WASM_BINDGEN_VERSION }}
+
+      - uses: astral-sh/setup-uv@v6
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      # Pinned by sha256 in apps/web/duckdb-extensions.lock.json; verify.sh re-checks every file.
+      - uses: actions/cache@v4
+        with:
+          path: apps/web/public/duckdb-extensions
+          key: duckdb-extensions-${{ hashFiles('apps/web/duckdb-extensions.lock.json') }}
+
+      - name: Verify all gates
+        run: bash scripts/verify.sh
+        env:
+          CI: "1"

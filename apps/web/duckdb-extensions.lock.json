@@ -1,0 +1,8 @@
+{
+  "duckdb": "v2.0.1",
+  "platform": "wasm_eh",
+  "sha256": {
+    "json": "01a1b18983a3515e606863c8cf284ec9ee988e7a7f578dbd1ef9c83c5b096389",
+    "parquet": "fa88a43aa7366f3ac3b6d0ea6b3a0292c8da45b06070aabcd56da1233078ebcf"
+  }
+}

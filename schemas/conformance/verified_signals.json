@@ -1,0 +1,44 @@
+{
+  "primitive": "VerifiedSignal",
+  "valid": [
+    {
+      "name": "open long call",
+      "value": {"signal_id": "sig-1", "author_id": "user-42", "strategy_hash": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", "symbol": "BTC-USDT-PERP", "direction": "LONG", "entry_ts": 1733702400000, "entry_price": 97000.0, "stop_price": 95000.0, "target_price": 103000.0, "reputation_score": 0.0}
+    },
+    {
+      "name": "resolved short linked to an execution",
+      "value": {"signal_id": "sig-2", "author_id": "user-7", "strategy_hash": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae", "symbol": "ETH-USDC", "direction": "SHORT", "entry_ts": 1733702400000, "entry_price": 3900.0, "stop_price": 4000.0, "target_price": 3700.0, "linked_execution_id": "ord-0002", "resolution_ts": 1733788800000, "realized_r_multiple": 2.0, "sharpe_contribution": 0.031, "reputation_score": 71.5}
+    }
+  ],
+  "invalid": [
+    {
+      "name": "long with stop above entry",
+      "value": {"signal_id": "s", "author_id": "u", "strategy_hash": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", "symbol": "BTC-USDT", "direction": "LONG", "entry_ts": 1, "entry_price": 100.0, "stop_price": 101.0, "target_price": 110.0, "reputation_score": 0},
+      "issues": [{"code": "STOP_WRONG_SIDE", "field": "stop_price"}]
+    },
+    {
+      "name": "short with target above entry",
+      "value": {"signal_id": "s", "author_id": "u", "strategy_hash": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", "symbol": "BTC-USDT", "direction": "SHORT", "entry_ts": 1, "entry_price": 100.0, "stop_price": 105.0, "target_price": 102.0, "reputation_score": 0},
+      "issues": [{"code": "TARGET_WRONG_SIDE", "field": "target_price"}]
+    },
+    {
+      "name": "uppercase strategy hash",
+      "value": {"signal_id": "s", "author_id": "u", "strategy_hash": "9F86D081884C7D659A2FEAA0C55AD015A3BF4F1B2B0B822CD15D6C15B0F00A08", "symbol": "BTC-USDT", "direction": "LONG", "entry_ts": 1, "entry_price": 100.0, "stop_price": 95.0, "target_price": 110.0, "reputation_score": 0},
+      "issues": [{"code": "INVALID_STRATEGY_HASH", "field": "strategy_hash"}]
+    },
+    {
+      "name": "resolved before entry",
+      "value": {"signal_id": "s", "author_id": "u", "strategy_hash": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", "symbol": "BTC-USDT", "direction": "LONG", "entry_ts": 1000, "entry_price": 100.0, "stop_price": 95.0, "target_price": 110.0, "resolution_ts": 999, "realized_r_multiple": -1.0, "reputation_score": 0},
+      "issues": [{"code": "RESOLUTION_BEFORE_ENTRY", "field": "resolution_ts"}]
+    },
+    {
+      "name": "realized R without a resolution",
+      "value": {"signal_id": "s", "author_id": "u", "strategy_hash": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", "symbol": "BTC-USDT", "direction": "LONG", "entry_ts": 1000, "entry_price": 100.0, "stop_price": 95.0, "target_price": 110.0, "realized_r_multiple": 2.0, "reputation_score": 0},
+      "issues": [{"code": "UNRESOLVED_R_MULTIPLE", "field": "realized_r_multiple"}]
+    }
+  ],
+  "malformed": [
+    {"name": "unknown direction", "value": {"signal_id": "s", "author_id": "u", "strategy_hash": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", "symbol": "BTC-USDT", "direction": "UP", "entry_ts": 1, "entry_price": 100.0, "stop_price": 95.0, "target_price": 110.0, "reputation_score": 0}},
+    {"name": "missing reputation score", "value": {"signal_id": "s", "author_id": "u", "strategy_hash": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", "symbol": "BTC-USDT", "direction": "LONG", "entry_ts": 1, "entry_price": 100.0, "stop_price": 95.0, "target_price": 110.0}}
+  ]
+}
