@@ -16,6 +16,18 @@
     "./duckdb-wasm": {
       "types": "./src/lake/wasm.ts",
       "default": "./src/lake/wasm.ts"
+    },
+    "./sessions": {
+      "types": "./src/sessions/sessions.ts",
+      "default": "./src/sessions/sessions.ts"
+    },
+    "./screener": {
+      "types": "./src/screener/screener.ts",
+      "default": "./src/screener/screener.ts"
+    },
+    "./orderflow": {
+      "types": "./src/orderflow/orderflow.ts",
+      "default": "./src/orderflow/orderflow.ts"
     }
   },
   "scripts": {
@@ -42,6 +54,7 @@
     "@duckdb/node-api": "2.0.1-r.1",
     "@types/node": "^26.6.11",
     "typescript": "^6.0.3",
-    "vitest": "^5.1.2"
+    "vitest": "^5.1.2",
+    "@quantterminal/quant-node": "workspace:*"
   }
 }

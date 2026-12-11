@@ -1,7 +1,8 @@
 import type { IndicatorSeries, IndicatorSpec } from '@quantterminal/quant-wasm';
+import type { UTCTimestamp } from 'lightweight-charts';
 import { describe, expect, it } from 'vitest';
 
-import { groupByCategory, toLineData } from './series.ts';
+import { breakAtGaps, groupByCategory, toLineData } from './series.ts';
 
 const series = (values: number[], offset: number): IndicatorSeries => ({
   name: 'value',
@@ -52,6 +53,21 @@ describe('groupByCategory', () => {
     expect(groups.map(([c, list]) => [c, list.map((s) => s.id)])).toEqual([
       ['overlap', ['sma', 'ema']],
       ['momentum', ['rsi']],
+    ]);
+  });
+});
+
+describe('breakAtGaps', () => {
+  it('makes the stretch after each run of values transparent, and only that', () => {
+    const t = (n: number) => n as UTCTimestamp;
+    const data = [{ time: t(1), value: 1 }, { time: t(2), value: 2 }, { time: t(3) }, { time: t(4) }, { time: t(5), value: 5 }, { time: t(6), value: 6 }];
+    expect(breakAtGaps(data, 'none')).toEqual([
+      { time: 1, value: 1 },
+      { time: 2, value: 2, color: 'none' },
+      { time: 3 },
+      { time: 4 },
+      { time: 5, value: 5 },
+      { time: 6, value: 6 },
     ]);
   });
 });

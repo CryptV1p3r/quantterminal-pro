@@ -17,6 +17,7 @@ import {
   detectFormat,
   toArrowTable,
   toWire,
+  wireChunks,
   type ExportFormat,
   type IngestEvent,
   type NormalizedBar,
@@ -248,6 +249,43 @@ describe('filters', () => {
 });
 
 describe('ingest and subscriptions', () => {
+  /** `n` valid bars one minute apart. */
+  const manyBars = (n: number): NormalizedBar[] => {
+    const base = bars()[0] as NormalizedBar;
+    return Array.from({ length: n }, (_, i) => ({ ...base, ts_open: DEC_09_MS + i * 60_000 }));
+  };
+
+  it('splits large batches into JSON pieces under the size limit', () => {
+    const rows = manyBars(500);
+    const chunks = wireChunks('NormalizedBar', rows, 10_000);
+    expect(chunks.length).toBeGreaterThan(5);
+    for (const chunk of chunks) expect(chunk.length).toBeLessThanOrEqual(10_000);
+    const parsed = chunks.flatMap((c) => JSON.parse(c) as unknown[]);
+    expect(parsed).toHaveLength(500);
+    expect(parsed).toEqual(JSON.parse(wireChunks('NormalizedBar', rows, Number.POSITIVE_INFINITY)[0] as string));
+    expect(wireChunks('NormalizedBar', [])).toEqual([]);
+  });
+
+  it('stores large batches whole in one transaction and tells subscribers once', async () => {
+    const rows = manyBars(4_000);
+    expect(wireChunks('NormalizedBar', rows).length).toBeGreaterThan(2);
+    const events: IngestEvent[] = [];
+    const sub = lake.subscribe((e) => events.push(e));
+    expect(await lake.ingest('NormalizedBar', rows)).toBe(4_000);
+    sub.cancel();
+    expect(events).toHaveLength(1);
+    expect(events[0]?.rows).toHaveLength(4_000);
+    expect(await lake.count('NormalizedBar')).toBe(4_000);
+    // A duplicate in the last piece rolls back the pieces before it.
+    const more = [...manyBars(8_000).slice(4_000), rows[0] as NormalizedBar];
+    await expect(lake.ingest('NormalizedBar', more, { onConflict: 'error' })).rejects.toThrow(/Constraint Error|PRIMARY KEY|Duplicate key/i);
+    expect(await lake.count('NormalizedBar')).toBe(4_000);
+    // Concurrent writes queue behind each other.
+    const [a, b] = await Promise.all([lake.ingest('NormalizedBar', manyBars(6_000).slice(4_000)), lake.ingest('NormalizedBar', manyBars(9_000).slice(6_000))]);
+    expect([a, b]).toEqual([2_000, 3_000]);
+    expect(await lake.count('NormalizedBar')).toBe(9_000);
+  });
+
   it('counts only stored rows and refuses invalid batches whole', async () => {
     expect(await lake.ingest('NormalizedBar', bars())).toBe(4);
     expect(await lake.ingest('NormalizedBar', bars(), { onConflict: 'ignore' })).toBe(0);

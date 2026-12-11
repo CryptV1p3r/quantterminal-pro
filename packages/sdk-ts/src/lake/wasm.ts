@@ -8,7 +8,7 @@
  * serves the files `scripts/fetch-duckdb-extensions.sh` pins), so the lake works offline.
  */
 
-import type { AsyncDuckDB } from '@duckdb/duckdb-wasm';
+import type { AsyncDuckDB, AsyncPreparedStatement } from '@duckdb/duckdb-wasm';
 
 import type { LakeEngine, SqlRow } from './engine.ts';
 import { sqlString, type SqlValue } from './sql.ts';
@@ -29,6 +29,10 @@ function rowsOf(table: ArrowRows): SqlRow[] {
   return table.toArray().map((row) => row.toJSON());
 }
 
+/** Prepared statements kept per connection: a statement run again (a screener alert's scan,
+ * the lake's insert of each batch) skips parsing and planning and two worker round trips. */
+const STATEMENT_CACHE = 32;
+
 /** Engine over an instantiated and opened `AsyncDuckDB`. */
 export async function wasmEngine(db: AsyncDuckDB, options: WasmEngineOptions = {}): Promise<LakeEngine> {
   const connection = await db.connect();
@@ -37,14 +41,32 @@ export async function wasmEngine(db: AsyncDuckDB, options: WasmEngineOptions = {
     await connection.query('LOAD json');
     await connection.query('LOAD parquet');
   }
+  // Least recently used first (Map keeps insertion order).
+  const statements = new Map<string, Promise<AsyncPreparedStatement>>();
+  const forget = (sql: string, statement: Promise<AsyncPreparedStatement>) => {
+    if (statements.get(sql) === statement) statements.delete(sql);
+    void statement.then((s) => s.close()).catch(() => undefined);
+  };
   return {
     async query(sql: string, params: readonly SqlValue[] = []) {
       if (params.length === 0) return rowsOf(await connection.query(sql));
-      const statement = await connection.prepare(sql);
+      let statement = statements.get(sql);
+      if (statement === undefined) {
+        statement = connection.prepare(sql);
+        if (statements.size >= STATEMENT_CACHE) {
+          const [oldest, prepared] = statements.entries().next().value as [string, Promise<AsyncPreparedStatement>];
+          forget(oldest, prepared);
+        }
+      } else {
+        statements.delete(sql);
+      }
+      statements.set(sql, statement);
       try {
-        return rowsOf(await statement.query(...params));
-      } finally {
-        await statement.close();
+        return rowsOf(await (await statement).query(...params));
+      } catch (error) {
+        // A statement that failed to prepare or run is prepared afresh next time.
+        forget(sql, statement);
+        throw error;
       }
     },
     scratchPath: (name) => `quantterminal-scratch/${name}`,
@@ -55,6 +77,9 @@ export async function wasmEngine(db: AsyncDuckDB, options: WasmEngineOptions = {
       await db.dropFile(path);
     },
     async close() {
+      const open = [...statements.values()];
+      statements.clear();
+      await Promise.all(open.map((s) => s.then((x) => x.close()).catch(() => undefined)));
       await connection.close();
     },
   };

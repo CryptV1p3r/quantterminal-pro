@@ -19,6 +19,7 @@ cache-keys = [
     { file = "pyproject.toml" },
     { file = "Cargo.toml" },
     { file = "src/**/*.rs" },
+    { file = "quantterminal_core.pyi" },
     { file = "../quant-core/Cargo.toml" },
     { file = "../quant-core/src/**/*.rs" },
     { file = "../quant-core/src/**/*.json" },

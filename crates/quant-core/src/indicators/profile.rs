@@ -108,6 +108,27 @@ pub fn volume_profile(
             }
         }
     }
+    let (poc, lo_row, hi_row) = value_area_rows(&vols, value_area);
+    Ok(VolumeProfile {
+        bottom,
+        top,
+        row_volumes: vols,
+        poc_row: poc,
+        value_area_low_row: lo_row,
+        value_area_high_row: hi_row,
+    })
+}
+
+/// Point of control and value area of a row distribution: `(poc, low_row, high_row)`.
+///
+/// The point of control is the row with the most volume (the lowest such row on a tie). The
+/// value area grows from it one row at a time towards the side with more volume (both sides on
+/// a tie) until it holds `value_area` of the total. An empty slice gives `(0, 0, 0)`.
+pub fn value_area_rows(vols: &[f64], value_area: f64) -> (usize, usize, usize) {
+    if vols.is_empty() {
+        return (0, 0, 0);
+    }
+    let last = vols.len() - 1;
     let mut poc = 0;
     for (k, &v) in vols.iter().enumerate() {
         if v > vols[poc] {
@@ -133,14 +154,7 @@ pub fn volume_profile(
             acc += below;
         }
     }
-    Ok(VolumeProfile {
-        bottom,
-        top,
-        row_volumes: vols,
-        poc_row: poc,
-        value_area_low_row: lo_row,
-        value_area_high_row: hi_row,
-    })
+    (poc, lo_row, hi_row)
 }
 
 /// Running sum of aggressor-signed trade sizes (`+size` for buys, `-size` for sells).

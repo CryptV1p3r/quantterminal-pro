@@ -8,10 +8,16 @@
   profile, CVD) on Arrow bars, identical to the browser's.
 * Strategies: :mod:`quantterminal.quant`, the backtest runners, the six graduation checks and
   seasonals, identical to the browser's Strategy Tester.
-* Command line: ``quantterminal export`` / ``quantterminal import`` (:mod:`quantterminal.cli`).
+* Order flow: :mod:`quantterminal.orderflow`, footprint bars, imbalances, CVD candles, book
+  replay, icebergs and absorption, with the ``book_updates`` and ``footprint_cells`` tables.
+* Sessions: :mod:`quantterminal.sessions`, session templates in local time and session VWAP,
+  bands, initial balance, profiles and events.
+* Screener: :mod:`quantterminal.screener`, plain-English screens compiled to DuckDB SQL.
+* Command line: ``quantterminal export`` / ``import`` / ``market`` / ``screen``
+  (:mod:`quantterminal.cli`).
 """
 
-from . import indicators, quant
+from . import indicators, orderflow, quant, screener, sessions
 from .interchange import (
     DERIVED_PARTITIONS,
     FORMATS,
@@ -84,7 +90,10 @@ __all__ = [
     "from_arrow",
     "indicators",
     "is_valid_timeframe",
+    "orderflow",
     "quant",
+    "screener",
+    "sessions",
     "timeframe_duration_ms",
     "to_arrow",
 ]

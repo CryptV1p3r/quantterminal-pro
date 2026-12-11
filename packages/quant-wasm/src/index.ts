@@ -1,35 +1,49 @@
 /**
  * QuantTerminal Pro's Rust core in the browser: the indicator catalog and engine, volume
  * profile, cumulative volume delta, canonical primitive validation, the backtest runners, the
- * six graduation checks and seasonals, compiled to WebAssembly.
+ * six graduation checks, seasonals, order flow (footprint, book, DOM events), session analytics
+ * and the natural-language screener compiler, compiled to WebAssembly.
  *
  * Call {@link loadQuantCore} (async, fetches the `.wasm`) or {@link loadQuantCoreSync} (with
  * the bytes in hand, e.g. in tests or workers) once before anything else.
  */
 
 import init, {
+  absorption as rawAbsorption,
   backtestStrategy as rawBacktestStrategy,
   backtestTargets as rawBacktestTargets,
   backtestTicks as rawBacktestTicks,
+  bookSnapshots as rawBookSnapshots,
   canonicalDdl as rawCanonicalDdl,
+  classifyTrades as rawClassifyTrades,
   computeIndicator as rawComputeIndicator,
   cumulativeVolumeDelta as rawCumulativeVolumeDelta,
   deflatedSharpe as rawDeflatedSharpe,
+  deltaBars as rawDeltaBars,
+  footprint as rawFootprint,
+  icebergs as rawIcebergs,
   indicatorCatalog as rawIndicatorCatalog,
   initSync,
   monteCarlo as rawMonteCarlo,
+  orderflowDefaults as rawOrderflowDefaults,
+  prevailingQuotes as rawPrevailingQuotes,
   probabilityOfOverfitting as rawProbabilityOfOverfitting,
+  screenerCompile as rawScreenerCompile,
   seasonals as rawSeasonals,
+  sessionAnalytics as rawSessionAnalytics,
   strategyInfo as rawStrategyInfo,
   strategySamples as rawStrategySamples,
+  tradeProfile as rawTradeProfile,
   validatePrimitiveJson as rawValidatePrimitiveJson,
   validateStrategy as rawValidateStrategy,
   validationConfig as rawValidationConfig,
   volumeProfile as rawVolumeProfile,
   walkForward as rawWalkForward,
 } from '../pkg/quant_core.js';
+import { orderflowApi } from './orderflow.js';
 import { strategyApi } from './strategy.js';
 
+export * from './orderflow.js';
 export * from './strategy.js';
 
 /** Picker group. */
@@ -262,3 +276,43 @@ export const deflatedSharpe = strategy.deflatedSharpe;
 export const monteCarlo = strategy.monteCarlo;
 /** Year × month return matrix and weekday statistics. */
 export const seasonals = strategy.seasonals;
+
+const orderflow = orderflowApi(() => {
+  requireLoaded();
+  return {
+    classifyTrades: rawClassifyTrades,
+    prevailingQuotes: rawPrevailingQuotes,
+    bookSnapshots: rawBookSnapshots,
+    footprint: rawFootprint,
+    tradeProfile: rawTradeProfile,
+    deltaBars: rawDeltaBars,
+    icebergs: rawIcebergs,
+    absorption: rawAbsorption,
+    orderflowDefaults: rawOrderflowDefaults,
+    sessionAnalytics: rawSessionAnalytics,
+    screenerCompile: rawScreenerCompile,
+  };
+});
+
+/** Signs trades: Lee-Ready quote rule, tick test otherwise. */
+export const classifyTrades = orderflow.classifyTrades;
+/** Best bid and ask prevailing before each trade. */
+export const prevailingQuotes = orderflow.prevailingQuotes;
+/** Order book ladders at given times. */
+export const bookSnapshots = orderflow.bookSnapshots;
+/** Footprint bars with imbalances and stacked zones. */
+export const footprint = orderflow.footprint;
+/** Trade volume profile with the bid/ask split. */
+export const tradeProfile = orderflow.tradeProfile;
+/** Cumulative volume delta candles. */
+export const deltaBars = orderflow.deltaBars;
+/** Iceberg orders. */
+export const icebergs = orderflow.icebergs;
+/** Absorption events. */
+export const absorption = orderflow.absorption;
+/** Default footprint, DOM and session settings. */
+export const orderflowDefaults = orderflow.orderflowDefaults;
+/** Session VWAP, bands, initial balance, profiles and events. */
+export const sessionAnalytics = orderflow.sessionAnalytics;
+/** Compiles an English screener query to DuckDB SQL. */
+export const screenerCompile = orderflow.screenerCompile;
