@@ -117,14 +117,32 @@ function wireRecord(type: DuckType, value: unknown): unknown {
   }
 }
 
-function wireJson<K extends PrimitiveName>(kind: K, rows: readonly PrimitiveTypes[K][]): string {
+/**
+ * Largest JSON array (in UTF-16 code units) sent as one statement's parameter. DuckDB-WASM
+ * fails with "memory access out of bounds" on multi-megabyte parameters (about 6,000 bars), so
+ * larger batches are written in pieces inside one transaction.
+ */
+export const INGEST_CHUNK_CHARS = 256 * 1024;
+
+/** Rows as wire JSON arrays of at most `maxChars` (a single larger row gets its own array). */
+export function wireChunks<K extends PrimitiveName>(kind: K, rows: readonly PrimitiveTypes[K][], maxChars = INGEST_CHUNK_CHARS): string[] {
   const columns = TABLE_CONTRACTS[kind].columns;
-  return JSON.stringify(
-    rows.map((row) => {
-      const source = row as unknown as Record<string, unknown>;
-      return Object.fromEntries(columns.map((c) => [c.name, wireRecord(c.type, source[c.name])]));
-    }),
-  );
+  const chunks: string[] = [];
+  let parts: string[] = [];
+  let size = 2;
+  for (const row of rows) {
+    const source = row as unknown as Record<string, unknown>;
+    const text = JSON.stringify(Object.fromEntries(columns.map((c) => [c.name, wireRecord(c.type, source[c.name])])));
+    if (parts.length > 0 && size + text.length + 1 > maxChars) {
+      chunks.push(`[${parts.join(',')}]`);
+      parts = [];
+      size = 2;
+    }
+    parts.push(text);
+    size += text.length + 1;
+  }
+  if (parts.length > 0) chunks.push(`[${parts.join(',')}]`);
+  return chunks;
 }
 
 let scratchCounter = 0;
@@ -132,6 +150,7 @@ let scratchCounter = 0;
 export class DataLake {
   private readonly subscribers = new Map<number, { kind: PrimitiveName | null; callback: IngestCallback }>();
   private nextToken = 0;
+  private writes: Promise<void> = Promise.resolve();
 
   private constructor(readonly engine: LakeEngine) {}
 
@@ -197,6 +216,16 @@ export class DataLake {
 
   // -- writes ----------------------------------------------------------------------------------
 
+  /** Runs lake writes one at a time, so a multi-statement write's transaction holds only its own. */
+  private exclusive<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.writes.then(work, work);
+    this.writes = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
   private async insert<K extends PrimitiveName>(
     kind: K,
     select: string,
@@ -204,12 +233,52 @@ export class DataLake {
     onConflict: OnConflict,
     source: IngestSource,
   ): Promise<number> {
-    const returning = this.listeners(kind).length > 0;
-    const rows = await this.engine.query(insertSql(kind, select, onConflict, returning), params);
-    if (!returning) return toCount(firstValue(rows));
-    const stored = rows.map((r) => decode(kind, JSON.parse(String(r.row))));
-    this.notify({ kind, rows: stored, source, onConflict });
-    return stored.length;
+    return this.insertAll(kind, [{ select, params }], onConflict, source);
+  }
+
+  /**
+   * Runs one INSERT per part: a single statement, or several inside one transaction that is
+   * rolled back if any fails, so the batch is stored whole or not at all. Subscribers hear of
+   * the stored rows once, after the commit.
+   */
+  private insertAll<K extends PrimitiveName>(
+    kind: K,
+    parts: readonly { select: string; params: readonly SqlValue[] }[],
+    onConflict: OnConflict,
+    source: IngestSource,
+  ): Promise<number> {
+    return this.exclusive(async () => {
+      const returning = this.listeners(kind).length > 0;
+      const stored: PrimitiveTypes[K][] = [];
+      let count = 0;
+      const several = parts.length > 1;
+      if (several) await this.engine.query('BEGIN TRANSACTION');
+      try {
+        for (const part of parts) {
+          const rows = await this.engine.query(insertSql(kind, part.select, onConflict, returning), part.params);
+          if (returning) stored.push(...rows.map((r) => decode(kind, JSON.parse(String(r.row)))));
+          else count += toCount(firstValue(rows));
+        }
+        if (several) await this.engine.query('COMMIT');
+      } catch (error) {
+        if (several) await this.engine.query('ROLLBACK').catch(() => undefined);
+        throw error;
+      }
+      if (!returning) return count;
+      this.notify({ kind, rows: stored, source, onConflict });
+      return stored.length;
+    });
+  }
+
+  /** Writes validated rows as wire JSON, in pieces DuckDB-WASM can take. */
+  private insertRows<K extends PrimitiveName>(kind: K, rows: readonly PrimitiveTypes[K][], onConflict: OnConflict, source: IngestSource): Promise<number> {
+    const select = wireRowsSql(kind);
+    return this.insertAll(
+      kind,
+      wireChunks(kind, rows).map((chunk) => ({ select, params: [chunk] })),
+      onConflict,
+      source,
+    );
   }
 
   /**
@@ -231,7 +300,7 @@ export class DataLake {
       const issues = validate(kind, row);
       if (issues.length > 0) throw new InvalidRowError(i, issues);
     });
-    return this.insert(kind, wireRowsSql(kind), [wireJson(kind, rows)], onConflict, source);
+    return this.insertRows(kind, rows, onConflict, source);
   }
 
   // -- reads -----------------------------------------------------------------------------------
@@ -296,7 +365,7 @@ export class DataLake {
     if (format === 'arrow') {
       const rows = wireRowsFromArrow(kind, bytes, origin).map((wire) => decode(kind, wire));
       if (options.validate === false) {
-        return this.insert(kind, wireRowsSql(kind), [wireJson(kind, rows)], onConflict, 'arrow');
+        return this.insertRows(kind, rows, onConflict, 'arrow');
       }
       return this.store(kind, rows, onConflict, 'arrow');
     }
