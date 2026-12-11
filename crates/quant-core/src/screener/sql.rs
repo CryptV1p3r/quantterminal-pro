@@ -233,6 +233,12 @@ struct Gen<'a> {
     premarket: bool,
     unbounded: bool,
     definitions: BTreeSet<String>,
+    /// Set while compiling a metric that reads the `h` stage, a join, a CTE or a list lambda.
+    late: bool,
+    /// Metric columns that need more than the `g` stage's lists and aggregates.
+    late_cols: BTreeSet<String>,
+    /// Metrics compile to their expressions (for filters applied before the `h` stage).
+    inline: bool,
 }
 
 /// Bars after which a weight `base^k` falls below e^-30 (≈ 1e-13): older history cannot move a
@@ -248,6 +254,21 @@ impl Gen<'_> {
     fn param(&mut self, p: Param) -> String {
         self.params.push(p);
         format!("${}", self.params.len())
+    }
+
+    fn h_add(&mut self, name: String, expr: String) -> String {
+        self.late = true;
+        self.h.add(name, expr)
+    }
+
+    fn join(&mut self, key: &'static str, sql: String) {
+        self.late = true;
+        self.joins.insert(key, sql);
+    }
+
+    fn cte(&mut self, key: &'static str, sql: String) {
+        self.late = true;
+        self.ctes.insert(key, sql);
     }
 
     /// Keeps the latest `bars` values of a series and returns its list column.
@@ -275,7 +296,7 @@ impl Gen<'_> {
         let depth = decay_bars(alpha) + n + o + 1;
         let cl = self.list(Series::Close, depth);
         let _ = cl;
-        self.h.add(
+        self.h_add(
             name,
             format!(
                 "list_transform(range({}, len(cl)), lambda i: pow({}, least(i, n_bars - {n}) - {}) * ({term}))",
@@ -290,14 +311,31 @@ impl Gen<'_> {
         format!("CASE WHEN n_bars >= {n_bars} THEN {expr} END")
     }
 
-    /// SQL of a metric in the `m` stage (registers everything it needs).
+    /// A metric's column in the `m` stage (registering everything it needs), or its expression
+    /// over the `g` stage while compiling early filters.
     fn metric(&mut self, m: Metric) -> Result<String, ScreenerError> {
+        let name = m.column();
+        if !self.m.exprs.contains_key(&name) {
+            let outer = std::mem::replace(&mut self.late, false);
+            let expr = self.metric_expr(m)?;
+            if self.late || expr.contains("lambda") {
+                self.late_cols.insert(name.clone());
+            }
+            self.late = outer;
+            self.m.add(name.clone(), expr);
+        }
+        self.late |= self.late_cols.contains(&name);
+        Ok(if self.inline {
+            format!("({})", self.m.exprs[&name])
+        } else {
+            name
+        })
+    }
+
+    /// SQL of a metric over the `g`, `h` and joined columns.
+    fn metric_expr(&mut self, m: Metric) -> Result<String, ScreenerError> {
         let o = m.offset;
         let n = m.period;
-        let name = m.column();
-        if self.m.exprs.contains_key(&name) {
-            return Ok(name);
-        }
         let expr = match m.kind {
             Kind::Close => self.at(Series::Close, o),
             Kind::Open => self.at(Series::Open, o),
@@ -354,7 +392,7 @@ impl Gen<'_> {
             }
             Kind::Rsi => {
                 let w = self.wilder_sum(format!("rsi_w_{n}_{o}"), n, o, "cl[i] - cl[i + 1]");
-                let g = self.h.add(
+                let g = self.h_add(
                     format!("rsi_g_{n}_{o}"),
                     format!("list_sum(list_filter({w}, lambda x: x > 0))"),
                 );
@@ -385,7 +423,7 @@ impl Gen<'_> {
                 let depth = self.series[&Series::Close];
                 self.list(Series::High, depth);
                 self.list(Series::Low, depth);
-                let atr = self.h.add(
+                let atr = self.h_add(
                     format!("atr_{n}_{o}"),
                     Self::enough(n + 1 + o, &format!("list_sum({w}) / {n}")),
                 );
@@ -431,7 +469,7 @@ impl Gen<'_> {
             }
             Kind::High52w | Kind::Low52w | Kind::FromHigh52w | Kind::FromLow52w => {
                 let tf = self.tf_param.clone();
-                self.ctes.insert(
+                self.cte(
                     "y",
                     format!(
                         "y AS (\n  SELECT b.symbol, b.venue, max(b.high) AS high_52w, min(b.low) AS low_52w\n  \
@@ -440,7 +478,7 @@ impl Gen<'_> {
                          GROUP BY b.symbol, b.venue\n)"
                     ),
                 );
-                self.joins.insert(
+                self.join(
                     "y",
                     "LEFT JOIN y ON y.symbol = h.symbol AND y.venue = h.venue".into(),
                 );
@@ -479,7 +517,7 @@ impl Gen<'_> {
                     }
                 };
                 self.list(Series::Close, n + 1);
-                let lr = self.h.add(
+                let lr = self.h_add(
                     format!("lr_{n}"),
                     format!(
                         "list_transform(range(1, least(len(cl), {}) ), lambda i: CASE WHEN cl[i] > 0 AND cl[i + 1] > 0 \
@@ -500,13 +538,13 @@ impl Gen<'_> {
                 let c = self.at(Series::Close, 0);
                 self.tables.insert("fundamentals");
                 self.tables.insert("market_snapshot");
-                self.joins.insert(
+                self.join(
                     "sh",
                     "LEFT JOIN (SELECT symbol, arg_max(value, period_end) AS shares FROM fundamentals \
                      WHERE metric = 'shares_outstanding' GROUP BY symbol) sh ON sh.symbol = h.symbol"
                         .into(),
                 );
-                self.joins.insert(
+                self.join(
                     "cc",
                     "LEFT JOIN (SELECT upper(symbol) AS base, arg_max(weight, as_of) AS cap FROM market_snapshot \
                      WHERE source = 'coingecko' GROUP BY 1) cc ON cc.base = regexp_replace(upper(h.symbol), \
@@ -524,7 +562,7 @@ impl Gen<'_> {
                 if m.kind == Kind::MarketCap {
                     cap
                 } else {
-                    self.joins.insert(
+                    self.join(
                         "rev",
                         "LEFT JOIN (SELECT symbol, arg_max(value, period_end) AS revenue FROM fundamentals \
                          WHERE metric = 'revenue' AND fiscal_period = 'FY' GROUP BY symbol) rev ON rev.symbol = h.symbol"
@@ -539,7 +577,7 @@ impl Gen<'_> {
             Kind::Pe => {
                 let c = self.at(Series::Close, 0);
                 self.tables.insert("fundamentals");
-                self.joins.insert(
+                self.join(
                     "eps",
                     "LEFT JOIN (SELECT symbol, arg_max(value, period_end) AS eps FROM fundamentals \
                      WHERE metric = 'eps_diluted' AND fiscal_period = 'FY' GROUP BY symbol) eps ON eps.symbol = h.symbol"
@@ -570,10 +608,41 @@ impl Gen<'_> {
                 }
             }
         };
-        Ok(self.m.add(name, expr))
+        Ok(expr)
+    }
+
+    /// Top-level conjuncts of a filter, split into those the `g` stage can answer (compiled to
+    /// expressions over its columns, applied before the `h` stage computes list lambdas) and
+    /// the rest (compiled to `m` columns).
+    fn split_condition(&mut self, e: &Expr) -> Result<(Vec<String>, Vec<String>), ScreenerError> {
+        fn conjuncts<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
+            match e {
+                Expr::And(parts) => parts.iter().for_each(|p| conjuncts(p, out)),
+                Expr::Modifier { .. } => {}
+                other => out.push(other),
+            }
+        }
+        let mut parts = Vec::new();
+        conjuncts(e, &mut parts);
+        let (mut early, mut late) = (Vec::new(), Vec::new());
+        for part in parts {
+            self.late = false;
+            let named = self.condition(part)?;
+            if self.late {
+                late.push(named);
+            } else {
+                self.inline = true;
+                let inline = self.condition(part);
+                self.inline = false;
+                early.push(inline?);
+            }
+        }
+        self.late = false;
+        Ok((early, late))
     }
 
     fn premarket_joins(&mut self) {
+        self.late = true;
         if self.premarket {
             return;
         }
@@ -591,7 +660,7 @@ impl Gen<'_> {
         let prev = self.param(Param::PreviousClose {
             session: PREMARKET.into(),
         });
-        self.joins.insert(
+        self.join(
             "pm",
             format!(
                 "LEFT JOIN (SELECT symbol, venue, sum(volume) AS volume, arg_max(close, ts_open) AS last \
@@ -600,7 +669,7 @@ impl Gen<'_> {
                  ON pm.symbol = h.symbol AND pm.venue = h.venue"
             ),
         );
-        self.joins.insert(
+        self.join(
             "pc",
             format!(
                 "LEFT JOIN (SELECT symbol, venue, arg_max(close, ts_open) AS close FROM normalized_bars \
@@ -912,14 +981,19 @@ pub fn compile_query(
         premarket: false,
         unbounded: false,
         definitions: BTreeSet::new(),
+        late: false,
+        late_cols: BTreeSet::new(),
+        inline: false,
     };
     g.tf_param = g.param(Param::Text {
         name: "timeframe",
         value: timeframe.clone(),
     });
-    let where_sql = match &condition {
-        Some(c) => Some(g.condition(c)?),
-        None => None,
+    // Conjuncts over the `g` stage alone filter before the `h` stage, so list lambdas (Wilder
+    // sums, EMAs, log returns) only run on symbols that pass the cheap tests.
+    let (mut early, mut outer) = match &condition {
+        Some(c) => g.split_condition(c)?,
+        None => (Vec::new(), Vec::new()),
     };
     // Every result shows the latest close, change, volume and dollar volume, then each metric
     // the filter read, then the sort key.
@@ -979,13 +1053,9 @@ pub fn compile_query(
             venue_list(&options.us_venues)
         ));
     }
-    let mut outer = Vec::new();
-    if let Some(w) = &where_sql {
-        outer.push(w.clone());
-    }
     if u.perpetual {
         g.g.add("has_funding".into(), "count(funding_rate) > 0".into());
-        outer.push("has_funding".into());
+        early.insert(0, "has_funding".into());
         g.m.add("has_funding".into(), "h.has_funding".into());
     }
     if let Some((lo, hi)) = u.market_cap {
@@ -1006,11 +1076,16 @@ pub fn compile_query(
         .series
         .iter()
         .map(|(s, depth)| {
-            format!(
-                ",\n    arg_max({}, ts_open, {depth}) AS {}",
-                s.value(),
-                s.name()
-            )
+            // The scalar aggregate is cheaper than a one-entry heap; the list keeps `x[1]` valid.
+            if *depth == 1 {
+                format!(",\n    [arg_max({}, ts_open)] AS {}", s.value(), s.name())
+            } else {
+                format!(
+                    ",\n    arg_max({}, ts_open, {depth}) AS {}",
+                    s.value(),
+                    s.name()
+                )
+            }
         })
         .collect();
     let mut sql = format!(
@@ -1024,8 +1099,13 @@ pub fn compile_query(
     }
     let _ = write!(
         sql,
-        ",\nh AS (\n  SELECT *{}\n  FROM g\n)",
-        g.h.render("    ")
+        ",\nh AS (\n  SELECT *{}\n  FROM g{}\n)",
+        g.h.render("    "),
+        if early.is_empty() {
+            String::new()
+        } else {
+            format!("\n  WHERE {}", early.join("\n    AND "))
+        }
     );
     let joins: String = g.joins.values().map(|j| format!("\n  {j}")).collect();
     let _ = write!(

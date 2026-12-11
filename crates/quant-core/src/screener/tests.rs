@@ -256,9 +256,40 @@ fn sql_shape() {
     .unwrap();
     assert_eq!(plan.timeframe, "1d");
     assert!(plan.sql.contains("asset_class IN ('CRYPTO')"));
-    assert!(plan.sql.contains("(rel_volume_30 > 3.0)"));
-    assert!(plan.sql.contains("(rsi_14 < 30.0)"));
-    assert!(plan.sql.contains("(funding_rate > 0)"));
+    // Volume spike and funding only need the `g` stage's lists, so they filter before the RSI's
+    // list lambda runs; the RSI test stays on the `m` column.
+    let (before_h, after_h) = plan.sql.split_once("\nm AS (").unwrap();
+    assert!(before_h.contains(
+        "  WHERE ((vo[1] / NULLIF(CASE WHEN n_bars >= 31 THEN list_avg(vo[2:31]) END, 0)) > 3.0)\n    \
+         AND ((nullif(fr[1], 'NaN'::DOUBLE)) > 0)\n)"
+    ));
+    assert!(after_h.contains("\nWHERE (rsi_14 < 30.0)\nORDER BY"));
+    // One-bar series use the scalar aggregate.
+    assert!(
+        plan.sql
+            .contains("[arg_max(coalesce(funding_rate, 'NaN'::DOUBLE), ts_open)] AS fr")
+    );
+    assert!(plan.sql.contains("arg_max(volume, ts_open, 31) AS vo"));
+    // A disjunction with a list-lambda branch is filtered after the `h` stage as a whole, and a
+    // query of cheap tests has no outer filter.
+    let either = compile(
+        "coins with rsi < 30 or change > 5%",
+        &CompileOptions::default(),
+    )
+    .unwrap();
+    assert!(either.sql.contains("  FROM g\n),"));
+    assert!(
+        either
+            .sql
+            .contains("\nWHERE ((rsi_14 < 30.0) OR (change_pct > 5.0))\n")
+    );
+    let cheap = compile(
+        "perpetuals with change > 5% and price > 1",
+        &CompileOptions::default(),
+    )
+    .unwrap();
+    assert!(cheap.sql.contains("  WHERE has_funding\n    AND "));
+    assert!(!cheap.sql.contains("\nFROM m\nWHERE"));
     assert_eq!(
         plan.params[0],
         Param::Text {
