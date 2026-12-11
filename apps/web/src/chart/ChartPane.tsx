@@ -20,7 +20,9 @@ import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointer
 
 import { ANCHOR_COUNT, TimeIndex, hitTest, moveDrawing, type Anchor, type Drawing, type DrawingKind, type Point } from '../drawings/model.ts';
 import { DrawingsPrimitive } from '../drawings/primitive.ts';
-import { toLineData } from '../indicators/series.ts';
+import { breakAtGaps, toLineData } from '../indicators/series.ts';
+import { EMPTY_SCENE, type OverlayLine, type SessionScene } from '../sessions/model.ts';
+import { SessionLayer } from '../sessions/primitive.ts';
 import { indexAtOrBefore, type SyncHub } from '../workspace/sync.ts';
 import { priceDecimals, toCandles, toChartTime, toVolume } from './adapters.ts';
 
@@ -74,6 +76,10 @@ interface ChartPaneProps {
   markers?: readonly ChartMarker[];
   priceLines?: readonly ChartPriceLine[];
   drawings?: readonly Drawing[];
+  /** Session shading, session profiles and initial balance ranges. */
+  sessionScene?: SessionScene;
+  /** Lines over the price (session VWAP and its bands), one value per bar. */
+  overlayLines?: readonly OverlayLine[];
   selectedDrawing?: string | null;
   tool?: DrawingKind | null;
   hub?: SyncHub | null;
@@ -91,6 +97,7 @@ interface ChartHandles {
   volume: ISeriesApi<'Histogram'>;
   markers: ISeriesMarkersPluginApi<Time>;
   drawings: DrawingsPrimitive;
+  sessions: SessionLayer;
 }
 
 interface Placing {
@@ -116,6 +123,7 @@ const NO_INDICATORS: readonly ChartIndicator[] = [];
 const NO_MARKERS: readonly ChartMarker[] = [];
 const NO_PRICE_LINES: readonly ChartPriceLine[] = [];
 const NO_DRAWINGS: readonly Drawing[] = [];
+const NO_LINES: readonly OverlayLine[] = [];
 
 /**
  * One Lightweight Charts v5 chart: candles, a volume overlay, any number of indicators (over
@@ -132,6 +140,8 @@ export function ChartPane({
   markers = NO_MARKERS,
   priceLines = NO_PRICE_LINES,
   drawings = NO_DRAWINGS,
+  sessionScene = EMPTY_SCENE,
+  overlayLines = NO_LINES,
   selectedDrawing = null,
   tool = null,
   hub = null,
@@ -206,10 +216,12 @@ export function ChartPane({
     });
     const volume = chart.addSeries(HistogramSeries, { priceFormat: { type: 'volume' }, priceScaleId: '' });
     volume.priceScale().applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
+    const sessionLayer = new SessionLayer();
+    candles.attachPrimitive(sessionLayer);
     const drawingsLayer = new DrawingsPrimitive();
     candles.attachPrimitive(drawingsLayer);
     const markerApi = createSeriesMarkers(candles, []);
-    handlesRef.current = { chart, candles, volume, markers: markerApi, drawings: drawingsLayer };
+    handlesRef.current = { chart, candles, volume, markers: markerApi, drawings: drawingsLayer, sessions: sessionLayer };
 
     const onCrosshair = (param: MouseEventParams<Time>) => {
       const { hub: h, index: idx, instrument: inst, paneId: id } = live.current;
@@ -334,6 +346,19 @@ export function ChartPane({
     linesRef.current = [];
     while (chart.panes().length > 1) chart.removePane(chart.panes().length - 1);
     if (bars.length > 0) {
+      for (const overlay of overlayLines) {
+        const line = chart.addSeries(LineSeries, {
+          color: overlay.color,
+          lineWidth: overlay.width as 1 | 2 | 3 | 4,
+          lineStyle: overlay.dashed ? LineStyle.Dashed : LineStyle.Solid,
+          title: overlay.name,
+          priceLineVisible: false,
+          lastValueVisible: false,
+          crosshairMarkerVisible: false,
+        });
+        line.setData(breakAtGaps(toLineData({ name: overlay.name, offset: 0, values: Float64Array.from(overlay.values) }, times, stepMs)));
+        linesRef.current.push(line);
+      }
       let colour = 0;
       let nextPane = 1;
       for (const indicator of indicators) {
@@ -356,7 +381,18 @@ export function ChartPane({
       }
     }
     setPaneCount(chart.panes().length);
-  }, [bars, times, stepMs, indicators]);
+    if (wrapperRef.current !== null) wrapperRef.current.dataset.overlayLines = String(bars.length > 0 ? overlayLines.length : 0);
+  }, [bars, times, stepMs, indicators, overlayLines]);
+
+  useEffect(() => {
+    handlesRef.current?.sessions.setScene(sessionScene, index);
+    const wrapper = wrapperRef.current;
+    if (wrapper !== null) {
+      wrapper.dataset.sessionWindows = String(sessionScene.shading.length);
+      wrapper.dataset.sessionProfiles = String(sessionScene.profiles.length);
+      wrapper.dataset.ibRanges = String(sessionScene.ib.length);
+    }
+  }, [sessionScene, index]);
 
   useEffect(() => {
     const handles = handlesRef.current;
