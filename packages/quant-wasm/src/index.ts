@@ -1,8 +1,9 @@
 /**
  * QuantTerminal Pro's Rust core in the browser: the indicator catalog and engine, volume
  * profile, cumulative volume delta, canonical primitive validation, the backtest runners, the
- * six graduation checks, seasonals, order flow (footprint, book, DOM events), session analytics
- * and the natural-language screener compiler, compiled to WebAssembly.
+ * six graduation checks, seasonals, order flow (footprint, book, DOM events), session analytics,
+ * the natural-language screener and alert compilers, the chart-to-backtest pipeline and the
+ * portfolio risk engine, compiled to WebAssembly.
  *
  * Call {@link loadQuantCore} (async, fetches the `.wasm`) or {@link loadQuantCoreSync} (with
  * the bytes in hand, e.g. in tests or workers) once before anything else.
@@ -10,6 +11,11 @@
 
 import init, {
   absorption as rawAbsorption,
+  agentPlan as rawAgentPlan,
+  agentResolve as rawAgentResolve,
+  agentRun as rawAgentRun,
+  alertCompile as rawAlertCompile,
+  alertEvaluate as rawAlertEvaluate,
   backtestStrategy as rawBacktestStrategy,
   backtestTargets as rawBacktestTargets,
   backtestTicks as rawBacktestTicks,
@@ -28,6 +34,8 @@ import init, {
   orderflowDefaults as rawOrderflowDefaults,
   prevailingQuotes as rawPrevailingQuotes,
   probabilityOfOverfitting as rawProbabilityOfOverfitting,
+  riskReport as rawRiskReport,
+  riskScenarios as rawRiskScenarios,
   screenerCompile as rawScreenerCompile,
   seasonals as rawSeasonals,
   sessionAnalytics as rawSessionAnalytics,
@@ -40,10 +48,16 @@ import init, {
   volumeProfile as rawVolumeProfile,
   walkForward as rawWalkForward,
 } from '../pkg/quant_core.js';
+import { agentApi } from './agent.js';
+import { alertsApi } from './alerts.js';
 import { orderflowApi } from './orderflow.js';
+import { riskApi } from './risk.js';
 import { strategyApi } from './strategy.js';
 
+export * from './agent.js';
+export * from './alerts.js';
 export * from './orderflow.js';
+export * from './risk.js';
 export * from './strategy.js';
 
 /** Picker group. */
@@ -54,7 +68,8 @@ export type IndicatorCategory =
   | 'volatility'
   | 'volume'
   | 'statistic'
-  | 'price';
+  | 'price'
+  | 'pattern';
 
 /** A bar field an indicator reads. */
 export type IndicatorInput = 'open' | 'high' | 'low' | 'close' | 'volume' | 'timestamp';
@@ -316,3 +331,35 @@ export const orderflowDefaults = orderflow.orderflowDefaults;
 export const sessionAnalytics = orderflow.sessionAnalytics;
 /** Compiles an English screener query to DuckDB SQL. */
 export const screenerCompile = orderflow.screenerCompile;
+
+const agent = agentApi(() => {
+  requireLoaded();
+  return { agentPlan: rawAgentPlan, agentResolve: rawAgentResolve, agentRun: rawAgentRun };
+});
+
+/** Parses a chart-to-backtest request against the chart context. */
+export const agentPlan = agent.agentPlan;
+/** The lake series a request's symbol stands for ("BTC" -> `BTCUSDT`), or `null`. */
+export const agentResolve = agent.agentResolve;
+/** Steps 2 to 6 of a plan on its bars: detection, strategy, backtest, six checks, artifacts. */
+export const agentRun = agent.agentRun;
+
+const alertRules = alertsApi(() => {
+  requireLoaded();
+  return { alertCompile: rawAlertCompile, alertEvaluate: rawAlertEvaluate };
+});
+
+/** Compiles an English alert rule to its AND/OR/NOT/SEQUENCE tree. */
+export const alertCompile = alertRules.alertCompile;
+/** Evaluates a compiled alert rule on bars. */
+export const alertEvaluate = alertRules.alertEvaluate;
+
+const risk = riskApi(() => {
+  requireLoaded();
+  return { riskReport: rawRiskReport, riskScenarios: rawRiskScenarios };
+});
+
+/** VaR/ES, factors, correlation clusters, drawdown attribution and stress tests. */
+export const riskReport = risk.riskReport;
+/** The built-in stress scenarios. */
+export const riskScenarios = risk.riskScenarios;

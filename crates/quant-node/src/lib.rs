@@ -535,3 +535,93 @@ pub fn session_analytics(
 pub fn screener_compile(query: String, options_json: String) -> Result<String> {
     api::screener_compile(&query, &options_json).map_err(reason)
 }
+
+/// Parses a chart-to-backtest request against the chart context.
+#[napi]
+pub fn agent_plan(request: String, context_json: String) -> Result<String> {
+    api::agent_plan(&request, &context_json).map_err(reason)
+}
+
+/// The lake instrument a request's symbol stands for, or `null`.
+#[napi]
+pub fn agent_resolve(
+    query: String,
+    venue: String,
+    timeframe: String,
+    instruments_json: String,
+) -> Result<String> {
+    api::agent_resolve(&query, &venue, &timeframe, &instruments_json).map_err(reason)
+}
+
+/// Runs steps 2 to 6 of a chart-to-backtest plan on its bars.
+#[napi]
+#[allow(clippy::too_many_arguments)]
+pub fn agent_run(
+    plan_json: String,
+    open: Float64ArraySlice,
+    high: Float64ArraySlice,
+    low: Float64ArraySlice,
+    close: Float64ArraySlice,
+    volume: Float64ArraySlice,
+    ts_open_ms: Float64ArraySlice,
+    source_json: String,
+    options_json: String,
+) -> Result<String> {
+    let ts = epoch_ms(&ts_open_ms)?;
+    api::agent_run(
+        &plan_json,
+        &bars(&open, &high, &low, &close, &volume, Some(&ts)),
+        &source_json,
+        &options_json,
+    )
+    .map_err(reason)
+}
+
+/// Compiles an English alert rule to its expression tree.
+#[napi]
+pub fn alert_compile(text: String, default_timeframe: String) -> Result<String> {
+    api::alert_compile(&text, &default_timeframe).map_err(reason)
+}
+
+/// Evaluates a compiled alert rule on bars (empty funding / open interest: not carried).
+#[napi]
+#[allow(clippy::too_many_arguments)]
+pub fn alert_evaluate(
+    rule_json: String,
+    ts_open_ms: Float64ArraySlice,
+    open: Float64ArraySlice,
+    high: Float64ArraySlice,
+    low: Float64ArraySlice,
+    close: Float64ArraySlice,
+    volume: Float64ArraySlice,
+    funding: Float64ArraySlice,
+    open_interest: Float64ArraySlice,
+    trigger: String,
+) -> Result<String> {
+    let ts = epoch_ms(&ts_open_ms)?;
+    api::alert_evaluate(
+        &rule_json,
+        &ts,
+        &open,
+        &high,
+        &low,
+        &close,
+        &volume,
+        &funding,
+        &open_interest,
+        &trigger,
+    )
+    .map_err(reason)
+}
+
+/// The portfolio risk report.
+#[napi]
+pub fn risk_report(input_json: String, config_json: String) -> Result<String> {
+    api::risk_report(&input_json, &config_json).map_err(reason)
+}
+
+/// The built-in stress scenarios.
+#[napi]
+pub fn risk_scenarios() -> String {
+    api::risk_scenarios()
+}

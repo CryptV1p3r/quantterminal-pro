@@ -621,6 +621,135 @@ fn screener_compile(query: &str, options_json: &str) -> PyResult<String> {
     api::screener_compile(query, options_json).map_err(value_error)
 }
 
+/// Parses a chart-to-backtest request against the chart context: the plan as JSON.
+#[pyfunction]
+#[pyo3(signature = (request, context_json=""))]
+fn agent_plan(request: &str, context_json: &str) -> PyResult<String> {
+    api::agent_plan(request, context_json).map_err(value_error)
+}
+
+/// The lake instrument a request's symbol stands for, as JSON (`null` when none).
+#[pyfunction]
+fn agent_resolve(
+    query: &str,
+    venue: &str,
+    timeframe: &str,
+    instruments_json: &str,
+) -> PyResult<String> {
+    api::agent_resolve(query, venue, timeframe, instruments_json).map_err(value_error)
+}
+
+/// Step 3 alone: the plan's strategy, hash, settings and Python script, as JSON.
+#[pyfunction]
+#[pyo3(signature = (plan_json, source_json, options_json=""))]
+fn agent_compile(plan_json: &str, source_json: &str, options_json: &str) -> PyResult<String> {
+    api::agent_compile(plan_json, source_json, options_json).map_err(value_error)
+}
+
+/// Step 2 alone: pattern occurrences, regimes and forward returns, as JSON.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn agent_detect(
+    py: Python<'_>,
+    plan_json: &str,
+    open: ArrowArray,
+    high: ArrowArray,
+    low: ArrowArray,
+    close: ArrowArray,
+    volume: ArrowArray,
+    ts_open_ms: ArrowArray,
+) -> PyResult<String> {
+    let bars = Bars::new(open, high, low, close, volume, Some(ts_open_ms));
+    let input = bars.input()?;
+    py.detach(|| api::agent_detect(plan_json, &input))
+        .map_err(value_error)
+}
+
+/// Steps 2 to 6 of a chart-to-backtest plan on its bars, as JSON.
+#[pyfunction]
+#[pyo3(signature = (plan_json, open, high, low, close, volume, ts_open_ms, source_json, options_json=""))]
+#[allow(clippy::too_many_arguments)]
+fn agent_run(
+    py: Python<'_>,
+    plan_json: &str,
+    open: ArrowArray,
+    high: ArrowArray,
+    low: ArrowArray,
+    close: ArrowArray,
+    volume: ArrowArray,
+    ts_open_ms: ArrowArray,
+    source_json: &str,
+    options_json: &str,
+) -> PyResult<String> {
+    let bars = Bars::new(open, high, low, close, volume, Some(ts_open_ms));
+    let input = bars.input()?;
+    py.detach(|| api::agent_run(plan_json, &input, source_json, options_json))
+        .map_err(value_error)
+}
+
+/// Compiles an English alert rule to its expression tree, as JSON.
+#[pyfunction]
+#[pyo3(signature = (text, default_timeframe="1h"))]
+fn alert_compile(text: &str, default_timeframe: &str) -> PyResult<String> {
+    api::alert_compile(text, default_timeframe).map_err(value_error)
+}
+
+/// Evaluates a compiled alert rule on bars (float64 columns; funding and open interest may be
+/// absent, with NaN where a bar has none), as JSON.
+#[pyfunction]
+#[pyo3(signature = (rule_json, ts_open_ms, open, high, low, close, volume, funding=None, open_interest=None, trigger="edge"))]
+#[allow(clippy::too_many_arguments)]
+fn alert_evaluate(
+    rule_json: &str,
+    ts_open_ms: ArrowArray,
+    open: ArrowArray,
+    high: ArrowArray,
+    low: ArrowArray,
+    close: ArrowArray,
+    volume: ArrowArray,
+    funding: Option<ArrowArray>,
+    open_interest: Option<ArrowArray>,
+    trigger: &str,
+) -> PyResult<String> {
+    let (ts, open, high, low, close, volume) = (
+        array(ts_open_ms),
+        array(open),
+        array(high),
+        array(low),
+        array(close),
+        array(volume),
+    );
+    let funding = floats("funding", funding)?;
+    let open_interest = floats("open_interest", open_interest)?;
+    api::alert_evaluate(
+        rule_json,
+        values::<Int64Type>("ts_open_ms", &ts)?,
+        values::<Float64Type>("open", &open)?,
+        values::<Float64Type>("high", &high)?,
+        values::<Float64Type>("low", &low)?,
+        values::<Float64Type>("close", &close)?,
+        values::<Float64Type>("volume", &volume)?,
+        &funding,
+        &open_interest,
+        trigger,
+    )
+    .map_err(value_error)
+}
+
+/// The portfolio risk report, as JSON.
+#[pyfunction]
+#[pyo3(signature = (input_json, config_json=""))]
+fn risk_report(py: Python<'_>, input_json: &str, config_json: &str) -> PyResult<String> {
+    py.detach(|| api::risk_report(input_json, config_json))
+        .map_err(value_error)
+}
+
+/// The built-in stress scenarios, as JSON.
+#[pyfunction]
+fn risk_scenarios() -> String {
+    api::risk_scenarios()
+}
+
 #[pymodule]
 fn quantterminal_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(indicator_catalog, module)?)?;
@@ -652,5 +781,14 @@ fn quantterminal_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(orderflow_defaults, module)?)?;
     module.add_function(wrap_pyfunction!(session_analytics, module)?)?;
     module.add_function(wrap_pyfunction!(screener_compile, module)?)?;
+    module.add_function(wrap_pyfunction!(agent_plan, module)?)?;
+    module.add_function(wrap_pyfunction!(agent_resolve, module)?)?;
+    module.add_function(wrap_pyfunction!(agent_compile, module)?)?;
+    module.add_function(wrap_pyfunction!(agent_detect, module)?)?;
+    module.add_function(wrap_pyfunction!(agent_run, module)?)?;
+    module.add_function(wrap_pyfunction!(alert_compile, module)?)?;
+    module.add_function(wrap_pyfunction!(alert_evaluate, module)?)?;
+    module.add_function(wrap_pyfunction!(risk_report, module)?)?;
+    module.add_function(wrap_pyfunction!(risk_scenarios, module)?)?;
     Ok(())
 }
