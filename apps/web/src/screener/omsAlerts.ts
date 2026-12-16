@@ -92,7 +92,8 @@ export function omsError(status: number, body: unknown): OmsError {
   return new OmsError(`the OMS answered ${status}`, status);
 }
 
-async function request<T>(conn: OmsConnection, method: string, path: string, body?: unknown): Promise<T> {
+/** One JSON call to the OMS API with the bearer token from React state; refusals become `OmsError`. */
+export async function omsRequest<T>(conn: OmsConnection, method: string, path: string, body?: unknown): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   let response: Response;
@@ -128,7 +129,7 @@ export function createOmsAlert(
   conn: OmsConnection,
   fields: { name?: string; query: string; options: ScreenOptions; trigger: AlertTrigger; intervalS: number; webhook: boolean },
 ): Promise<OmsAlert> {
-  return request(conn, 'POST', '/v1/alerts', {
+  return omsRequest(conn, 'POST', '/v1/alerts', {
     query: fields.query,
     ...(fields.name === undefined || fields.name.trim() === '' ? {} : { name: fields.name.trim() }),
     ...fields.options,
@@ -138,13 +139,13 @@ export function createOmsAlert(
   });
 }
 
-export const listOmsAlerts = (conn: OmsConnection) => request<OmsAlert[]>(conn, 'GET', '/v1/alerts');
+export const listOmsAlerts = (conn: OmsConnection) => omsRequest<OmsAlert[]>(conn, 'GET', '/v1/alerts');
 
-export const deleteOmsAlert = (conn: OmsConnection, id: string) => request<void>(conn, 'DELETE', `/v1/alerts/${encodeURIComponent(id)}`);
+export const deleteOmsAlert = (conn: OmsConnection, id: string) => omsRequest<void>(conn, 'DELETE', `/v1/alerts/${encodeURIComponent(id)}`);
 
 export const setOmsAlertEnabled = (conn: OmsConnection, id: string, enabled: boolean) =>
-  request<OmsAlert>(conn, 'PATCH', `/v1/alerts/${encodeURIComponent(id)}`, { enabled });
+  omsRequest<OmsAlert>(conn, 'PATCH', `/v1/alerts/${encodeURIComponent(id)}`, { enabled });
 
 /** Events after `after` (oldest first), or the latest ones (newest first). */
 export const omsAlertEvents = (conn: OmsConnection, after: number | null) =>
-  request<OmsAlertEvent[]>(conn, 'GET', `/v1/alerts/events${after === null ? '?limit=50' : `?after=${after}&limit=200`}`);
+  omsRequest<OmsAlertEvent[]>(conn, 'GET', `/v1/alerts/events${after === null ? '?limit=50' : `?after=${after}&limit=200`}`);

@@ -1,6 +1,11 @@
 import { defineConfig, devices } from '@playwright/test';
 
 const PORT = 4173;
+/** Specs with latency gates (the screener's < 50 ms scan). */
+const TIMED = /screener\.spec\.ts$/;
+// Uses the installed Google Chrome; set PLAYWRIGHT_CHANNEL=chromium after
+// `pnpm exec playwright install chromium` on machines without Chrome.
+const chrome = { ...devices['Desktop Chrome'], channel: process.env.PLAYWRIGHT_CHANNEL ?? 'chrome' };
 
 export default defineConfig({
   testDir: './e2e',
@@ -14,9 +19,16 @@ export default defineConfig({
   projects: [
     {
       name: 'chrome',
-      // Uses the installed Google Chrome; set PLAYWRIGHT_CHANNEL=chromium after
-      // `pnpm exec playwright install chromium` on machines without Chrome.
-      use: { ...devices['Desktop Chrome'], channel: process.env.PLAYWRIGHT_CHANNEL ?? 'chrome' },
+      testIgnore: TIMED,
+      use: chrome,
+    },
+    {
+      // Specs that gate latency run after every other spec, alone, so that parallel specs
+      // (backtests, the OMS, Python subprocesses) do not skew their timings.
+      name: 'chrome-timed',
+      testMatch: TIMED,
+      dependencies: ['chrome'],
+      use: chrome,
     },
   ],
   webServer: {
