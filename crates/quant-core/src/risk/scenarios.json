@@ -1,0 +1,46 @@
+[
+  {
+    "id": "gfc_2008",
+    "name": "2008 GFC / Lehman collapse",
+    "kind": "historical",
+    "start": "2008-09-12",
+    "end": "2008-11-20",
+    "shocks": {"SPY": -0.39886554286170806},
+    "rates_bp": null,
+    "description": "From the last close before Lehman Brothers filed for bankruptcy (Friday 12 September 2008) to the S&P 500's closing low of the year (20 November 2008). QQQ and BTC are implied from SPY through the factor covariance; BTC did not trade yet.",
+    "source": "S&P 500 closes 1,251.70 (2008-09-12) and 752.44 (2008-11-20)"
+  },
+  {
+    "id": "covid_2020",
+    "name": "March 2020 COVID liquidity crisis",
+    "kind": "historical",
+    "start": "2020-02-19",
+    "end": "2020-03-23",
+    "shocks": {"SPY": -0.3392495902426059, "QQQ": -0.28032880839368923, "BTC": -0.42414055073652035},
+    "rates_bp": -80.0,
+    "description": "From the S&P 500's record close (19 February 2020) to its pandemic low (23 March 2020), as liquidity dried up across assets and the 10-year Treasury yield fell 80 bp.",
+    "source": "S&P 500 3,386.15 -> 2,237.40; Nasdaq-100 9,718.73 -> 6,994.29; BTC/USD 10,155.32 -> 5,848.04 (CoinGecko 00:00 UTC snapshots); US 10-year Treasury 1.56% -> 0.76%"
+  },
+  {
+    "id": "rates_up_100bp",
+    "name": "+100 bp rate hike shock",
+    "kind": "synthetic",
+    "start": null,
+    "end": null,
+    "shocks": {},
+    "rates_bp": 100.0,
+    "description": "An instantaneous parallel rise of 100 bp in yields. Holdings with a duration lose -D·Δy + ½·C·Δy²; factors are not moved, so add equity or crypto shocks in a custom scenario to combine them.",
+    "source": "Synthetic"
+  },
+  {
+    "id": "crypto_winter_60",
+    "name": "-60% crypto winter",
+    "kind": "synthetic",
+    "start": null,
+    "end": null,
+    "shocks": {"BTC": -0.6},
+    "rates_bp": null,
+    "description": "Bitcoin falls 60%. Crypto holdings move with their factor loadings; SPY and QQQ are implied from BTC through the factor covariance.",
+    "source": "Synthetic"
+  }
+]

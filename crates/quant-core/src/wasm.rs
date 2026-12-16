@@ -507,3 +507,93 @@ pub fn session_analytics(
 pub fn screener_compile(query: &str, options_json: &str) -> Result<String, JsError> {
     api::screener_compile(query, options_json).map_err(js)
 }
+
+/// Parses a chart-to-backtest request against the chart context.
+#[wasm_bindgen(js_name = agentPlan)]
+pub fn agent_plan(request: &str, context_json: &str) -> Result<String, JsError> {
+    api::agent_plan(request, context_json).map_err(js)
+}
+
+/// The lake instrument a request's symbol stands for, or `null`.
+#[wasm_bindgen(js_name = agentResolve)]
+pub fn agent_resolve(
+    query: &str,
+    venue: &str,
+    timeframe: &str,
+    instruments_json: &str,
+) -> Result<String, JsError> {
+    api::agent_resolve(query, venue, timeframe, instruments_json).map_err(js)
+}
+
+/// Runs steps 2 to 6 of a chart-to-backtest plan on its bars.
+#[wasm_bindgen(js_name = agentRun)]
+#[allow(clippy::too_many_arguments)]
+pub fn agent_run(
+    plan_json: &str,
+    open: &[f64],
+    high: &[f64],
+    low: &[f64],
+    close: &[f64],
+    volume: &[f64],
+    ts_open_ms: Vec<f64>,
+    source_json: &str,
+    options_json: &str,
+) -> Result<String, JsError> {
+    let bars = Bars::new(Some(ts_open_ms))?;
+    api::agent_run(
+        plan_json,
+        &bars.input(open, high, low, close, volume),
+        source_json,
+        options_json,
+    )
+    .map_err(js)
+}
+
+/// Compiles an English alert rule to its expression tree.
+#[wasm_bindgen(js_name = alertCompile)]
+pub fn alert_compile(text: &str, default_timeframe: &str) -> Result<String, JsError> {
+    api::alert_compile(text, default_timeframe).map_err(js)
+}
+
+/// Evaluates a compiled alert rule on bars (empty funding / open interest: not carried).
+#[wasm_bindgen(js_name = alertEvaluate)]
+#[allow(clippy::too_many_arguments)]
+pub fn alert_evaluate(
+    rule_json: &str,
+    ts_open_ms: &[f64],
+    open: &[f64],
+    high: &[f64],
+    low: &[f64],
+    close: &[f64],
+    volume: &[f64],
+    funding: &[f64],
+    open_interest: &[f64],
+    trigger: &str,
+) -> Result<String, JsError> {
+    let ts = api::ts_from_f64(ts_open_ms).map_err(js)?;
+    api::alert_evaluate(
+        rule_json,
+        &ts,
+        open,
+        high,
+        low,
+        close,
+        volume,
+        funding,
+        open_interest,
+        trigger,
+    )
+    .map_err(js)
+}
+
+/// The portfolio risk report.
+#[wasm_bindgen(js_name = riskReport)]
+pub fn risk_report(input_json: &str, config_json: &str) -> Result<String, JsError> {
+    api::risk_report(input_json, config_json).map_err(js)
+}
+
+/// The built-in stress scenarios.
+#[wasm_bindgen(js_name = riskScenarios)]
+pub fn risk_scenarios() -> String {
+    api::risk_scenarios()
+}

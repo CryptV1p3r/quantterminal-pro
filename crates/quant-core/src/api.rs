@@ -8,6 +8,10 @@
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::agent::{
+    self, AgentError, AgentPlan, ChartContext, DataSource, Instrument, PipelineOptions,
+};
+use crate::alerts::{self, AlertBars, AlertError, AlertRule, Trigger};
 use crate::backtest::{
     BacktestConfig, BacktestError, BacktestResult, ParamSet, StrategySpec, TickInput, aggregate,
     run_bars, run_ticks, run_vectorized, spec,
@@ -24,6 +28,7 @@ use crate::orderflow::{
     dom::{self, DomConfig},
     footprint::{self as fp, FootprintConfig},
 };
+use crate::risk::{self, RiskConfig, RiskError, RiskInput};
 use crate::screener::{self, CompileOptions, ScreenerError};
 use crate::seasonals::{self, SeasonalsError};
 use crate::sessions::{self, SessionBars, SessionConfig, SessionError, SessionWindow};
@@ -57,6 +62,15 @@ pub enum ApiError {
     /// A screener query did not compile.
     #[error(transparent)]
     Screener(#[from] ScreenerError),
+    /// A chart-to-backtest request or pipeline step failed.
+    #[error(transparent)]
+    Agent(#[from] AgentError),
+    /// An alert rule did not compile or could not be evaluated.
+    #[error(transparent)]
+    Alert(#[from] AlertError),
+    /// A risk report could not be computed.
+    #[error(transparent)]
+    Risk(#[from] RiskError),
 }
 
 /// Result alias for the API.
@@ -479,6 +493,164 @@ pub fn session_analytics(
 pub fn screener_compile(query: &str, options_json: &str) -> Result<String> {
     let options: CompileOptions = settings("screener options", options_json)?;
     Ok(to_json(&screener::compile(query, &options)?))
+}
+
+/// Parses a chart-to-backtest request against the chart (`context_json`: a [`ChartContext`]).
+/// Returns the [`AgentPlan`]; errors carry the span of the step at fault.
+pub fn agent_plan(request: &str, context_json: &str) -> Result<String> {
+    let context: ChartContext = settings("chart context", context_json)?;
+    Ok(to_json(&agent::plan(request, &context)?))
+}
+
+/// The lake instrument a request's symbol stands for (`instruments_json`: a list of
+/// [`Instrument`]), or `null`.
+pub fn agent_resolve(
+    query: &str,
+    venue: &str,
+    timeframe: &str,
+    instruments_json: &str,
+) -> Result<String> {
+    let instruments: Vec<Instrument> =
+        serde_json::from_str(instruments_json).map_err(|e| ApiError::Json {
+            what: "instruments",
+            message: e.to_string(),
+        })?;
+    let venue = (!venue.is_empty()).then_some(venue);
+    Ok(to_json(&agent::resolve_instrument(
+        query,
+        venue,
+        timeframe,
+        &instruments,
+    )))
+}
+
+fn agent_plan_arg(plan_json: &str) -> Result<AgentPlan> {
+    serde_json::from_str(plan_json).map_err(|e| ApiError::Json {
+        what: "plan",
+        message: e.to_string(),
+    })
+}
+
+fn data_source(source_json: &str) -> Result<DataSource> {
+    serde_json::from_str(source_json).map_err(|e| ApiError::Json {
+        what: "data source",
+        message: e.to_string(),
+    })
+}
+
+/// Step 2 alone: pattern occurrences, regimes and forward returns for a plan.
+pub fn agent_detect(plan_json: &str, bars: &BarInput<'_>) -> Result<String> {
+    Ok(to_json(&agent::detect::detect(
+        &agent_plan_arg(plan_json)?,
+        bars,
+    )?))
+}
+
+/// Step 3 alone: the plan's strategy, hash, backtest settings and Python script
+/// (`options_json`: [`PipelineOptions`], for its costs).
+pub fn agent_compile(plan_json: &str, source_json: &str, options_json: &str) -> Result<String> {
+    let options: PipelineOptions = settings("pipeline options", options_json)?;
+    Ok(to_json(&agent::compile::compile(
+        &agent_plan_arg(plan_json)?,
+        &data_source(source_json)?,
+        &options.costs,
+    )?))
+}
+
+/// Steps 2 to 6 of a plan on its bars (`source_json`: [`DataSource`], `options_json`:
+/// [`PipelineOptions`]). Returns the [`agent::PipelineResult`].
+pub fn agent_run(
+    plan_json: &str,
+    bars: &BarInput<'_>,
+    source_json: &str,
+    options_json: &str,
+) -> Result<String> {
+    let options: PipelineOptions = settings("pipeline options", options_json)?;
+    Ok(to_json(&agent::run(
+        &agent_plan_arg(plan_json)?,
+        bars,
+        &data_source(source_json)?,
+        &options,
+    )?))
+}
+
+/// Compiles an English alert rule (`default_timeframe` sizes spans written in time units when
+/// the rule names no timeframe). Returns the [`AlertRule`] with its AST, explanation and the
+/// bars a host should load (`history_bars`).
+pub fn alert_compile(text: &str, default_timeframe: &str) -> Result<String> {
+    let rule = alerts::compile(text, default_timeframe)?;
+    let mut value = serde_json::to_value(&rule).map_err(|e| ApiError::Json {
+        what: "alert rule",
+        message: e.to_string(),
+    })?;
+    value["history_bars"] = alerts::history_bars(&rule).into();
+    Ok(value.to_string())
+}
+
+/// Evaluates a compiled rule (`rule_json`, as [`alert_compile`] returned it; `history_bars` is
+/// ignored) on bars. Empty `funding` / `open_interest` slices mean the bars carry none;
+/// `trigger` is `edge` (default) or `every_bar`. Returns the [`alerts::Evaluation`].
+#[allow(clippy::too_many_arguments)]
+pub fn alert_evaluate(
+    rule_json: &str,
+    ts: &[i64],
+    open: &[f64],
+    high: &[f64],
+    low: &[f64],
+    close: &[f64],
+    volume: &[f64],
+    funding: &[f64],
+    open_interest: &[f64],
+    trigger: &str,
+) -> Result<String> {
+    let mut value: serde_json::Value =
+        serde_json::from_str(rule_json).map_err(|e| ApiError::Json {
+            what: "alert rule",
+            message: e.to_string(),
+        })?;
+    if let Some(map) = value.as_object_mut() {
+        map.remove("history_bars");
+    }
+    let rule: AlertRule = serde_json::from_value(value).map_err(|e| ApiError::Json {
+        what: "alert rule",
+        message: e.to_string(),
+    })?;
+    let trigger = match trigger {
+        "" | "edge" => Trigger::Edge,
+        "every_bar" => Trigger::EveryBar,
+        other => {
+            return Err(ApiError::Json {
+                what: "trigger",
+                message: format!("unknown trigger {other:?} (expected \"edge\" or \"every_bar\")"),
+            });
+        }
+    };
+    let bars = AlertBars {
+        ts,
+        open,
+        high,
+        low,
+        close,
+        volume,
+        funding: (!funding.is_empty()).then_some(funding),
+        open_interest: (!open_interest.is_empty()).then_some(open_interest),
+    };
+    Ok(to_json(&alerts::evaluate(&rule, &bars, trigger)?))
+}
+
+/// The portfolio risk report (`input_json`: a [`RiskInput`], `config_json`: a [`RiskConfig`]).
+pub fn risk_report(input_json: &str, config_json: &str) -> Result<String> {
+    let input: RiskInput = serde_json::from_str(input_json).map_err(|e| ApiError::Json {
+        what: "risk input",
+        message: e.to_string(),
+    })?;
+    let config: RiskConfig = settings("risk config", config_json)?;
+    Ok(to_json(&risk::analyze(&input, &config)?))
+}
+
+/// The built-in stress scenarios.
+pub fn risk_scenarios() -> String {
+    to_json(&risk::scenarios())
 }
 
 /// Converts epoch-millisecond times that crossed a JavaScript boundary as `f64`.

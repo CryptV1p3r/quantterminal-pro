@@ -19,6 +19,8 @@
 //! * `parquet_io` (feature `parquet`): validated Parquet writer and tolerant reader.
 //! * `wasm` (feature `wasm`): wasm-bindgen exports.
 
+pub mod agent;
+pub mod alerts;
 pub mod api;
 pub mod backtest;
 pub mod checks;
@@ -27,6 +29,7 @@ pub mod error;
 pub mod indicators;
 pub mod orderflow;
 pub mod primitives;
+pub mod risk;
 pub mod rng;
 pub mod schema;
 pub mod screener;

@@ -31,10 +31,12 @@ from typing import Any
 
 import numpy as np
 import talib
+import talib.abstract
 
 OUT_DIR = Path(__file__).resolve().parents[2] / "fixtures" / "indicators"
 
 N_BARS = 240
+CANDLE_BARS = 3_000
 SEED = 20261209
 # 2024-12-01T19:00:00Z, hourly bars: the first UTC day boundary falls on bar 5.
 START_MS = 1_733_011_200_000 + 19 * 3_600_000
@@ -600,6 +602,59 @@ def volume_profile(
 # ---------------------------------------------------------------------------------------------
 
 
+CANDLE_PATTERNS: list[tuple[str, str, dict[str, Any], tuple[float, ...]]] = [
+    ("cdl_engulfing", "CDLENGULFING", {}, ()),
+    ("cdl_hammer", "CDLHAMMER", {}, ()),
+    ("cdl_hanging_man", "CDLHANGINGMAN", {}, ()),
+    ("cdl_inverted_hammer", "CDLINVERTEDHAMMER", {}, ()),
+    ("cdl_shooting_star", "CDLSHOOTINGSTAR", {}, ()),
+    ("cdl_doji", "CDLDOJI", {}, ()),
+    ("cdl_morning_star", "CDLMORNINGSTAR", {}, (0.3,)),
+    ("cdl_morning_star", "CDLMORNINGSTAR", {"penetration": 0.0}, (0.0,)),
+    ("cdl_evening_star", "CDLEVENINGSTAR", {}, (0.3,)),
+    ("cdl_evening_star", "CDLEVENINGSTAR", {"penetration": 0.0}, (0.0,)),
+    ("cdl_harami", "CDLHARAMI", {}, ()),
+    ("cdl_piercing", "CDLPIERCING", {}, ()),
+    ("cdl_dark_cloud_cover", "CDLDARKCLOUDCOVER", {}, (0.5,)),
+    ("cdl_dark_cloud_cover", "CDLDARKCLOUDCOVER", {"penetration": 0.2}, (0.2,)),
+]
+
+
+def make_candles() -> dict[str, list[float] | list[int]]:
+    """Gappy candles with a wide spread of body sizes, so every pattern occurs: opens jump
+    from the previous close, bodies range from dojis to several times the average."""
+    rng = np.random.default_rng(SEED + 1)
+    columns: dict[str, list[float]] = {"open": [], "high": [], "low": [], "close": []}
+    prev = 100.0
+    for _ in range(CANDLE_BARS):
+        o = round(prev * math.exp(rng.normal(0.0, 0.012)), 2)
+        body = rng.choice([0.0005, 0.004, 0.012, 0.03]) * rng.normal(0.0, 1.0)
+        c = round(o * math.exp(body), 2)
+        h = round(
+            max(o, c) * math.exp(abs(rng.normal(0.0, 0.006)) * rng.choice([0.1, 1.0, 3.0])), 2
+        )
+        lo = round(
+            min(o, c) * math.exp(-abs(rng.normal(0.0, 0.006)) * rng.choice([0.1, 1.0, 3.0])), 2
+        )
+        for k, x in zip(columns, (o, max(h, o, c), min(lo, o, c), c), strict=True):
+            columns[k].append(x)
+        prev = c
+    return {
+        "ts_open": [START_MS + i * STEP_MS for i in range(CANDLE_BARS)],
+        **columns,
+        "volume": [1.0] * CANDLE_BARS,
+    }
+
+
+def candle(
+    name: str, o: np.ndarray, h: np.ndarray, lo: np.ndarray, c: np.ndarray, *args: float
+) -> np.ndarray:
+    """A TA-Lib pattern as floats, NaN before its first output."""
+    out = getattr(talib, name)(o, h, lo, c, *args).astype(np.float64)
+    out[: talib.abstract.Function(name).lookback] = np.nan
+    return out
+
+
 def to_json_series(x: Sequence[float] | np.ndarray) -> list[float | None]:
     return [None if isnan(float(v)) else float(v) for v in x]
 
@@ -843,6 +898,15 @@ def talib_cases(d: dict[str, np.ndarray]) -> list[Case]:
     add("medprice", {}, "MEDPRICE", value=talib.MEDPRICE(h, lo))
     add("typprice", {}, "TYPPRICE", value=talib.TYPPRICE(h, lo, c))
     add("wclprice", {}, "WCLPRICE", value=talib.WCLPRICE(h, lo, c))
+
+    # Candlestick patterns: TA-Lib's integer output, NaN over its lookback.
+    for ident, name, params, args in CANDLE_PATTERNS:
+        add(
+            ident,
+            params,
+            f"{name}(open, high, low, close{''.join(f', {a}' for a in args)})",
+            value=candle(name, o, h, lo, c, *args),
+        )
     return cases
 
 
@@ -1054,6 +1118,20 @@ def main() -> None:
     dump("talib.json", {"generator": generator, "cases": talib_cases(arrays)})
     cases, profiles = definitional_cases(raw)
     dump("definitional.json", {"generator": generator, "cases": cases, "volume_profiles": profiles})
+    candles = make_candles()
+    o, h, lo, c = (
+        np.asarray(candles[k], dtype=np.float64) for k in ("open", "high", "low", "close")
+    )
+    pattern_cases = [
+        {
+            "id": ident,
+            "params": params,
+            "reference": f"{name}(open, high, low, close{''.join(f', {a}' for a in args)})",
+            "outputs": {"value": to_json_series(candle(name, o, h, lo, c, *args))},
+        }
+        for ident, name, params, args in CANDLE_PATTERNS
+    ]
+    dump("candles.json", {"generator": generator, **candles, "cases": pattern_cases})
 
 
 if __name__ == "__main__":

@@ -10,8 +10,8 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use super::{
-    Bands, IndicatorError, MaType, PriceSource, Result, VwapAnchor, momentum, overlap, price,
-    statistic, trend, volatility, volume,
+    Bands, IndicatorError, MaType, PriceSource, Result, VwapAnchor, momentum, overlap, pattern,
+    price, statistic, trend, volatility, volume,
 };
 use crate::columnar::views::BarColumns;
 
@@ -33,6 +33,8 @@ pub enum Category {
     Statistic,
     /// Per-bar price transforms.
     Price,
+    /// Candlestick patterns (`+100` bullish, `-100` bearish, `0` none).
+    Pattern,
 }
 
 /// What pins an indicator's numbers in the test suite.
@@ -166,7 +168,7 @@ impl<'a> BarInput<'a> {
         self.close.is_empty()
     }
 
-    fn check_lengths(&self) -> Result<()> {
+    pub(crate) fn check_lengths(&self) -> Result<()> {
         let expected = self.close.len();
         let named = [
             ("open", self.open.len()),
@@ -271,7 +273,7 @@ const fn spec(
     }
 }
 
-use Category::{Momentum, Overlap, Price, Statistic, Trend, Volatility, Volume};
+use Category::{Momentum, Overlap, Pattern, Price, Statistic, Trend, Volatility, Volume};
 use Reference::{Definitional as Def, Talib};
 
 static CATALOG: &[IndicatorSpec] = &[
@@ -1280,6 +1282,108 @@ static CATALOG: &[IndicatorSpec] = &[
         &["value", "trigger"],
         Def,
     ),
+    // --- Candlestick patterns (TA-Lib) ---
+    spec(
+        "cdl_engulfing",
+        "Engulfing",
+        Pattern,
+        false,
+        OHLC,
+        &[],
+        VALUE,
+        Talib,
+    ),
+    spec(
+        "cdl_hammer",
+        "Hammer",
+        Pattern,
+        false,
+        OHLC,
+        &[],
+        VALUE,
+        Talib,
+    ),
+    spec(
+        "cdl_hanging_man",
+        "Hanging Man",
+        Pattern,
+        false,
+        OHLC,
+        &[],
+        VALUE,
+        Talib,
+    ),
+    spec(
+        "cdl_inverted_hammer",
+        "Inverted Hammer",
+        Pattern,
+        false,
+        OHLC,
+        &[],
+        VALUE,
+        Talib,
+    ),
+    spec(
+        "cdl_shooting_star",
+        "Shooting Star",
+        Pattern,
+        false,
+        OHLC,
+        &[],
+        VALUE,
+        Talib,
+    ),
+    spec("cdl_doji", "Doji", Pattern, false, OHLC, &[], VALUE, Talib),
+    spec(
+        "cdl_morning_star",
+        "Morning Star",
+        Pattern,
+        false,
+        OHLC,
+        &[float("penetration", 0.3, 0.0, 1_000.0)],
+        VALUE,
+        Talib,
+    ),
+    spec(
+        "cdl_evening_star",
+        "Evening Star",
+        Pattern,
+        false,
+        OHLC,
+        &[float("penetration", 0.3, 0.0, 1_000.0)],
+        VALUE,
+        Talib,
+    ),
+    spec(
+        "cdl_harami",
+        "Harami",
+        Pattern,
+        false,
+        OHLC,
+        &[],
+        VALUE,
+        Talib,
+    ),
+    spec(
+        "cdl_piercing",
+        "Piercing Line",
+        Pattern,
+        false,
+        OHLC,
+        &[],
+        VALUE,
+        Talib,
+    ),
+    spec(
+        "cdl_dark_cloud_cover",
+        "Dark Cloud Cover",
+        Pattern,
+        false,
+        OHLC,
+        &[float("penetration", 0.5, 0.0, 1_000.0)],
+        VALUE,
+        Talib,
+    ),
 ];
 
 /// Every chart indicator, in picker order.
@@ -1544,6 +1648,23 @@ pub fn compute(
         }
         "aroonosc" => single(momentum::aroonosc(h, l, n()?)?),
         "bop" => single(momentum::bop(o, h, l, c)?),
+        "cdl_engulfing" => single(pattern::engulfing(o, h, l, c)?),
+        "cdl_hammer" => single(pattern::hammer(o, h, l, c)?),
+        "cdl_hanging_man" => single(pattern::hanging_man(o, h, l, c)?),
+        "cdl_inverted_hammer" => single(pattern::inverted_hammer(o, h, l, c)?),
+        "cdl_shooting_star" => single(pattern::shooting_star(o, h, l, c)?),
+        "cdl_doji" => single(pattern::doji(o, h, l, c)?),
+        "cdl_morning_star" => single(pattern::morning_star(o, h, l, c, p.float("penetration")?)?),
+        "cdl_evening_star" => single(pattern::evening_star(o, h, l, c, p.float("penetration")?)?),
+        "cdl_harami" => single(pattern::harami(o, h, l, c)?),
+        "cdl_piercing" => single(pattern::piercing(o, h, l, c)?),
+        "cdl_dark_cloud_cover" => single(pattern::dark_cloud_cover(
+            o,
+            h,
+            l,
+            c,
+            p.float("penetration")?,
+        )?),
         "ppo" => single(momentum::ppo(
             &p.source(bars)?,
             p.int("fast_period")?,
