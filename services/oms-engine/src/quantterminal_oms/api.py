@@ -5,9 +5,12 @@ server only answers loopback clients, so a local workstation runs with no setup 
 exposed on the network by accident. The stream also accepts the token as ``?token=``, since
 browsers cannot set headers on WebSocket requests.
 
-The stream carries ``{"type": "bracket"}`` updates and, when screener alerts are configured,
-``{"type": "alert"}`` events. Alerts take English queries only: the OMS compiles them itself and
-never runs SQL from a client (see :mod:`quantterminal_oms.alerts`).
+The stream carries ``{"type": "bracket"}`` updates and, when alerts are configured,
+``{"type": "alert"}`` (screener) and ``{"type": "smart_alert"}`` events. Alerts take English
+only: the OMS compiles screens and rules itself and never runs SQL or code from a client (see
+:mod:`quantterminal_oms.alerts` and :mod:`quantterminal_oms.smart_alerts`). Smart alerts can
+carry a bracket that they send when armed (``/v1/smart-alerts/{id}/arm``) and notify by webhook
+and Web Push (``/v1/push/*``, see :mod:`quantterminal_oms.notify`).
 """
 
 from __future__ import annotations
@@ -15,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import ipaddress
+import re
 import uuid
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
@@ -56,6 +60,14 @@ from .graduation import (
 )
 from .keys import DelegatedKey, KeyVault, VaultError
 from .machine import InvalidRequestError, ManagedBracket
+from .notify import PushNotifier, PushSubscription
+from .smart_alerts import (
+    BracketAction,
+    SmartAlert,
+    SmartAlertEvent,
+    SmartAlerts,
+    compile_rule,
+)
 from .store import UnknownBracketError
 from .venues.base import BookLevel, ExecutionPreview, OrderBook, PreviewRequest, VenueConfigError
 from .venues.hyperliquid import HyperliquidAgents
@@ -258,6 +270,88 @@ class AlertView(Alert):
     """``(symbol, venue)`` of the last result (single-alert responses)."""
 
 
+class RuleIn(_Body):
+    """An English smart alert rule to compile (nothing is stored)."""
+
+    text: str = Field(min_length=1, max_length=500)
+    timeframe: str = Field(default="1h", max_length=8)
+
+
+class SmartAlertIn(_Body):
+    """A smart alert. ``symbol``, ``venue`` and ``timeframe`` default to what the rule names
+    ("BTC", "on the 4h chart"), matched against the alert lake's series."""
+
+    text: str = Field(min_length=1, max_length=500)
+    name: str | None = Field(default=None, max_length=200)
+    symbol: str | None = Field(default=None, max_length=64)
+    venue: str | None = Field(default=None, max_length=64)
+    timeframe: str | None = Field(default=None, max_length=8)
+    trigger: Literal["edge", "every_bar"] = "edge"
+    interval_s: float | None = Field(default=None, gt=0)
+    cooldown_s: float = Field(default=0.0, ge=0)
+    webhook: bool = False
+    push: bool = False
+    enabled: bool = True
+    action: BracketAction | None = None
+
+
+class SmartAlertPatch(_Body):
+    """Fields to change; ``action: null`` removes the bracket action."""
+
+    text: str | None = Field(default=None, min_length=1, max_length=500)
+    name: str | None = Field(default=None, max_length=200)
+    symbol: str | None = Field(default=None, max_length=64)
+    venue: str | None = Field(default=None, max_length=64)
+    timeframe: str | None = Field(default=None, max_length=8)
+    trigger: Literal["edge", "every_bar"] | None = None
+    interval_s: float | None = Field(default=None, gt=0)
+    cooldown_s: float | None = Field(default=None, ge=0)
+    webhook: bool | None = None
+    push: bool | None = None
+    enabled: bool | None = None
+    action: BracketAction | None = None
+
+
+class ArmIn(_Body):
+    armed: bool = True
+
+
+class SmartAlertView(SmartAlert):
+    """A smart alert with what the compiler makes of its rule today (single-alert responses)."""
+
+    rule: dict[str, Any] | None = None
+
+
+class PushKeysIn(_Body):
+    p256dh: str = Field(min_length=80, max_length=100)
+    auth: str = Field(min_length=16, max_length=32)
+
+
+class PushSubscriptionIn(BaseModel):
+    """``PushSubscription.toJSON()`` from the browser, and a label for people."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    endpoint: str = Field(min_length=12, max_length=2_048)
+    keys: PushKeysIn
+    label: str = Field(default="", max_length=100)
+
+
+class PushSubscriptionView(BaseModel):
+    """A subscription without its keys."""
+
+    endpoint: str
+    label: str
+    created_at: int
+    last_status: int | None
+
+    @classmethod
+    def of(cls, s: PushSubscription) -> PushSubscriptionView:
+        return cls(
+            endpoint=s.endpoint, label=s.label, created_at=s.created_at, last_status=s.last_status
+        )
+
+
 class SignatureIn(_Body):
     r: str
     s: str
@@ -369,12 +463,15 @@ def create_app(
     hyperliquid: HyperliquidAgents | None = None,
     cors_origins: Sequence[str] = (),
     alerts: ScreenerAlerts | None = None,
+    smart_alerts: SmartAlerts | None = None,
+    push: PushNotifier | None = None,
 ) -> FastAPI:
     """The API over ``engine``. With ``manage_engine`` the app starts and stops the engine.
     ``vault`` and ``hyperliquid`` enable the delegated-key routes. ``cors_origins`` lists the
     browser origins (the web workstation's Strategy Tester and trading panels) allowed to call
     it; they still need the bearer token, or a loopback address without one. ``alerts``
-    enables the screener alert routes; the app starts and stops their background scans."""
+    enables the screener alert routes and ``smart_alerts`` the smart alert routes; the app
+    starts and stops their background loops. ``push`` enables the Web Push routes."""
     allowed = _authorizer(token)
 
     @asynccontextmanager
@@ -383,9 +480,13 @@ def create_app(
             await engine.start()
         if alerts is not None:
             await alerts.start()
+        if smart_alerts is not None:
+            await smart_alerts.start()
         try:
             yield
         finally:
+            if smart_alerts is not None:
+                await smart_alerts.stop()
             if alerts is not None:
                 await alerts.stop()
             if manage_engine:
@@ -456,6 +557,7 @@ def create_app(
             "status": "ok",
             "version": __version__,
             "venues": sorted(engine.venues),
+            "simulated_venues": sorted(n for n, v in engine.venues.items() if v.simulated),
             "active_brackets": len(engine.active()),
             "journal_mode": engine.store.pragma("journal_mode"),
         }
@@ -818,6 +920,150 @@ def create_app(
         store.get(alert_id)
         return store.events(alert_id, after=after, limit=limit)
 
+    def smart() -> SmartAlerts:
+        if smart_alerts is None:
+            raise HTTPException(
+                status.HTTP_404_NOT_FOUND, "smart alerts need an [alerts] lake on this server"
+            )
+        return smart_alerts
+
+    def smart_view(alert: SmartAlert, *, detail: bool) -> SmartAlertView:
+        fields = alert.model_dump()
+        if detail:
+            try:
+                fields["rule"] = smart().rule(alert)
+            except ValueError:
+                fields["rule"] = None
+        return SmartAlertView.model_validate(fields)
+
+    @router.post("/v1/smart-alerts/compile")
+    async def compile_smart_rule(body: RuleIn) -> dict[str, Any]:
+        """The expression tree the server compiles from an English rule (nothing is stored).
+        A rule it cannot read is a 422 with the span to highlight."""
+        try:
+            return compile_rule(body.text, body.timeframe)
+        except ValueError as error:
+            message = str(error)
+            start, end = _span(message)
+            raise HTTPException(
+                422, {"message": message.rsplit(" (at ", 1)[0], "start": start, "end": end}
+            ) from None
+
+    @router.post("/v1/smart-alerts", status_code=201)
+    async def create_smart_alert(body: SmartAlertIn) -> SmartAlertView:
+        """Compiles the rule on the server and evaluates it as bars arrive. A bracket action is
+        stored disarmed unless it says ``armed: true``."""
+        alert = smart().create(
+            body.text,
+            name=body.name,
+            symbol=body.symbol,
+            venue=body.venue,
+            timeframe=body.timeframe,
+            trigger=body.trigger,
+            interval_s=body.interval_s,
+            cooldown_s=body.cooldown_s,
+            webhook=body.webhook,
+            push=body.push,
+            enabled=body.enabled,
+            action=body.action,
+        )
+        return smart_view(alert, detail=True)
+
+    @router.get("/v1/smart-alerts")
+    async def list_smart_alerts() -> list[SmartAlertView]:
+        return [smart_view(a, detail=False) for a in smart().alerts()]
+
+    @router.get("/v1/smart-alerts/events")
+    async def smart_alert_events(
+        after: Annotated[int | None, Query(ge=0)] = None,
+        limit: Annotated[int, Query(ge=1, le=1_000)] = 100,
+    ) -> list[SmartAlertEvent]:
+        """Events of every smart alert: after ``after`` oldest first, or the latest."""
+        return smart().events(after=after, limit=limit)
+
+    @router.get("/v1/smart-alerts/{alert_id}")
+    async def get_smart_alert(alert_id: str) -> SmartAlertView:
+        return smart_view(smart().get(alert_id), detail=True)
+
+    @router.patch("/v1/smart-alerts/{alert_id}")
+    async def patch_smart_alert(alert_id: str, body: SmartAlertPatch) -> SmartAlertView:
+        given = body.model_fields_set
+        changes: dict[str, Any] = {
+            k: getattr(body, k) for k in given if k == "action" or getattr(body, k) is not None
+        }
+        return smart_view(smart().update(alert_id, changes), detail=True)
+
+    @router.delete("/v1/smart-alerts/{alert_id}", status_code=204)
+    async def delete_smart_alert(alert_id: str) -> None:
+        smart().delete(alert_id)
+
+    @router.post("/v1/smart-alerts/{alert_id}/arm")
+    async def arm_smart_alert(alert_id: str, body: ArmIn) -> SmartAlertView:
+        """One-click Alert -> Bracket: arms (or disarms) the alert's bracket action."""
+        return smart_view(smart().arm(alert_id, body.armed), detail=True)
+
+    @router.post("/v1/smart-alerts/{alert_id}/run")
+    async def run_smart_alert(alert_id: str) -> dict[str, Any]:
+        """Evaluates the alert now; returns it with the event this raised, if any."""
+        alert, event = await smart().run(alert_id)
+        return {
+            "alert": smart_view(alert, detail=True).model_dump(mode="json"),
+            "event": None if event is None else event.model_dump(mode="json"),
+        }
+
+    @router.get("/v1/smart-alerts/{alert_id}/events")
+    async def smart_events_of(
+        alert_id: str,
+        after: Annotated[int | None, Query(ge=0)] = None,
+        limit: Annotated[int, Query(ge=1, le=1_000)] = 100,
+    ) -> list[SmartAlertEvent]:
+        store = smart()
+        store.get(alert_id)
+        return store.events(alert_id, after=after, limit=limit)
+
+    def notifier() -> PushNotifier:
+        if push is None:
+            raise HTTPException(
+                status.HTTP_404_NOT_FOUND, "Web Push needs [alerts.push] on this server"
+            )
+        return push
+
+    @router.get("/v1/push/vapid")
+    async def vapid() -> dict[str, str]:
+        """The ``applicationServerKey`` browsers subscribe with."""
+        return {"public_key": notifier().public_key}
+
+    @router.get("/v1/push/subscriptions")
+    async def push_subscriptions() -> list[PushSubscriptionView]:
+        return [PushSubscriptionView.of(s) for s in notifier().subscriptions()]
+
+    @router.post("/v1/push/subscriptions", status_code=201)
+    async def subscribe(body: PushSubscriptionIn) -> PushSubscriptionView:
+        try:
+            added = notifier().subscribe(
+                body.endpoint, body.keys.p256dh, body.keys.auth, body.label
+            )
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from None
+        return PushSubscriptionView.of(added)
+
+    @router.delete("/v1/push/subscriptions", status_code=204)
+    async def unsubscribe(endpoint: Annotated[str, Query(min_length=1)]) -> None:
+        if not notifier().unsubscribe(endpoint):
+            raise HTTPException(404, "no such subscription")
+
+    @router.post("/v1/push/test")
+    async def push_test() -> dict[str, int]:
+        """Sends a test notification to every subscription."""
+        return await notifier().send(
+            {
+                "title": "QuantTerminal",
+                "body": "Push notifications from your OMS work.",
+                "tag": "quantterminal-test",
+                "data": {"type": "test"},
+            }
+        )
+
     app.include_router(router)
 
     @app.websocket("/v1/stream")
@@ -844,8 +1090,12 @@ def create_app(
         def push_alert(event: AlertEvent) -> None:
             put({"type": "alert", "data": event.model_dump(mode="json")})
 
+        def push_smart(event: SmartAlertEvent) -> None:
+            put({"type": "smart_alert", "data": event.model_dump(mode="json")})
+
         unsubscribe = engine.listen(push)
         unsubscribe_alerts = alerts.listen(push_alert) if alerts is not None else None
+        unsubscribe_smart = smart_alerts.listen(push_smart) if smart_alerts is not None else None
 
         async def pump() -> None:
             for b in engine.active():
@@ -862,6 +1112,8 @@ def create_app(
             unsubscribe()
             if unsubscribe_alerts is not None:
                 unsubscribe_alerts()
+            if unsubscribe_smart is not None:
+                unsubscribe_smart()
             sender.cancel()
             await asyncio.gather(sender, return_exceptions=True)
 
@@ -870,3 +1122,9 @@ def create_app(
 
 def _json(view: BracketView) -> dict[str, Any]:
     return view.model_dump(mode="json")
+
+
+def _span(message: str) -> tuple[int, int]:
+    """The ``(at start..end)`` span the alert compiler appends to its errors."""
+    match = re.search(r"\(at (\d+)\.\.(\d+)\)$", message)
+    return (int(match.group(1)), int(match.group(2))) if match else (0, 0)

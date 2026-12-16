@@ -1,7 +1,7 @@
 [project]
 name = "quantterminal-oms"
 version = "0.1.0"
-description = "QuantTerminal Pro execution OMS: disconnect-safe server-side OCO/OTO brackets on a SQLite WAL state machine, venue adapters and a paper-trading venue"
+description = "QuantTerminal Pro execution OMS: disconnect-safe server-side OCO/OTO brackets on a SQLite WAL state machine, venue adapters, a paper-trading venue, smart alerts with Alert-to-Bracket hooks, Web Push, and MCP tools"
 requires-python = ">=3.12"
 dependencies = [
     "quantterminal==0.1.0",
@@ -14,10 +14,12 @@ dependencies = [
     "hyperliquid-python-sdk>=0.24,<0.25",
     "ccxt>=4.5.97,<5",
     "ib-async>=3.1,<4",
+    "mcp>=2.3,<3",
 ]
 
 [project.scripts]
 quantterminal-oms = "quantterminal_oms.server:main"
+quantterminal-oms-mcp = "quantterminal_oms.mcp_server:main"
 
 [tool.uv.sources]
 quantterminal = { workspace = true }

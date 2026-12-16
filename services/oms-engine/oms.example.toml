@@ -68,3 +68,9 @@ min_interval_s = 5
 max_alerts = 200
 # webhook_url_env = "QT_ALERT_WEBHOOK_URL"        # https (or http to loopback); a secret
 # webhook_secret_env = "QT_ALERT_WEBHOOK_SECRET"  # HMAC-SHA256 signing key (optional)
+live_actions = false                  # smart alerts send armed brackets to simulated venues only
+
+# [alerts.push]                       # Web Push of smart alert events
+# vapid_key_file = "~/.quantterminal/vapid.pem"  # quantterminal-oms --vapid-keygen PATH
+# subject = "mailto:ops@example.com"  # a contact the push services can reach (RFC 8292)
+# ttl_s = 86400
