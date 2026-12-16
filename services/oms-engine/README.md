@@ -1,4 +1,4 @@
-# services/oms-engine: execution OMS (Phase 2, graduation lock Phase 3, screener alerts Phase 4)
+# services/oms-engine: execution OMS (Phase 2, graduation lock Phase 3, screener alerts Phase 4, smart alerts Phase 5)
 
 Disconnect-safe, server-side OCO/OTO bracket orders over a SQLite WAL state machine, with venue
 adapters for paper trading, Hyperliquid, CCXT Pro exchanges, Interactive Brokers, Tradovate and
@@ -106,6 +106,39 @@ is never logged or echoed; with `webhook_secret_*` each POST carries
 `X-QuantTerminal-Signature: sha256=<HMAC of "<timestamp>.<body>">` and
 `X-QuantTerminal-Timestamp`. Deliveries retry on network errors, 429 and 5xx.
 
+## Smart alerts and Alert → Bracket (Phase 5)
+
+A smart alert is an English rule on one series of the `[alerts]` lake: *"alert me if BTC
+reclaims 68k with volume > 2x 20-bar average and funding is positive"*. The OMS compiles it
+itself (the Rust alert compiler through PyO3) into a tree of `and` / `or` / `not` / `sequence`
+nodes (`then … within N bars`), stores only the text, and evaluates the tree in three-valued
+logic every `interval_s` on bars newer than the last one it saw (unknown, such as a missing
+funding rate, never fires). `trigger = "edge"` fires when the rule turns true, `"every_bar"`
+on each bar where it holds; `cooldown_s` spaces fires by bar time.
+
+An alert may carry a bracket template (account, venue, symbol, side, quantity, market or limit
+entry, stop as a percentage or ATR multiple, targets as R multiples, trailing, `max_fires`). It
+is stored disarmed; arming is a separate call (one click in the workstation). When an armed
+alert fires, the OMS prices the bracket from the firing bar's close and submits it to its own
+engine with `order_id = alert-<alert>-<bar time>`, after committing the fire as `pending`, so a
+bar can never send twice and a crash never re-sends late (a pending action whose bracket the
+engine lacks is marked `abandoned`). Live venues need `[alerts] live_actions = true`; brackets
+with a `strategy_hash` still pass the graduation lock.
+
+Events go to `/v1/smart-alerts/events`, the WebSocket stream (`{"type": "smart_alert"}`), the
+signed webhook above (`webhook = true`) and Web Push (`push = true`). Web Push follows RFC 8291
+(aes128gcm payload encryption) and RFC 8292 (VAPID): create the key with
+`quantterminal-oms --vapid-keygen ~/.quantterminal/vapid.pem` (mode 600) and name it in
+`[alerts.push] vapid_key_file`; browsers subscribe through `/v1/push/subscriptions`.
+
+### MCP server
+
+`quantterminal-oms-mcp --url http://127.0.0.1:8710` exposes the OMS to Claude Code over its HTTP
+API (registered in the repository's `.mcp.json`): brackets, positions, previews, graduation
+status and smart alerts. It holds no venue keys, only the OMS token from `QT_OMS_TOKEN` or a
+mode-600 file named by `QT_OMS_TOKEN_FILE`. Every tool that could send an order refuses venues
+the OMS does not report as simulated unless the server runs with `--allow-live`.
+
 ## API
 
 | Method | Path | |
@@ -130,7 +163,15 @@ is never logged or echoed; with `webhook_secret_*` each POST carries
 | GET | `/v1/alerts/events` | Events of every alert (`after`, `limit`) |
 | GET / PATCH / DELETE | `/v1/alerts/{id}` | One alert with its plan and last matches; change; delete |
 | POST | `/v1/alerts/{id}/run`; GET `/v1/alerts/{id}/events` | Scan now; events of one alert |
-| WS | `/v1/stream` | Bracket updates and alert events |
+| POST | `/v1/smart-alerts/compile` | Compile an English rule to its tree (422 carries the error span) |
+| POST / GET | `/v1/smart-alerts` | Create a smart alert (`text`, `symbol`, `venue`, `timeframe`, `trigger`, `cooldown_s`, `interval_s`, `webhook`, `push`, optional `action`); list |
+| GET | `/v1/smart-alerts/events` | Events of every smart alert |
+| GET / PATCH / DELETE | `/v1/smart-alerts/{id}` | One alert; change; delete |
+| POST | `/v1/smart-alerts/{id}/arm`, `/run`; GET `/events` | Arm or disarm its bracket action; evaluate now; its events |
+| GET | `/v1/push/vapid` | The VAPID public key for `pushManager.subscribe` |
+| GET / POST / DELETE | `/v1/push/subscriptions` | Web Push subscriptions |
+| POST | `/v1/push/test` | Send a test notification to every subscription |
+| WS | `/v1/stream` | Bracket updates, screener alert and smart alert events |
 
 ## Tests
 

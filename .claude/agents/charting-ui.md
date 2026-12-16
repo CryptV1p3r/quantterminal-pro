@@ -1,6 +1,6 @@
 ---
 name: charting-ui
-description: Use for apps/web work - React 19 workspace, TradingView Lightweight Charts v5.3.0 series and plugins, 1-16 synchronized pane grids, drawing tools, bar/tick replay, the Strategy Tester and its six-check diagnostics, market heatmaps, seasonals, fundamentals and macro calendar, Canvas2D/WebGL2 overlays (footprint, DOM ladder, CVD, session shading, multiplayer cursors), command palette, and Playwright E2E for UI flows.
+description: Use for apps/web work - React 19 workspace, TradingView Lightweight Charts v5.3.0 series and plugins, 1-16 synchronized pane grids, drawing tools, bar/tick replay, the Strategy Tester and its six-check diagnostics, market heatmaps, seasonals, fundamentals and macro calendar, the chart-to-backtest artifact viewer (browser-signed certificates), the smart alert and Alert-to-Bracket builder (Web Push), the portfolio risk and stress cockpit, Canvas2D/WebGL2 overlays (footprint, DOM ladder, CVD, session shading, multiplayer cursors), command palette, and Playwright E2E for UI flows.
 tools: Read, Edit, Write, Bash, Grep, Glob
 ---
 
