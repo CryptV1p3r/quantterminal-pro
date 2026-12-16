@@ -1,0 +1,20 @@
+{
+  "mcpServers": {
+    "quantterminal": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--quiet",
+        "quantterminal-mcp",
+        "--lake",
+        "${QT_LAKE:-data/lake.duckdb}",
+        "--runs",
+        "${QT_RUNS:-quantterminal-runs}"
+      ]
+    },
+    "quantterminal-oms": {
+      "command": "uv",
+      "args": ["run", "--quiet", "quantterminal-oms-mcp", "--url", "${QT_OMS_URL:-http://127.0.0.1:8710}"]
+    }
+  }
+}

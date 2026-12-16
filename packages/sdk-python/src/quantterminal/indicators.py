@@ -47,7 +47,9 @@ class IndicatorSpec(TypedDict):
 
     id: str
     name: str
-    category: Literal["overlap", "trend", "momentum", "volatility", "volume", "statistic", "price"]
+    category: Literal[
+        "overlap", "trend", "momentum", "volatility", "volume", "statistic", "price", "pattern"
+    ]
     overlay: bool
     inputs: list[str]
     params: list[dict[str, Any]]

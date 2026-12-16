@@ -160,3 +160,59 @@ def test_module_entry_point(lake_file: Path, tmp_path: Path) -> None:
     )
     assert done.returncode == 0, done.stderr
     assert json.loads(done.stdout)["rows"] == 2
+
+
+def test_agent_writes_a_run_that_verify_accepts(
+    capsys: pytest.CaptureFixture[str],
+    candle_lake_file: Path,
+    tmp_path: Path,
+    signing_env: Path,
+) -> None:
+    out = tmp_path / "run"
+    code, summary, err = _run(
+        capsys,
+        "agent",
+        str(candle_lake_file),
+        "fetch BTC 1h data -> find bullish engulfing -> build a strategy with $1,000 capital",
+        "--out",
+        str(out),
+    )
+    assert code == 0, err
+    assert summary is not None
+    assert summary["bars"] == 3000
+    assert "certificate.json" in summary["files"]
+    certificate = json.loads((out / "certificate.json").read_text())
+
+    code, checked, err = _run(
+        capsys, "verify", str(out), "--trusted-key", certificate["public_key"], "--reproduce"
+    )
+    assert code == 0, err
+    assert checked is not None
+    assert checked["checks"] == [
+        "signature",
+        "snapshot_sha256",
+        "report_sha256",
+        "strategy_hash",
+        "reproduced",
+    ]
+    assert checked["key_id"] == summary["key_id"]
+
+    # A changed report, or a signer nobody trusts, fails with status 1.
+    (out / "validation.json").write_text((out / "validation.json").read_text() + " ")
+    code, _, err = _run(capsys, "verify", str(out))
+    assert code == 1
+    assert "validation.json is not the certified report" in err
+    code, _, err = _run(capsys, "verify", str(out), "--trusted-key", "AAAA")
+    assert code == 1
+    assert "not a trusted key" in err
+
+    code, _, err = _run(
+        capsys,
+        "agent",
+        str(candle_lake_file),
+        "fetch SOL 1h -> find hammer",
+        "--out",
+        str(tmp_path / "x"),
+    )
+    assert code == 1
+    assert "no instrument in the lake matches 'SOL'" in err

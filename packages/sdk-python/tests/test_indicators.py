@@ -20,11 +20,13 @@ OHLCV: dict[str, Any] = json.loads((FIXTURES / "ohlcv.json").read_text())
 NOT_IN_CATALOG = {"beta", "correl"}
 
 
-def reference_bars() -> pa.Table:
+def reference_bars(source: dict[str, Any] = OHLCV) -> pa.Table:
     return pa.table(
         {
-            "ts_open": pa.array(OHLCV["ts_open"], type=pa.timestamp("ms")),
-            **{name: pa.array(OHLCV[name], type=pa.float64()) for name in indicators.PRICE_COLUMNS},
+            "ts_open": pa.array(source["ts_open"], type=pa.timestamp("ms")),
+            **{
+                name: pa.array(source[name], type=pa.float64()) for name in indicators.PRICE_COLUMNS
+            },
         }
     )
 
@@ -50,9 +52,12 @@ def mismatches(label: str, actual: list[float], expected: list[float | None]) ->
     return out[:3]
 
 
-@pytest.mark.parametrize("file", ["talib.json", "definitional.json"])
+@pytest.mark.parametrize("file", ["talib.json", "definitional.json", "candles.json"])
 def test_reproduces_reference_values(file: str) -> None:
-    bars = reference_bars()
+    # candles.json carries its own gappy candles so that every candlestick pattern fires.
+    bars = reference_bars(
+        json.loads((FIXTURES / file).read_text()) if file == "candles.json" else OHLCV
+    )
     problems: list[str] = []
     for case in cases(file):
         label = f"{case['id']} {json.dumps(case['params'])}"

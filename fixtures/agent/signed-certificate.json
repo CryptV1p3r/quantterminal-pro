@@ -1,0 +1,14 @@
+{
+  "generator": "scripts/reference/signed_certificate.py",
+  "request": "fetch BTC 1h data -> find bullish engulfing -> build a strategy with $1,000 capital -> backtest",
+  "issued_at_ms": 1765000000000,
+  "candles": "fixtures/indicators/candles.json",
+  "certificate": {
+    "type": "quantterminal.signed-certificate",
+    "algorithm": "Ed25519",
+    "key_id": "af6e80497bb81d13",
+    "public_key": "4/U8Svcec5DNdtv2/DqmYoDh0VIsM+0+fYHsJtAt7GY=",
+    "payload": "{\"type\":\"quantterminal.validation-certificate\",\"version\":1,\"issued_at\":1765000000000,\"request\":\"fetch BTC 1h data -> find bullish engulfing -> build a strategy with $1,000 capital -> backtest\",\"data\":{\"symbol\":\"BTCUSDT\",\"venue\":\"binance\",\"asset_class\":\"CRYPTO\",\"timeframe\":\"1h\",\"bars\":3000,\"first_ts\":1733079600000,\"last_ts\":1743876000000,\"snapshot_file\":\"snapshot.parquet\",\"snapshot_sha256\":\"ed96d366dd81d74750ec2da789fa656487c9a373e7be45d88a8973e44fdd857d\"},\"strategy\":{\"name\":\"Bullish Engulfing on BTCUSDT 1h\",\"strategy_hash\":\"048ce6b953661bb0ebe0d8a5ffa95d803e939b8d07a16a5e49fdb25b7fd9c049\",\"params\":{\"stop_atr\":1.5,\"target_r\":2.0},\"initial_equity\":1000.0,\"periods_per_year\":8760.0,\"costs\":{\"fee_rate\":0.0005,\"spread_bps\":2.0,\"slippage_bps\":1.0,\"latency_bars\":0,\"latency_ms\":0}},\"backtest\":{\"trades\":78,\"total_return\":-0.36311040391080196,\"sharpe\":-1.1721346495006797,\"max_drawdown\":0.6279385306639658,\"final_equity\":636.889596089198},\"checks\":{\"walk_forward\":{\"passed\":true,\"metric\":\"walk_forward_efficiency\",\"value\":1.8836879193291742,\"threshold\":0.6},\"pbo\":{\"passed\":true,\"metric\":\"probability_of_overfitting\",\"value\":0.09533799533799533,\"threshold\":0.25},\"deflated_sharpe\":{\"passed\":false,\"metric\":\"deflated_sharpe_annualized\",\"value\":-4.072279471087162,\"threshold\":1.0},\"cost_stress\":{\"passed\":false,\"metric\":\"worst_gated_return\",\"value\":-0.6041346547395201,\"threshold\":0.0},\"sensitivity\":{\"passed\":false,\"metric\":\"worst_sharpe_drop\",\"value\":null,\"threshold\":0.4},\"monte_carlo\":{\"passed\":false,\"metric\":\"ruin_probability\",\"value\":0.5584,\"threshold\":0.01}},\"failed\":[\"deflated_sharpe\",\"cost_stress\",\"sensitivity\",\"monte_carlo\"],\"report_sha256\":\"c40533b89feaa72182ad3ca6db8bf43efe5bf2b1c43e3f45c64d0f73ebd82093\",\"passed\":false}",
+    "signature": "UOEG5x0KADMvdDXpaNBOU9KX53wnXiR8cKKAzzIvdOnjepYTB544cffQU5FuY9emyc1w7sNaV4hAsLMRrKVLBA=="
+  }
+}

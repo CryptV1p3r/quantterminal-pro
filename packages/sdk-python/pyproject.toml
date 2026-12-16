@@ -1,7 +1,7 @@
 [project]
 name = "quantterminal"
 version = "0.1.0"
-description = "QuantTerminal Pro Python SDK: canonical primitives, the local DuckDB data lake, Parquet/CSV/Arrow export, and the Rust indicator engine"
+description = "QuantTerminal Pro Python SDK: canonical primitives, the local DuckDB data lake, Parquet/CSV/Arrow export, the Rust quant engine, the chart-to-backtest pipeline and its MCP server"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
@@ -9,10 +9,13 @@ dependencies = [
     "duckdb>=1.2",
     "pyarrow>=18",
     "quantterminal-core==0.1.0",
+    "mcp>=2.3,<3",
+    "cryptography>=50",
 ]
 
 [project.scripts]
 quantterminal = "quantterminal.cli:main"
+quantterminal-mcp = "quantterminal.mcp_server:main"
 
 [tool.uv.sources]
 quantterminal-core = { workspace = true }

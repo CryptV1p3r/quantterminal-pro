@@ -9,6 +9,7 @@ dev = [
     "mypy>=1.15",
     "ruff>=0.9",
     "hypothesis>=6.170",
+    "http-ece>=1.2.2,<2",
 ]
 
 [tool.ruff]
@@ -30,7 +31,7 @@ files = [
 ]
 
 [[tool.mypy.overrides]]
-module = ["pyarrow", "pyarrow.*", "duckdb", "duckdb.*", "hyperliquid.*", "ccxt.*", "ib_async.*", "eventkit", "eventkit.*"]
+module = ["pyarrow", "pyarrow.*", "duckdb", "duckdb.*", "hyperliquid.*", "ccxt.*", "ib_async.*", "eventkit", "eventkit.*", "http_ece"]
 ignore_missing_imports = true
 
 [tool.ruff.lint.isort]
