@@ -1,5 +1,9 @@
 # Rust
 /target/
+crates/creator-modules/target/
+# Tauri desktop shell: build output and schemas tauri-build regenerates on every build
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/
 
 # Node
 node_modules/

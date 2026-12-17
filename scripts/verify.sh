@@ -5,15 +5,20 @@
 #   QT_SKIP_E2E=1 bash scripts/verify.sh   # skip Playwright (no Chrome available)
 #
 # Gates: rustfmt, clippy (-D warnings), cargo check --release, cargo test, wasm32 build check,
-# indicator, quant-check and order flow reference fixtures reproducible from TA-Lib / NumPy /
-# SciPy / plain Python, ruff, mypy --strict, pytest (incl. the
+# sample marketplace modules (fmt, clippy, byte-identical rebuild), indicator, quant-check,
+# order flow, risk and social reference fixtures reproducible from TA-Lib / NumPy / SciPy /
+# plain Python, ruff, mypy --strict, pytest (incl. the
 # PyO3 indicator engine against the references, Rust<->DuckDB Parquet and TypeScript<->Python
 # interchange round trips), wasm-bindgen build, napi-rs addon build, tsc --noEmit, vitest (incl.
 # WASM and native-addon parity with the references and with each other, and the TypeScript
 # lake), pinned DuckDB-WASM extensions, vite build, Playwright E2E (incl. the browser lake: OPFS
 # persistence, offline extensions, CSV/Parquet/Arrow downloads and imports), and the Phase 2
 # OMS: pytest over the bracket engine, every venue adapter, the API and the Python <-> TypeScript
-# dYdX daemon integration, plus the daemon's tsc and vitest (in the pnpm -r steps).
+# dYdX daemon integration, plus the daemon's tsc and vitest (in the pnpm -r steps). Phase 6 adds
+# the Tauri v2 desktop shell (fmt, clippy, a release build that embeds the web app, and a
+# WebDriver smoke test under xvfb), Playwright specs for multiplayer rooms, the social ledger,
+# the marketplace and copy trading, the mobile workstation and offline PWA mode, and the
+# self-test of the local launcher (scripts/start.sh).
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -40,12 +45,26 @@ cargo test --workspace
 step "Rust: wasm32 build check (browser feature set)"
 cargo check -p quant-core --target wasm32-unknown-unknown --no-default-features --features wasm
 
+# The sample marketplace modules are a separate no_std workspace built for wasm32 only.
+step "Creator modules: fmt, clippy (wasm32), reproducible build"
+cargo fmt --manifest-path crates/creator-modules/Cargo.toml --all --check
+cargo clippy --manifest-path crates/creator-modules/Cargo.toml --target wasm32-unknown-unknown -- -D warnings
+bash scripts/build-creator-modules.sh
+
+# The desktop shell is its own Cargo workspace (Tauri pulls in WebKitGTK on Linux). Without the
+# custom-protocol feature it builds the dev configuration, which does not need apps/web/dist.
+step "Desktop shell (Tauri v2): fmt, clippy"
+cargo fmt --manifest-path apps/desktop/src-tauri/Cargo.toml --all --check
+cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+
 step "Reference fixtures: regenerate and require no diff"
 uv run --quiet scripts/reference/indicator_fixtures.py
 uv run --quiet scripts/reference/quant_fixtures.py
 uv run --quiet scripts/reference/orderflow_fixtures.py
 uv run --quiet scripts/reference/risk_fixtures.py
-git diff --exit-code -- fixtures/indicators fixtures/quant fixtures/orderflow fixtures/risk
+uv run --quiet scripts/reference/social_fixtures.py
+git diff --exit-code -- fixtures/indicators fixtures/quant fixtures/orderflow fixtures/risk \
+  fixtures/social fixtures/marketplace
 test -z "$(git ls-files --others --exclude-standard fixtures)"
 
 step "Python: sync"
@@ -88,11 +107,29 @@ bash scripts/fetch-duckdb-extensions.sh
 step "Web: production build"
 pnpm --filter @quantterminal/web build
 
+step "Desktop shell: release build embedding the web app"
+cargo build --release --features tauri/custom-protocol \
+  --manifest-path apps/desktop/src-tauri/Cargo.toml
+
 if [[ "${QT_SKIP_E2E:-0}" == "1" ]]; then
-  step "Web: Playwright E2E skipped (QT_SKIP_E2E=1)"
+  step "E2E skipped (QT_SKIP_E2E=1): Playwright, desktop smoke test, launcher self-test"
 else
   step "Web: Playwright E2E"
   pnpm --filter @quantterminal/web e2e
+
+  step "Desktop shell: WebDriver smoke test (offline bundle, WASM backtest, lake persistence)"
+  if [[ -n "${DISPLAY:-}" ]]; then
+    node apps/desktop/e2e/smoke.ts
+  else
+    xvfb-run -a node apps/desktop/e2e/smoke.ts
+  fi
+
+  # The launcher writes its token, configuration and databases into a fresh home on spare ports.
+  step "Launcher: scripts/start.sh --self-test (OMS, web workstation, both MCP servers)"
+  launcher_home="$(mktemp -d)"
+  QT_HOME="$launcher_home" QT_OMS_PORT=18710 QT_WEB_PORT=14173 QT_MCP_PORT=18711 \
+    QT_OMS_MCP_PORT=18712 bash scripts/start.sh --self-test
+  rm -rf "$launcher_home"
 fi
 
 printf '\n\033[1;32mAll gates passed in %s\033[0m\n' "$ROOT"
