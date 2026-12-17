@@ -35,7 +35,11 @@ export interface Anchor {
   price: number;
 }
 
-/** One drawing. `instrument` (`symbol@venue`) lets synchronized panes share it. */
+/**
+ * One drawing. `instrument` (`symbol@venue`) lets synchronized panes share it. `room` marks a
+ * drawing of a multiplayer chart room: it lives in the room's shared document, not in this
+ * browser's workspace.
+ */
 export interface Drawing {
   id: string;
   kind: DrawingKind;
@@ -43,6 +47,7 @@ export interface Drawing {
   paneId: string;
   instrument: string;
   text?: string;
+  room?: string;
 }
 
 /** Fibonacci retracement ratios. */

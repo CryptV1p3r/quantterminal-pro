@@ -1,6 +1,9 @@
 import { screenerCompile } from '@quantterminal/quant-wasm';
 import { runScreen, type LakeEngine } from '@quantterminal/sdk';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type * as Y from 'yjs';
+
+import { MapSync } from '../collab/drawingSync.ts';
 
 import {
   ALERTS_KEY,
@@ -46,9 +49,16 @@ export interface ScreenerAlerts {
 /**
  * Background screener alerts for the whole workstation: they keep scanning while the screener
  * panel is closed, for as long as the page is open. Definitions (query, options, interval) are
- * kept in local storage; matches and events live in memory. `onEvent` hears every event.
+ * kept in local storage and, with `shared` (the offline workspace's `alerts` map), in the
+ * workspace document, so alerts made offline on any device merge on reconnect. Matches and
+ * events live in memory. `onEvent` hears every event.
  */
-export function useScreenerAlerts(engine: LakeEngine | null, coreReady: boolean, onEvent: (event: LocalAlertEvent) => void): ScreenerAlerts {
+export function useScreenerAlerts(
+  engine: LakeEngine | null,
+  coreReady: boolean,
+  onEvent: (event: LocalAlertEvent) => void,
+  shared: Y.Map<unknown> | null = null,
+): ScreenerAlerts {
   const [alerts, setAlerts] = useState<LocalAlert[]>(loadAlerts);
   const [states, setStates] = useState<ReadonlyMap<string, AlertState>>(new Map());
   const [events, setEvents] = useState<LocalAlertEvent[]>([]);
@@ -65,6 +75,35 @@ export function useScreenerAlerts(engine: LakeEngine | null, coreReady: boolean,
       // Storage unavailable: the alerts last for this page only.
     }
   }, [alerts]);
+
+  const binding = useRef<MapSync<LocalAlert, LocalAlert> | null>(null);
+  useEffect(() => {
+    if (shared === null) return undefined;
+    const sync = new MapSync<LocalAlert, LocalAlert>(shared, {
+      select: () => true,
+      store: (a) => a,
+      // Stored definitions go through the same checks as local storage.
+      parse: (id, value) => readAlerts(JSON.stringify([value])).find((a) => a.id === id) ?? null,
+      materialize: (a) => a,
+      apply: (change) =>
+        setAlerts((list) => {
+          const removed = new Set(change.remove);
+          const incoming = new Map(change.upsert.map((a) => [a.id, a]));
+          const next = list.filter((a) => !removed.has(a.id)).map((a) => incoming.get(a.id) ?? a);
+          for (const a of change.upsert) if (!next.some((x) => x.id === a.id)) next.push(a);
+          return next.slice(0, MAX_ALERTS);
+        }),
+      writable: () => true,
+    });
+    sync.pull();
+    sync.push(live.current.alerts);
+    binding.current = sync;
+    return () => {
+      sync.destroy();
+      binding.current = null;
+    };
+  }, [shared]);
+  useEffect(() => binding.current?.push(alerts), [alerts]);
 
   const scan = useCallback(
     async (alert: LocalAlert, lake: LakeEngine): Promise<ScanOutcome> => {

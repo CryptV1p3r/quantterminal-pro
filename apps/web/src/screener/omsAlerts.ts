@@ -49,6 +49,8 @@ export interface OmsAlertEvent {
 export class OmsError extends Error {
   readonly status: number;
   readonly span: [number, number] | null;
+  /** The parsed response body, when the OMS sent one. */
+  body: unknown = null;
 
   constructor(message: string, status: number, span: [number, number] | null = null) {
     super(message);
@@ -121,7 +123,11 @@ export async function omsRequest<T>(conn: OmsConnection, method: string, path: s
   } catch {
     parsed = null;
   }
-  if (!response.ok) throw omsError(response.status, parsed);
+  if (!response.ok) {
+    const error = omsError(response.status, parsed);
+    error.body = parsed;
+    throw error;
+  }
   return parsed as T;
 }
 

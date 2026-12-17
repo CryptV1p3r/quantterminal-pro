@@ -30,15 +30,24 @@ import { ReplayPanel } from './replay/ReplayPanel.tsx';
 import { eventText, type LocalAlertEvent } from './screener/alerts.ts';
 import type { OmsConnection } from './screener/omsAlerts.ts';
 import { AgentPanel } from './agent/AgentPanel.tsx';
+import { CollabPanel } from './collab/CollabPanel.tsx';
+import { useCollab } from './collab/useCollab.ts';
+import { MobileWorkstation } from './mobile/MobileWorkstation.tsx';
+import { useMobile } from './mobile/useMobile.ts';
+import { useOfflineWorkspace } from './offline/useOfflineWorkspace.ts';
+import { WorkspacePanel } from './offline/WorkspacePanel.tsx';
 import { SmartAlertPanel } from './alerts/SmartAlertPanel.tsx';
 import { RiskPanel } from './risk/RiskPanel.tsx';
 import type { BarSource } from './risk/portfolio.ts';
 import { ScreenerPanel } from './screener/ScreenerPanel.tsx';
 import { useScreenerAlerts } from './screener/useScreenerAlerts.ts';
 import { useReplay } from './replay/useReplay.ts';
+import { registerServiceWorker, serviceWorkerAvailable } from './pwa.ts';
 import { AlertTracker, NO_PANE_SESSIONS, paneSessions, type FiredAlert, type PaneSessions } from './sessions/compute.ts';
 import { STORAGE_KEY as SESSIONS_KEY, allTemplates, readSetup, type SessionSetup } from './sessions/model.ts';
 import { SessionsPanel } from './sessions/SessionsPanel.tsx';
+import { SocialPanel } from './social/SocialPanel.tsx';
+import { MarketplacePanel } from './marketplace/MarketplacePanel.tsx';
 import { StrategyTester } from './tester/StrategyTester.tsx';
 import { SeriesCatalog } from './workspace/catalog.ts';
 import { ChartGrid } from './workspace/ChartGrid.tsx';
@@ -136,6 +145,10 @@ const PANELS = [
   { id: 'agent', label: 'Chart → backtest' },
   { id: 'alerts', label: 'Smart alerts' },
   { id: 'risk', label: 'Risk cockpit' },
+  { id: 'collab', label: 'Multiplayer' },
+  { id: 'social', label: 'Social ledger' },
+  { id: 'market', label: 'Marketplace' },
+  { id: 'workspace', label: 'Offline & sync' },
 ] as const;
 type PanelId = (typeof PANELS)[number]['id'];
 
@@ -229,6 +242,7 @@ export function App() {
   const [alertToast, setAlertToast] = useState<{ text: string; panel: PanelId; key: string } | null>(null);
   const [screenerOms, setScreenerOms] = useState<OmsConnection>({ url: 'http://127.0.0.1:8710', token: '' });
   const alertTracker = useRef(new AlertTracker());
+  const mobile = useMobile();
   const trackedSetup = useRef(sessionSetup);
 
   useEffect(() => {
@@ -266,6 +280,13 @@ export function App() {
     };
   }, []);
 
+  // Offline-first: once the Rust/WASM core and the lake have loaded, the service worker caches
+  // the build (about 50 MB), so its downloads never compete with the page's first load.
+  const startupDone = core.status !== 'loading' && lakeState.status !== 'opening';
+  useEffect(() => {
+    if (startupDone && serviceWorkerAvailable()) registerServiceWorker().catch((e: unknown) => console.warn('service worker:', e));
+  }, [startupDone]);
+
   const openedLake = lakeState.status === 'ready' ? lakeState.lake : null;
   const lakePersistent = lakeState.status === 'ready' && lakeState.persistent;
   useEffect(() => {
@@ -286,7 +307,6 @@ export function App() {
     (event: LocalAlertEvent) => setAlertToast({ text: eventText(event), panel: 'screener', key: `screener:${event.seq}` }),
     [],
   );
-  const screenerAlerts = useScreenerAlerts(openedLake?.engine ?? null, core.status === 'ready', onScreenerEvent);
   const onLakeWritten = useCallback(() => {
     if (openedLake !== null && lakePersistent) void openedLake.checkpoint();
   }, [openedLake, lakePersistent]);
@@ -417,16 +437,23 @@ export function App() {
     [lakeState],
   );
 
+  const timeframesOf = useCallback((instrument: string) => seriesCatalog.timeframes(instrument), [seriesCatalog]);
+  const collab = useCollab({ oms: screenerOms, hub, drawings: workspace.drawings, panes, dispatch, timeframes: timeframesOf });
+  const { roomFor, canEdit } = collab;
+  const offline = useOfflineWorkspace({ drawings: workspace.drawings, dispatch, oms: screenerOms, me: collab.me });
+  const screenerAlerts = useScreenerAlerts(openedLake?.engine ?? null, core.status === 'ready', onScreenerEvent, offline.loaded ? (offline.workspace?.alerts ?? null) : null);
+
   const createDrawing = useCallback(
     (paneIndex: number, drawing: NewDrawing) => {
       const pane = workspace.panes[paneIndex];
       if (pane === undefined || pane.instrument === null) return;
+      const room = roomFor(pane.id);
       dispatch({
         type: 'draw',
-        drawing: { ...drawing, id: crypto.randomUUID(), paneId: pane.id, instrument: pane.instrument },
+        drawing: { ...drawing, id: crypto.randomUUID(), paneId: pane.id, instrument: pane.instrument, ...(room === undefined ? {} : { room }) },
       });
     },
-    [workspace.panes],
+    [workspace.panes, roomFor],
   );
 
   useEffect(() => {
@@ -439,7 +466,8 @@ export function App() {
       if (isTyping(event.target)) return;
       if ((event.key === 'Delete' || event.key === 'Backspace') && workspace.selectedDrawing !== null) {
         event.preventDefault();
-        dispatch({ type: 'delete-drawing', id: workspace.selectedDrawing });
+        const selected = workspace.drawings.find((d) => d.id === workspace.selectedDrawing);
+        if (selected === undefined || canEdit(selected)) dispatch({ type: 'delete-drawing', id: workspace.selectedDrawing });
       } else if (event.key === 'Escape') {
         dispatch({ type: 'tool', tool: null });
         dispatch({ type: 'select-drawing', id: null });
@@ -447,7 +475,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [workspace.selectedDrawing]);
+  }, [workspace.selectedDrawing, workspace.drawings, canEdit]);
 
   const commands = useMemo((): Command[] => {
     const list: Command[] = [];
@@ -609,6 +637,22 @@ export function App() {
     } catch (error) {
       setLakeError(message(error));
     }
+  }
+
+  if (mobile) {
+    return (
+      <MobileWorkstation
+        series={result.series}
+        catalog={indicatorSpecs}
+        indicatorsFor={(bars, ids) => (indicatorSpecs === null ? [] : computeIndicators(indicatorSpecs, bars, ids).indicators)}
+        drawings={workspace.drawings}
+        onFile={onFile}
+        status={active ? `${result.series.length} series · ${lakeState.status === 'ready' && lakeState.persistent ? 'saved on this device' : 'in memory'}` : 'No data loaded'}
+        offline={!offline.online}
+        oms={screenerOms}
+        onOms={setScreenerOms}
+      />
+    );
   }
 
   return (
@@ -815,14 +859,21 @@ export function App() {
                   {...(replaying === null ? {} : { priceLines: replaying.priceLines })}
                   drawings={drawingsForPane(workspace, pane)}
                   selectedDrawing={workspace.selectedDrawing}
-                  tool={i === workspace.active ? workspace.tool : null}
+                  tool={i === workspace.active && !collab.readOnly(pane.id) ? workspace.tool : null}
                   hub={hub}
                   active={i === workspace.active}
                   syncDateRange={workspace.sync.dateRange}
                   onActivate={() => dispatch({ type: 'activate', pane: i })}
                   onDrawingCreate={(drawing) => createDrawing(i, drawing)}
-                  onDrawingChange={(drawing) => dispatch({ type: 'update-drawing', drawing })}
+                  onDrawingChange={(drawing) => canEdit(drawing) && dispatch({ type: 'update-drawing', drawing })}
                   onDrawingSelect={(id) => dispatch({ type: 'select-drawing', id })}
+                  collab={collab.sceneFor(pane)}
+                  pickMode={collab.pickMode && pane.id === collab.roomPaneId}
+                  onPick={collab.pick}
+                  onPinSelect={(id) => {
+                    collab.selectThread(id);
+                    setPanel('collab');
+                  }}
                 />
               );
             }}
@@ -832,7 +883,7 @@ export function App() {
       {panel !== null && (
         <section
           data-testid="dock"
-          className={`${panel === 'orderflow' ? 'h-[64vh] overflow-hidden' : panel === 'sessions' ? 'h-[40vh] overflow-hidden' : panel === 'screener' ? 'h-[58vh] overflow-hidden' : panel === 'agent' ? 'h-[70vh] overflow-hidden' : panel === 'alerts' ? 'h-[60vh] overflow-hidden' : panel === 'risk' ? 'h-[72vh] overflow-hidden' : 'h-[46vh] overflow-auto'} min-h-48 shrink-0 border-t border-panel-edge bg-panel-raised`}
+          className={`${panel === 'orderflow' ? 'h-[64vh] overflow-hidden' : panel === 'sessions' ? 'h-[40vh] overflow-hidden' : panel === 'screener' ? 'h-[58vh] overflow-hidden' : panel === 'agent' ? 'h-[70vh] overflow-hidden' : panel === 'alerts' ? 'h-[60vh] overflow-hidden' : panel === 'risk' ? 'h-[72vh] overflow-hidden' : panel === 'collab' || panel === 'workspace' ? 'h-[44vh] overflow-hidden' : panel === 'social' || panel === 'market' ? 'h-[56vh] overflow-hidden' : 'h-[46vh] overflow-auto'} min-h-48 shrink-0 border-t border-panel-edge bg-panel-raised`}
         >
           {panel === 'tester' && (
             <StrategyTester
@@ -914,6 +965,29 @@ export function App() {
               oms={screenerOms}
               onOms={setScreenerOms}
               onSelect={(instrument) => dispatch({ type: 'series', pane: workspace.active, instrument })}
+            />
+          )}
+          {panel === 'workspace' && (
+            <WorkspacePanel
+              offline={offline}
+              collab={collab}
+              oms={screenerOms}
+              onOms={setScreenerOms}
+              symbol={active?.bars[0]?.symbol ?? null}
+              lastPrice={active?.bars.at(-1)?.close ?? null}
+              drawingCount={workspace.drawings.filter((d) => d.room === undefined).length}
+              alertCount={screenerAlerts.alerts.length}
+            />
+          )}
+          {panel === 'collab' && <CollabPanel collab={collab} oms={screenerOms} onOms={setScreenerOms} activePane={activePane ?? null} />}
+          {panel === 'social' && <SocialPanel oms={screenerOms} onOms={setScreenerOms} me={collab.me} onConnect={collab.connect} />}
+          {panel === 'market' && (
+            <MarketplacePanel
+              oms={screenerOms}
+              onOms={setScreenerOms}
+              me={collab.me}
+              onConnect={collab.connect}
+              defaults={active?.bars[0] === undefined ? null : { symbol: active.bars[0].symbol, venue: active.bars[0].venue, timeframe: active.bars[0].timeframe }}
             />
           )}
           {panel === 'orderflow' && <OrderFlowPanel lake={openedLake} coreReady={core.status === 'ready'} onWritten={onLakeWritten} />}

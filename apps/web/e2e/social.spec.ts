@@ -1,0 +1,156 @@
+import { type Browser, expect, type Page, test } from '@playwright/test';
+
+import { SCREENSHOT_DIR } from './fixtures.ts';
+import { type Oms, type OmsUser, startOms } from './oms.ts';
+
+/**
+ * The accountability feed on a real OMS: a call is published from a live paper bracket, the
+ * spam and pump-and-dump screen blocks hype, hindsight calls are refused, the OMS resolves the
+ * call when the bracket closes (realized R, reputation), and every reader verifies the signed,
+ * hash-chained ledger in the browser against the attestation key it pinned.
+ */
+
+const SYMBOL = 'BTCUSDT';
+const PUMP = 'GUARANTEED 100X MOON!!! 🚀🚀🚀 buy now before it is too late, join my telegram for VIP signals!!!';
+
+let oms: Oms;
+let alice: OmsUser;
+let bob: OmsUser;
+
+test.beforeAll(async () => {
+  test.setTimeout(120_000);
+  oms = await startOms({ name: 'social', instruments: [SYMBOL], extra: ['[social]', 'max_fill_age_s = 2'] });
+  alice = await oms.user('alice', ['alice-paper']);
+  bob = await oms.user('bob', ['bob-paper']);
+  await oms.book(SYMBOL, [[99.5, 5]], [[100.5, 5]]);
+});
+
+test.afterAll(async () => {
+  await oms?.stop();
+});
+
+const TARGETS = [
+  { target_price: 110, qty_fraction: 0.5 },
+  { target_price: 120, qty_fraction: 0.5 },
+];
+
+/** A long paper bracket of Alice's: entry 100, stop 95, targets 110 and 120 by default. */
+async function bracket(orderId: string, qty = 1, targets = TARGETS): Promise<void> {
+  await oms.request(
+    'POST',
+    '/v1/brackets',
+    {
+      order_id: orderId,
+      account_id: 'alice-paper',
+      venue: 'paper',
+      symbol: SYMBOL,
+      side: 'BUY',
+      entry_type: 'LIMIT',
+      entry_price: 100,
+      qty,
+      take_profit_legs: targets,
+      stop_loss_leg: { stop_price: 95 },
+    },
+    alice.token,
+  );
+}
+
+async function state(orderId: string): Promise<{ state: string; terminal: boolean; position: number }> {
+  return oms.request('GET', `/v1/brackets/${orderId}`, undefined, alice.token);
+}
+
+async function feed(browser: Browser, who: OmsUser): Promise<Page> {
+  const context = await browser.newContext({ viewport: { width: 1600, height: 1100 } });
+  const page = await context.newPage();
+  await page.goto('/');
+  await page.getByTestId('panel-social').click();
+  await page.getByTestId('social-oms-url').fill(oms.url);
+  await page.getByTestId('social-oms-token').fill(who.token);
+  await page.getByTestId('social-connect').click();
+  await expect(page.getByTestId('social-me')).toContainText(who.name);
+  // The browser pins the OMS's Ed25519 attestation key on sign-in.
+  await expect(page.getByTestId('ledger-key')).toHaveAttribute('data-key-id', /^[0-9a-f]{16}$/);
+  return page;
+}
+
+test('publishes calls linked to paper brackets, screens hype, resolves them and verifies the ledger', async ({ browser }) => {
+  test.setTimeout(150_000);
+  await bracket('call-1');
+  await bracket('pump-1', 1, [{ target_price: 400, qty_fraction: 1 }]);
+  await bracket('shill-1');
+  const a = await feed(browser, alice);
+
+  // Screen, then publish a call on a live (unfilled) bracket.
+  await a.getByTestId('social-bracket').selectOption('call-1');
+  await a.getByTestId('social-text').fill('Reclaim of the weekly open; invalid under 95, targets 110 and 120.');
+  await a.getByTestId('social-screen').click();
+  await expect(a.getByTestId('social-screen-report')).toHaveAttribute('data-verdict', 'publish');
+  await a.getByTestId('social-publish').click();
+  const call = a.locator('[data-testid="social-signal"][data-order="call-1"]');
+  await expect(call).toHaveAttribute('data-status', 'open');
+  await expect(call).toHaveAttribute('data-flagged', 'false');
+
+  // One call per ticket: the same bracket cannot back a second (or rewritten) call.
+  await a.getByTestId('social-bracket').selectOption('call-1');
+  await a.getByTestId('social-text').fill('Same trade, better story.');
+  await a.getByTestId('social-publish').click();
+  await expect(a.getByTestId('social-error')).toContainText('already backs a call');
+
+  // Pump-and-dump hype on a 4x target is blocked before it reaches the feed, with the reasons.
+  await a.getByTestId('social-bracket').selectOption('pump-1');
+  await a.getByTestId('social-text').fill(PUMP);
+  await a.getByTestId('social-publish').click();
+  await expect(a.getByTestId('social-screen-report')).toHaveAttribute('data-verdict', 'block');
+  await expect(a.locator('[data-testid="screen-finding"][data-code="EXTREME_TARGET"]')).toBeVisible();
+  await expect(a.getByTestId('social-error')).toContainText('spam and pump-and-dump screen');
+  await expect(a.locator('[data-testid="social-signal"][data-order="pump-1"]')).toHaveCount(0);
+  // The same words on a sane target are published, but flagged for every reader.
+  await a.getByTestId('social-bracket').selectOption('shill-1');
+  await a.getByTestId('social-text').fill(PUMP);
+  await a.getByTestId('social-screen').click();
+  await expect(a.getByTestId('social-screen-report')).toHaveAttribute('data-verdict', 'flag');
+  await a.getByTestId('social-publish').click();
+  await expect(a.locator('[data-testid="social-signal"][data-order="shill-1"]')).toHaveAttribute('data-flagged', 'true');
+
+  // Hindsight: a bracket that filled earlier than the window cannot be published any more.
+  await bracket('late-1', 0.5);
+  await oms.book(SYMBOL, [[99.5, 5]], [[100, 5]]);
+  await expect.poll(async () => (await state('late-1')).position).toBe(0.5);
+  await expect.poll(async () => (await state('call-1')).position).toBe(1);
+  await a.waitForTimeout(2_500);
+  await a.getByTestId('social-connect').click();
+  await a.getByTestId('social-bracket').selectOption('late-1');
+  await a.getByTestId('social-text').fill('Called it: long from 100.');
+  await a.getByTestId('social-publish').click();
+  await expect(a.getByTestId('social-error')).toContainText('calls are published before or as they fill');
+  await expect(a.locator('[data-testid="social-signal"][data-order="late-1"]')).toHaveCount(0);
+
+  // The market runs through both targets: the OMS resolves the call from its own fills.
+  await oms.book(SYMBOL, [[110, 5]], [[110.5, 5]]);
+  await oms.book(SYMBOL, [[120, 5]], [[120.5, 5]]);
+  await expect.poll(async () => (await state('call-1')).terminal).toBe(true);
+  await expect.poll(async () => (await state('shill-1')).terminal).toBe(true);
+  await expect(call).toHaveAttribute('data-status', 'resolved', { timeout: 15_000 });
+  // +10 and +20 on half each, against a 5-point risk: 3 R less fees.
+  const r = Number(await call.getByTestId('signal-outcome').getAttribute('data-r'));
+  expect(r).toBeGreaterThan(2.9);
+  expect(r).toBeLessThan(3.0);
+  const author = a.locator(`[data-testid="social-author"][data-author="${alice.id}"]`);
+  await expect(author).toBeVisible();
+  expect(Number(await author.getAttribute('data-score'))).toBeGreaterThan(50);
+
+  // Any reader re-verifies the whole chain (hashes, links, signatures) against the pinned key.
+  const b = await feed(browser, bob);
+  const seen = b.locator('[data-testid="social-signal"][data-order="call-1"]');
+  await expect(seen).toHaveAttribute('data-status', 'resolved');
+  await expect(seen).toContainText('alice');
+  for (const page of [a, b]) {
+    await page.getByTestId('ledger-verify').click();
+    await expect(page.getByTestId('ledger-check')).toHaveAttribute('data-ok', 'true');
+    // Two publishes and two resolutions; refused calls never reach the ledger.
+    await expect(page.getByTestId('ledger-check')).toHaveAttribute('data-entries', '4');
+  }
+  await a.screenshot({ path: `${SCREENSHOT_DIR}/social-ledger.png` });
+  await a.context().close();
+  await b.context().close();
+});

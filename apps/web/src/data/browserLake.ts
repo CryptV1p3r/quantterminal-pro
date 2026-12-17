@@ -1,7 +1,9 @@
 /**
  * Opens the browser data lake: DuckDB-WASM in a worker, persisted in the Origin Private File
  * System, with the json/parquet extensions served by this app (see
- * `scripts/fetch-duckdb-extensions.sh`) so it works offline.
+ * `scripts/fetch-duckdb-extensions.sh`) so it works offline. Where the WebView has no OPFS at
+ * all (WebKitGTK in the Linux desktop shell), the lake runs in memory and is saved to IndexedDB
+ * snapshots instead (`snapshot.ts`).
  */
 
 import * as duckdb from '@duckdb/duckdb-wasm';
@@ -9,6 +11,8 @@ import wasmUrl from '@duckdb/duckdb-wasm/dist/duckdb-base.wasm?url';
 import workerUrl from '@duckdb/duckdb-wasm/dist/duckdb-browser-base.worker.js?url';
 import { DataLake } from '@quantterminal/sdk';
 import { wasmEngine } from '@quantterminal/sdk/duckdb-wasm';
+
+import { indexedDbAvailable, restoreSnapshot, snapshotting } from './snapshot.ts';
 
 export const LAKE_PATH = 'opfs://quantterminal.duckdb';
 
@@ -45,8 +49,19 @@ async function open(): Promise<BrowserLake> {
   const notice = await openFile(db);
   if (notice !== null) await db.open({});
   const extensionRepository = new URL(`${import.meta.env.BASE_URL}duckdb-extensions`, window.location.origin).href;
-  const lake = await DataLake.open(await wasmEngine(db, { extensionRepository }));
+  const engine = await wasmEngine(db, { extensionRepository });
+  if (notice !== null && !opfsAvailable() && indexedDbAvailable()) {
+    // No OPFS in this WebView (not merely a file held by another tab): IndexedDB snapshots.
+    await restoreSnapshot(engine);
+    const saved = await snapshotting(db, engine, (error) => console.error('lake snapshot failed', error));
+    return { lake: await DataLake.open(saved.engine), persistent: true, notice: 'saved as IndexedDB snapshots: this WebView has no Origin Private File System' };
+  }
+  const lake = await DataLake.open(engine);
   return { lake, persistent: notice === null, notice };
+}
+
+function opfsAvailable(): boolean {
+  return typeof navigator !== 'undefined' && typeof navigator.storage?.getDirectory === 'function';
 }
 
 /** Opens the OPFS database file; returns why it could not be opened, or null. */

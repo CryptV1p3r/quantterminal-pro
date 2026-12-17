@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import type { Plugin } from 'vite';
+import { VitePWA } from 'vite-plugin-pwa';
 import { defineConfig } from 'vitest/config';
 
 /** The Pyodide runtime files the Strategy Tester's Python tab loads (about 13 MB, served locally). */
@@ -44,8 +45,48 @@ function pyodideAssets(): Plugin {
   };
 }
 
+/**
+ * The installable, offline-first PWA: `manifest.webmanifest` and the service worker built from
+ * `src/sw.ts`, with every built asset precached (the app shell, the Rust/WASM core, DuckDB-WASM
+ * and its extensions: about 45 MB, so the workstation opens with the network off). Pyodide and
+ * source maps are left out of the precache. The page registers the worker itself
+ * (`src/pwa.ts`).
+ */
+const pwa = VitePWA({
+  strategies: 'injectManifest',
+  srcDir: 'src',
+  filename: 'sw.ts',
+  injectRegister: false,
+  manifestFilename: 'manifest.webmanifest',
+  manifest: {
+    id: '/',
+    name: 'QuantTerminal Pro',
+    short_name: 'QuantTerminal',
+    description: 'Local-first quantitative trading workstation: charts, order flow, backtests and the six quant checks, offline.',
+    start_url: '/',
+    scope: '/',
+    display: 'standalone',
+    orientation: 'any',
+    background_color: '#0f141a',
+    theme_color: '#0f141a',
+    categories: ['finance', 'productivity'],
+    icons: [
+      { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' },
+      { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' },
+      { src: '/icons/icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+    ],
+  },
+  injectManifest: {
+    rollupFormat: 'iife',
+    globPatterns: ['**/*.{js,mjs,css,html,wasm,json,png,svg,webmanifest}'],
+    globIgnores: ['**/*.map', 'pyodide/**'],
+    maximumFileSizeToCacheInBytes: 64 * 1024 * 1024,
+  },
+  devOptions: { enabled: false },
+});
+
 export default defineConfig({
-  plugins: [react(), tailwindcss(), pyodideAssets()],
+  plugins: [react(), tailwindcss(), pyodideAssets(), pwa],
   build: {
     target: 'es2023',
     sourcemap: true,
