@@ -27,8 +27,15 @@ from __future__ import annotations
 import itertools
 import json
 import math
+import os
 from pathlib import Path
 from typing import Any
+
+# OpenBLAS picks its kernels by CPU (AVX-512 here, AVX2 on most CI runners) and they round
+# differently in the last bits. Pin the AVX2 (Haswell) kernels on one thread, before NumPy loads
+# OpenBLAS, so every x86-64 machine writes the same bytes.
+os.environ["OPENBLAS_CORETYPE"] = "Haswell"
+os.environ["OPENBLAS_NUM_THREADS"] = "1"
 
 import numpy as np
 from scipy import stats

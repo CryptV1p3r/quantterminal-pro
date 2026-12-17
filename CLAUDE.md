@@ -276,6 +276,10 @@ y-indexeddb 9.0, pycrdt 0.14 (server), vite-plugin-pwa 2.0 + workbox 7.4, CodeMi
 * Risk: the Monte Carlo draws use the same xoshiro256** streams in Rust and the NumPy reference,
   so the browser cockpit reproduces `fixtures/risk/risk.json` to 1e-9 (the E2E checks every VaR
   and ES cell). Factors are orthogonalized in order (SPY, QQQ beyond SPY, BTC beyond both).
+* OpenBLAS (bundled with NumPy) picks kernels by CPU, and AVX-512 and AVX2 kernels differ in the
+  last bits: the risk fixture regenerated on an AVX2 CI runner did not match one written on an
+  AVX-512 machine. `quant_fixtures.py` and `risk_fixtures.py` set `OPENBLAS_CORETYPE=Haswell`
+  and one thread before importing NumPy, so every x86-64 machine writes the same bytes.
 * Screener scan cost is the `g` stage's `arg_max(x, ts_open, N)` heaps (one per series; the
   420-bar close list for RSI(14) is the largest), not the list lambdas. Window functions,
   ordered `list()`, `list_grade_up`, struct heaps and two-pass semi-joins all measured slower.
