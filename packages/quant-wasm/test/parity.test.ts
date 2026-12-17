@@ -68,14 +68,14 @@ function mismatches(label: string, actual: Float64Array, expected: (number | nul
   return out;
 }
 
-function runFile(name: string): CaseFile {
+function runFile(name: string, input: BarArrays = bars): CaseFile {
   const file = JSON.parse(read(`fixtures/indicators/${name}`)) as CaseFile;
   const problems: string[] = [];
   for (const c of file.cases) {
     // Two-series statistics are native library functions, not catalog indicators.
     if (c.id === 'beta' || c.id === 'correl') continue;
     const label = `${c.id} ${JSON.stringify(c.params)}`;
-    const series = computeIndicator(c.id, c.params, bars);
+    const series = computeIndicator(c.id, c.params, input);
     expect(series.map((s) => s.name).sort()).toEqual(Object.keys(c.outputs).sort());
     for (const s of series) {
       problems.push(...mismatches(`${label}.${s.name}`, s.values, c.outputs[s.name] ?? []));
@@ -105,6 +105,20 @@ describe('quant-core WebAssembly', () => {
 
   it('reproduces the TA-Lib references', () => {
     expect(runFile('talib.json').cases.length).toBeGreaterThan(70);
+  });
+
+  it('reproduces the TA-Lib candlestick patterns on their own gappy candles', () => {
+    const c = JSON.parse(read('fixtures/indicators/candles.json')) as Ohlcv;
+    const candles: BarArrays = {
+      open: c.open,
+      high: c.high,
+      low: c.low,
+      close: c.close,
+      volume: c.volume,
+      tsOpenMs: c.ts_open,
+    };
+    const file = runFile('candles.json', candles);
+    expect(new Set(file.cases.map((k) => k.id)).size).toBe(11);
   });
 
   it('reproduces the definitional references', () => {

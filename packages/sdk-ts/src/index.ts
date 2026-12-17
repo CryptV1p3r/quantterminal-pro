@@ -12,6 +12,8 @@
  * - `MarketStore`, `OrderFlowStore`: market reference tables and order flow tables (book updates,
  *   footprint cells) in the same lake.
  * - Sessions (`SESSION_TEMPLATES`, `sessionWindows`) and the screener runner (`runScreen`).
+ * - Signed validation certificates (`verifyCertificate`, `verifyRun`, `signCertificate`) on
+ *   WebCrypto Ed25519, in the format of the Python SDK.
  */
 
 export * from './primitives.ts';
@@ -27,3 +29,4 @@ export * from './market/market.ts';
 export * from './orderflow/orderflow.ts';
 export * from './screener/screener.ts';
 export * from './sessions/sessions.ts';
+export * from './certificates/certificates.ts';

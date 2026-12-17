@@ -25,6 +25,8 @@ __pycache__/
 /data/
 *.duckdb
 *.duckdb.wal
+# Chart-to-backtest run directories (data snapshots, scripts, certificates)
+quantterminal-runs/
 
 # Secrets and editor state
 .env

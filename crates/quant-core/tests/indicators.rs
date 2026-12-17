@@ -28,6 +28,7 @@ struct Ohlcv {
     low: Vec<f64>,
     close: Vec<f64>,
     volume: Vec<f64>,
+    #[serde(default)]
     benchmark: Vec<f64>,
 }
 
@@ -181,6 +182,47 @@ fn run_file(name: &str) -> (CaseFile, BTreeSet<String>) {
         problems.join("\n")
     );
     (file, ids)
+}
+
+#[test]
+fn candlestick_patterns_reproduce_talib_on_gappy_candles() {
+    // `candles.json` carries its own bars: gaps and long bodies so every pattern fires.
+    #[derive(Deserialize)]
+    struct Candles {
+        #[serde(flatten)]
+        bars: Ohlcv,
+        cases: Vec<Case>,
+    }
+    let file: Candles = load("candles.json");
+    let mut problems = Vec::new();
+    let mut ids = BTreeSet::new();
+    for case in &file.cases {
+        let hits = case.outputs["value"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|v| v.as_f64().is_some_and(|x| x != 0.0))
+            .count();
+        assert!(
+            hits >= 3,
+            "{} {:?} fires only {hits} times",
+            case.id,
+            case.params
+        );
+        problems.extend(run_case(&file.bars, case));
+        ids.insert(case.id.clone());
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    for spec in registry::catalog()
+        .iter()
+        .filter(|s| s.category == registry::Category::Pattern)
+    {
+        assert!(
+            ids.contains(spec.id),
+            "pattern `{}` has no candle case",
+            spec.id
+        );
+    }
 }
 
 #[test]

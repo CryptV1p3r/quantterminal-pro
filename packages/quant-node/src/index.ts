@@ -1,8 +1,9 @@
 /**
  * QuantTerminal Pro's Rust core in Node.js as a native addon (napi-rs): the indicator catalog
  * and engine, volume profile, cumulative volume delta, canonical primitive validation, the
- * backtest runners, the six graduation checks, seasonals, order flow, session analytics and
- * the natural-language screener compiler.
+ * backtest runners, the six graduation checks, seasonals, order flow, session analytics, the
+ * natural-language screener and alert compilers, the chart-to-backtest pipeline and the
+ * portfolio risk engine.
  *
  * Same API and the same numbers as `@quantterminal/quant-wasm` in the browser, without loading
  * WebAssembly: services, scripts and backtests on the server compute exactly what the chart
@@ -14,7 +15,10 @@ import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
+import { agentApi, type RawAgentCore } from '@quantterminal/quant-wasm/agent';
+import { alertsApi, type RawAlertCore } from '@quantterminal/quant-wasm/alerts';
 import { orderflowApi, type RawOrderflowCore } from '@quantterminal/quant-wasm/orderflow';
+import { riskApi, type RawRiskCore } from '@quantterminal/quant-wasm/risk';
 import { strategyApi } from '@quantterminal/quant-wasm/strategy';
 import type {
   BarArrays,
@@ -35,13 +39,17 @@ export type {
   ParamSpec,
   VolumeProfile,
 } from '@quantterminal/quant-wasm';
+export type * from '@quantterminal/quant-wasm/agent';
+export type * from '@quantterminal/quant-wasm/alerts';
 export type * from '@quantterminal/quant-wasm/orderflow';
+export type * from '@quantterminal/quant-wasm/risk';
 export type * from '@quantterminal/quant-wasm/strategy';
+export { AGENT_STEPS, TextSpanError, pipelineValidation } from '@quantterminal/quant-wasm/agent';
 export { ScreenerCompileError } from '@quantterminal/quant-wasm/orderflow';
 export { CHECK_NAMES } from '@quantterminal/quant-wasm/strategy';
 
 /** The functions `crates/quant-node` exports. */
-interface NativeCore extends RawStrategyCore, RawOrderflowCore {
+interface NativeCore extends RawStrategyCore, RawOrderflowCore, RawAgentCore, RawAlertCore, RawRiskCore {
   indicatorCatalog(): string;
   computeIndicator(
     id: string,
@@ -188,3 +196,26 @@ export const orderflowDefaults = orderflow.orderflowDefaults;
 export const sessionAnalytics = orderflow.sessionAnalytics;
 /** Compiles an English screener query to DuckDB SQL. */
 export const screenerCompile = orderflow.screenerCompile;
+
+const agent = agentApi(core);
+
+/** Parses a chart-to-backtest request against the chart context. */
+export const agentPlan = agent.agentPlan;
+/** The lake series a request's symbol stands for ("BTC" -> `BTCUSDT`), or `null`. */
+export const agentResolve = agent.agentResolve;
+/** Steps 2 to 6 of a plan on its bars: detection, strategy, backtest, six checks, artifacts. */
+export const agentRun = agent.agentRun;
+
+const alertRules = alertsApi(core);
+
+/** Compiles an English alert rule to its AND/OR/NOT/SEQUENCE tree. */
+export const alertCompile = alertRules.alertCompile;
+/** Evaluates a compiled alert rule on bars. */
+export const alertEvaluate = alertRules.alertEvaluate;
+
+const risk = riskApi(core);
+
+/** VaR/ES, factors, correlation clusters, drawdown attribution and stress tests. */
+export const riskReport = risk.riskReport;
+/** The built-in stress scenarios. */
+export const riskScenarios = risk.riskScenarios;

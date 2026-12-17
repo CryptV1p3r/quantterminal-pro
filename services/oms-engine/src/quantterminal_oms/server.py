@@ -87,6 +87,12 @@ brackets use)::
     max_alerts = 200
     # webhook_url_env = "QT_ALERT_WEBHOOK_URL"        # https (or http to loopback); a secret
     # webhook_secret_env = "QT_ALERT_WEBHOOK_SECRET"  # HMAC-SHA256 signing key (optional)
+    live_actions = false                  # smart alerts send armed brackets to paper venues only
+
+    [alerts.push]                         # Web Push of smart alert events (optional)
+    vapid_key_file = "~/.quantterminal/vapid.pem"  # `quantterminal-oms --vapid-keygen PATH`
+    subject = "mailto:ops@example.com"    # a contact the push services can reach
+    ttl_s = 86400
 
 **Secrets never go in the file.** A secret field ``x`` is given as ``x_env`` (the name of an
 environment variable) or ``x_file`` (a file only its owner can read); a literal value is refused.
@@ -115,6 +121,14 @@ from .domain import InstrumentSpec, VenueCapabilities
 from .engine import Engine, now_ms
 from .graduation import GraduationLock, GraduationSettings
 from .keys import KeyVault, Secret, install_redaction
+from .notify import (
+    DEFAULT_PUSH_HOSTS,
+    PushNotifier,
+    PushSettings,
+    generate_vapid_key,
+    load_vapid_key,
+)
+from .smart_alerts import SmartAlerts
 from .store import Store
 from .venues.base import Venue
 
@@ -177,6 +191,10 @@ class Built:
     graduation: GraduationLock
     alerts: ScreenerAlerts | None = None
     """Screener alerts, when the configuration has an ``[alerts]`` lake."""
+    smart_alerts: SmartAlerts | None = None
+    """Smart alerts (same lake), with their Alert -> Bracket hook into ``engine``."""
+    push: PushNotifier | None = None
+    """Web Push, when ``[alerts.push]`` is configured."""
 
 
 # -- reading the file ------------------------------------------------------------------------------
@@ -298,6 +316,8 @@ def alerts_of(
         "max_alerts",
         "webhook_timeout_s",
         "keep_events",
+        "live_actions",
+        "push",
         *(f"webhook_{k}{s}" for k in ("url", "secret") for s in ("", "_env", "_file")),
     }
     unknown = sorted(set(table) - known)
@@ -335,6 +355,61 @@ def alerts_of(
         webhook_secret=signing,
         webhook_timeout_s=timeout,
         keep_events=keep,
+        live_actions=_bool(table, "live_actions", where, False),
+        push=push_of(table, environ),
+    )
+
+
+def push_of(
+    alerts: Mapping[str, Any], environ: Mapping[str, str] = os.environ
+) -> PushSettings | None:
+    """The ``[alerts.push]`` table (``None`` without one)."""
+    if "push" not in alerts:
+        return None
+    table = _table(alerts, "push", "alerts")
+    where = "alerts.push"
+    known = {
+        "subject",
+        "ttl_s",
+        "urgency",
+        "timeout_s",
+        "push_hosts",
+        "max_subscriptions",
+        *(f"vapid_key{s}" for s in ("", "_env", "_file")),
+    }
+    unknown = sorted(set(table) - known)
+    if unknown:
+        raise ConfigError(f"{where} has unknown keys: {', '.join(unknown)}")
+    key = read_secret(table, "vapid_key", where, environ=environ)
+    assert key is not None
+    try:
+        load_vapid_key(key)
+    except ValueError as error:
+        raise ConfigError(f"{where}: {error}") from None
+    subject = _str(table, "subject", where)
+    if not (subject.startswith("mailto:") or subject.startswith("https://")):
+        raise ConfigError(f"{where}.subject must be a mailto: or https: contact (RFC 8292)")
+    ttl = _int(table, "ttl_s", where, 86_400)
+    if not 0 <= ttl <= 28 * 86_400:
+        raise ConfigError(f"{where}.ttl_s must be between 0 and 28 days")
+    urgency = _str(table, "urgency", where, "high")
+    if urgency not in ("very-low", "low", "normal", "high"):
+        raise ConfigError(f"{where}.urgency must be very-low, low, normal or high")
+    hosts = table.get("push_hosts", list(DEFAULT_PUSH_HOSTS))
+    if not (isinstance(hosts, list) and hosts and all(isinstance(h, str) and h for h in hosts)):
+        raise ConfigError(f"{where}.push_hosts must list push service host names")
+    timeout = _float(table, "timeout_s", where, 10.0)
+    limit = _int(table, "max_subscriptions", where, 50)
+    if timeout <= 0 or limit < 1:
+        raise ConfigError(f"{where}: timeout_s and max_subscriptions must be > 0")
+    return PushSettings(
+        vapid_key=key,
+        subject=subject,
+        ttl_s=ttl,
+        urgency=urgency,
+        timeout_s=timeout,
+        push_hosts=tuple(h.lower() for h in hosts),
+        max_subscriptions=limit,
     )
 
 
@@ -667,13 +742,26 @@ def build(
     settings.database.parent.mkdir(parents=True, exist_ok=True)
     graduation = GraduationLock(settings.database, graduation_settings)
     engine = Engine(Store(settings.database), venues, clock=clock, graduation=graduation)
-    alerts = (
-        None
-        if alert_settings is None
-        else ScreenerAlerts(settings.database, alert_settings, clock=clock)
-    )
+    alerts: ScreenerAlerts | None = None
+    smart: SmartAlerts | None = None
+    push: PushNotifier | None = None
+    if alert_settings is not None:
+        alerts = ScreenerAlerts(settings.database, alert_settings, clock=clock)
+        if alert_settings.push is not None:
+            push = PushNotifier(settings.database, alert_settings.push, clock=clock)
+        smart = SmartAlerts(
+            settings.database, alert_settings, engine=engine, push=push, clock=clock
+        )
     return Built(
-        settings, engine, venues, vault[0] if vault else None, hyperliquid, graduation, alerts
+        settings,
+        engine,
+        venues,
+        vault[0] if vault else None,
+        hyperliquid,
+        graduation,
+        alerts,
+        smart,
+        push,
     )
 
 
@@ -718,6 +806,16 @@ def describe(built: Built) -> list[str]:
             f" {a.default_interval_s:g} s by default (min {a.min_interval_s:g} s), webhook"
             f" {'signed' if a.webhook_secret else 'unsigned' if a.webhook_url else 'off'}"
         )
+    if built.smart_alerts is not None:
+        a = built.smart_alerts.settings
+        armed = sum(
+            1 for s in built.smart_alerts.alerts() if s.action is not None and s.action.armed
+        )
+        lines.append(
+            f"smart alerts: {len(built.smart_alerts.alerts())} ({armed} armed), brackets to"
+            f" {'any venue' if a.live_actions else 'simulated venues only'}, Web Push"
+            f" {'on' if built.push is not None else 'off'}"
+        )
     return lines
 
 
@@ -732,7 +830,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--check", action="store_true", help="validate the configuration and list the venues"
     )
     parser.add_argument("--log-level", default="info")
+    parser.add_argument(
+        "--vapid-keygen",
+        metavar="PATH",
+        help="write a new Web Push (VAPID) key to PATH (mode 600) and print its public key",
+    )
     args = parser.parse_args(argv)
+    if args.vapid_keygen is not None:
+        try:
+            public = generate_vapid_key(args.vapid_keygen)
+        except FileExistsError:
+            print(
+                f"quantterminal-oms: {args.vapid_keygen} exists; not overwritten", file=sys.stderr
+            )
+            return 2
+        print(public)
+        return 0
 
     logging.basicConfig(
         level=args.log_level.upper(), format="%(asctime)s %(levelname)s %(name)s %(message)s"
@@ -757,6 +870,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         built.engine.store.close()
         if built.alerts is not None:
             built.alerts.close()
+        if built.smart_alerts is not None:
+            built.smart_alerts.close()
+        if built.push is not None:
+            built.push.close()
         if built.vault is not None:
             built.vault.close()
         return 0
@@ -772,6 +889,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         hyperliquid=built.hyperliquid,
         cors_origins=built.settings.cors_origins,
         alerts=built.alerts,
+        smart_alerts=built.smart_alerts,
+        push=built.push,
     )
     uvicorn.run(
         app,

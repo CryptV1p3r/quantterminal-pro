@@ -20,9 +20,6 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
-import hashlib
-import hmac
-import json
 import logging
 import math
 import sqlite3
@@ -41,8 +38,8 @@ from pydantic import BaseModel, ConfigDict
 
 from quantterminal import DataLake, screener
 
-from . import __version__
 from .keys import Secret
+from .notify import PushSettings, post_webhook, webhook_signature
 
 log = logging.getLogger("quantterminal_oms.alerts")
 
@@ -106,6 +103,10 @@ class AlertSettings:
     retry_delays_s: tuple[float, ...] = (1.0, 4.0)
     """Pauses before the second, third, ... delivery attempt (network errors, 429 and 5xx)."""
     keep_events: int = 10_000
+    live_actions: bool = False
+    """Whether smart alerts may send brackets to live (non-simulated) venues."""
+    push: PushSettings | None = None
+    """Web Push of smart alert events (``[alerts.push]``)."""
 
 
 class Alert(BaseModel):
@@ -633,53 +634,22 @@ class ScreenerAlerts:
 
     def signature(self, timestamp: str, body: bytes) -> str | None:
         """``sha256=<hex>`` over ``<timestamp>.<body>``, or ``None`` without a signing key."""
-        secret = self.settings.webhook_secret
-        if secret is None:
-            return None
-        mac = hmac.new(secret.reveal().encode(), timestamp.encode() + b"." + body, hashlib.sha256)
-        return "sha256=" + mac.hexdigest()
+        return webhook_signature(self.settings.webhook_secret, timestamp, body)
 
     async def _deliver(self, event: AlertEvent) -> None:
         url = self.settings.webhook_url
         if url is None:
             return
-        payload = {"type": "alert", "data": event.model_dump(mode="json", exclude={"webhook"})}
-        body = json.dumps(payload, separators=(",", ":"), allow_nan=False).encode()
-        outcome: dict[str, Any]
-        attempts = 0
-        delays = (0.0, *self.settings.retry_delays_s)
-        async with httpx.AsyncClient(
+        outcome = await post_webhook(
+            url,
+            {"type": "alert", "data": event.model_dump(mode="json", exclude={"webhook"})},
+            event_id=str(event.seq),
+            secret=self.settings.webhook_secret,
+            timeout_s=self.settings.webhook_timeout_s,
+            retry_delays_s=self.settings.retry_delays_s,
+            clock=self.clock,
             transport=self._transport,
-            timeout=self.settings.webhook_timeout_s,
-            follow_redirects=False,
-        ) as http:
-            for delay in delays:
-                if delay:
-                    await asyncio.sleep(delay)
-                attempts += 1
-                timestamp = str(self.clock())
-                headers = {
-                    "Content-Type": "application/json",
-                    "User-Agent": f"quantterminal-oms/{__version__}",
-                    "X-QuantTerminal-Event": str(event.seq),
-                    "X-QuantTerminal-Timestamp": timestamp,
-                }
-                signature = self.signature(timestamp, body)
-                if signature is not None:
-                    headers["X-QuantTerminal-Signature"] = signature
-                try:
-                    response = await http.post(url.reveal(), content=body, headers=headers)
-                except httpx.HTTPError as error:
-                    # The message of a transport error can quote the URL: keep only its type.
-                    outcome = {"error": type(error).__name__, "attempts": attempts}
-                    continue
-                outcome = {"status": response.status_code, "attempts": attempts}
-                if response.status_code < 300:
-                    break
-                if response.status_code != 429 and response.status_code < 500:
-                    break
-        if "error" in outcome or outcome["status"] >= 300:
-            log.warning("webhook delivery of alert event %s failed: %s", event.seq, outcome)
+        )
         stored = event.model_copy(update={"webhook": outcome})
         with self._transaction() as con:
             con.execute(

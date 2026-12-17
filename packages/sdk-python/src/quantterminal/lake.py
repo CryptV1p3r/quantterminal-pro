@@ -54,6 +54,11 @@ _INSERT_VERB: dict[OnConflict, str] = {
 }
 _counter = itertools.count()
 _ARROW_BATCH_ROWS = 65_536
+
+#: Earliest and latest times a "whole history" read asks for (1900-01-01 and 10000-01-01 UTC,
+#: epoch ms): wide enough for any bar, narrow enough for every timestamp unit DuckDB converts.
+FIRST_MS = -2_208_988_800_000
+LAST_MS = 253_402_300_800_000
 _CSV_FILE_COLUMN = "__qt_source_file"
 
 

@@ -28,6 +28,10 @@
     "./orderflow": {
       "types": "./src/orderflow/orderflow.ts",
       "default": "./src/orderflow/orderflow.ts"
+    },
+    "./certificates": {
+      "types": "./src/certificates/certificates.ts",
+      "default": "./src/certificates/certificates.ts"
     }
   },
   "scripts": {

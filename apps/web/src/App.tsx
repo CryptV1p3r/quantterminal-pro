@@ -1,4 +1,4 @@
-import { computeIndicator, indicatorCatalog, loadQuantCore, sessionAnalytics, type IndicatorSpec } from '@quantterminal/quant-wasm';
+import { computeIndicator, indicatorCatalog, loadQuantCore, sessionAnalytics, type ChartContext, type IndicatorSpec } from '@quantterminal/quant-wasm';
 import {
   EXPORT_FORMATS,
   FILE_SUFFIXES,
@@ -29,6 +29,10 @@ import { tradesByBar, type RecordedTrade, type ReplaySnapshot } from './replay/e
 import { ReplayPanel } from './replay/ReplayPanel.tsx';
 import { eventText, type LocalAlertEvent } from './screener/alerts.ts';
 import type { OmsConnection } from './screener/omsAlerts.ts';
+import { AgentPanel } from './agent/AgentPanel.tsx';
+import { SmartAlertPanel } from './alerts/SmartAlertPanel.tsx';
+import { RiskPanel } from './risk/RiskPanel.tsx';
+import type { BarSource } from './risk/portfolio.ts';
 import { ScreenerPanel } from './screener/ScreenerPanel.tsx';
 import { useScreenerAlerts } from './screener/useScreenerAlerts.ts';
 import { useReplay } from './replay/useReplay.ts';
@@ -129,6 +133,9 @@ const PANELS = [
   { id: 'orderflow', label: 'Order flow' },
   { id: 'sessions', label: 'Sessions' },
   { id: 'screener', label: 'Screener' },
+  { id: 'agent', label: 'Chart → backtest' },
+  { id: 'alerts', label: 'Smart alerts' },
+  { id: 'risk', label: 'Risk cockpit' },
 ] as const;
 type PanelId = (typeof PANELS)[number]['id'];
 
@@ -291,6 +298,14 @@ export function App() {
 
   const seriesCatalog = useMemo(() => new SeriesCatalog(result.series), [result]);
   useEffect(() => dispatch({ type: 'data', available: seriesCatalog.available }), [seriesCatalog]);
+  // Daily closes for the risk cockpit (native 1d, or resampled from a finer series).
+  const riskSource = useMemo<BarSource>(() => {
+    const instruments = seriesCatalog.instruments;
+    return {
+      instruments,
+      daily: (instrument) => (seriesCatalog.timeframes(instrument).includes('1d') ? (seriesCatalog.resolve(instrument, '1d')?.bars ?? null) : null),
+    };
+  }, [seriesCatalog]);
 
   const layout = layoutOf(workspace);
   const panes = useMemo(() => visiblePanes(workspace), [workspace.panes, workspace.layoutId]);
@@ -300,6 +315,15 @@ export function App() {
   );
   const activePane = panes[workspace.active];
   const active = resolved[workspace.active] ?? undefined;
+  const activeTimeframe = active?.bars[0]?.timeframe ?? null;
+  const chartContext = useMemo<ChartContext>(() => {
+    const [symbol, venue] = (activePane?.instrument ?? '').split('@');
+    return {
+      ...(symbol ? { symbol } : {}),
+      ...(venue ? { venue } : {}),
+      ...(activeTimeframe === null ? {} : { timeframe: activeTimeframe }),
+    };
+  }, [activePane?.instrument, activeTimeframe]);
   const indicatorSpecs = core.status === 'ready' ? core.catalog : null;
 
   const paneIndicators = useMemo(
@@ -808,7 +832,7 @@ export function App() {
       {panel !== null && (
         <section
           data-testid="dock"
-          className={`${panel === 'orderflow' ? 'h-[64vh] overflow-hidden' : panel === 'sessions' ? 'h-[40vh] overflow-hidden' : panel === 'screener' ? 'h-[58vh] overflow-hidden' : 'h-[46vh] overflow-auto'} min-h-48 shrink-0 border-t border-panel-edge bg-panel-raised`}
+          className={`${panel === 'orderflow' ? 'h-[64vh] overflow-hidden' : panel === 'sessions' ? 'h-[40vh] overflow-hidden' : panel === 'screener' ? 'h-[58vh] overflow-hidden' : panel === 'agent' ? 'h-[70vh] overflow-hidden' : panel === 'alerts' ? 'h-[60vh] overflow-hidden' : panel === 'risk' ? 'h-[72vh] overflow-hidden' : 'h-[46vh] overflow-auto'} min-h-48 shrink-0 border-t border-panel-edge bg-panel-raised`}
         >
           {panel === 'tester' && (
             <StrategyTester
@@ -861,6 +885,34 @@ export function App() {
               oms={screenerOms}
               onOms={setScreenerOms}
               instruments={seriesCatalog.instruments}
+              onSelect={(instrument) => dispatch({ type: 'series', pane: workspace.active, instrument })}
+            />
+          )}
+          {panel === 'agent' && (
+            <AgentPanel
+              lake={openedLake}
+              coreReady={core.status === 'ready'}
+              context={chartContext}
+              paneId={activePane?.id ?? null}
+              paneKey={active?.key ?? null}
+              onTrades={onTesterTrades}
+            />
+          )}
+          {panel === 'alerts' && (
+            <SmartAlertPanel
+              coreReady={core.status === 'ready'}
+              target={activePane === undefined || active === undefined ? null : { paneId: activePane.id, key: active.key, bars: active.bars }}
+              oms={screenerOms}
+              onOms={setScreenerOms}
+              onMarkers={onTesterTrades}
+            />
+          )}
+          {panel === 'risk' && (
+            <RiskPanel
+              coreReady={core.status === 'ready'}
+              source={riskSource}
+              oms={screenerOms}
+              onOms={setScreenerOms}
               onSelect={(instrument) => dispatch({ type: 'series', pane: workspace.active, instrument })}
             />
           )}

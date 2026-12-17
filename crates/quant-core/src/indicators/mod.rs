@@ -30,6 +30,7 @@
 mod kernels;
 pub mod momentum;
 pub mod overlap;
+pub mod pattern;
 pub mod price;
 pub mod profile;
 pub mod registry;

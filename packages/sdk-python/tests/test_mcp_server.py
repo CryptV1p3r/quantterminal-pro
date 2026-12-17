@@ -1,0 +1,191 @@
+"""The research MCP server through a real MCP client (in process), step by step and at once."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from mcp import Client
+
+from quantterminal import certificates, quant
+from quantterminal.mcp_server import build_server
+
+pytestmark = pytest.mark.anyio
+
+REQUEST = (
+    "fetch BTC 1h data -> find bullish engulfing -> build a strategy with $1,000 capital "
+    "-> backtest"
+)
+STEPS = [
+    "extract_chart_context",
+    "detect_pattern",
+    "compile_strategy",
+    "run_backtest",
+    "run_6_quant_checks",
+    "emit_artifacts",
+]
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+@pytest.fixture
+def key() -> Ed25519PrivateKey:
+    return Ed25519PrivateKey.generate()
+
+
+async def call(client: Client, tool: str, **arguments: Any) -> dict[str, Any]:
+    result = await client.call_tool(tool, arguments)
+    if result.is_error:
+        text = " ".join(getattr(block, "text", "") for block in result.content)
+        raise AssertionError(f"{tool} failed: {text}")
+    content: dict[str, Any] | None = result.structured_content
+    assert content is not None
+    return content
+
+
+async def test_lists_the_pipeline_tools(candle_lake_file: Path, tmp_path: Path) -> None:
+    server = build_server(candle_lake_file, tmp_path / "runs")
+    async with Client(server) as client:
+        tools = {t.name: t for t in (await client.list_tools()).tools}
+    assert set(STEPS) <= set(tools)
+    assert {
+        "chart_to_backtest",
+        "verify_certificate",
+        "lake_instruments",
+        "backtest_strategy",
+        "compile_alert",
+        "evaluate_alert",
+        "portfolio_risk",
+        "stress_scenarios",
+    } <= set(tools)
+    annotations = tools["lake_instruments"].annotations
+    assert annotations is not None
+    assert annotations.read_only_hint is True
+
+
+async def test_runs_the_steps_one_by_one(
+    candle_lake_file: Path, tmp_path: Path, key: Ed25519PrivateKey
+) -> None:
+    server = build_server(candle_lake_file, tmp_path / "runs", signing_key=key)
+    async with Client(server) as client:
+        listed = await call(client, "lake_instruments")
+        assert listed["instruments"][0]["bars"] == 3000
+
+        started = await call(client, "extract_chart_context", request=REQUEST)
+        run_id = started["run_id"]
+        assert started["data"]["symbol"] == "BTCUSDT"
+        assert started["data"]["bars"] == 3000
+        assert started["plan"]["capital"] == 1000
+
+        detected = await call(client, "detect_pattern", run_id=run_id, occurrences_shown=5)
+        assert detected["pattern"] == "cdl_engulfing"
+        assert len(detected["occurrences"]) == 5 < detected["occurrence_count"]
+
+        compiled = await call(client, "compile_strategy", run_id=run_id, fee_rate=0.0004)
+        assert len(compiled["strategy_hash"]) == 64
+        assert compiled["config"]["costs"]["fee_rate"] == 0.0004
+
+        tested = await call(client, "run_backtest", run_id=run_id)
+        assert tested["strategy_hash"] == compiled["strategy_hash"]
+        assert tested["trade_count"] == tested["metrics"]["trade_count"]
+
+        checked = await call(client, "run_6_quant_checks", run_id=run_id, monte_carlo_paths=2000)
+        assert [v["check"] for v in checked["verdicts"]] == list(quant.CHECK_NAMES)
+        assert checked["checks"]["monte_carlo"]["paths"] == 2000
+
+        emitted = await call(client, "emit_artifacts", run_id=run_id)
+        assert emitted["certificate_key_id"] == certificates.key_id(key)
+        assert set(emitted["files"]) >= {"certificate.json", "strategy.py", "sensitivity.svg"}
+        assert emitted["passed"] is checked["passed"]
+
+        verified = await call(client, "verify_certificate", run_id=run_id)
+        assert verified["valid"] is True
+        assert "reproduced" in verified["checks_held"]
+        assert verified["payload"]["strategy"]["costs"]["fee_rate"] == 0.0004
+
+        directory = Path(emitted["directory"])
+        (directory / "validation.json").write_text("{}")
+        broken = await call(client, "verify_certificate", run_id=run_id, reproduce=False)
+        assert broken == {"valid": False, "reason": "validation.json is not the certified report"}
+
+
+async def test_chart_to_backtest_in_one_call(
+    candle_lake_file: Path, tmp_path: Path, key: Ed25519PrivateKey
+) -> None:
+    server = build_server(candle_lake_file, tmp_path / "runs", signing_key=key)
+    async with Client(server) as client:
+        done = await call(client, "chart_to_backtest", request=REQUEST, monte_carlo_paths=2000)
+    assert [s["name"] for s in done["steps"]] == STEPS
+    assert len(done["verdicts"]) == 6
+    certificate = json.loads(Path(done["files"]["certificate.json"]).read_text())
+    assert certificates.verify(certificate)["data"]["symbol"] == "BTCUSDT"
+
+
+async def test_research_tools(candle_lake_file: Path, tmp_path: Path) -> None:
+    server = build_server(candle_lake_file, tmp_path / "runs")
+    async with Client(server) as client:
+        patterns = await call(client, "list_patterns")
+        assert {"id": "cdl_hammer", "name": "Hammer"} in patterns["patterns"]
+
+        spec = quant.sample("ema_cross")
+        tested = await call(
+            client,
+            "backtest_strategy",
+            spec=spec,
+            symbol="BTCUSDT",
+            venue="binance",
+            timeframe="1h",
+            start="2025-01-01",
+            validate=True,
+        )
+        assert tested["strategy_hash"] == quant.strategy_hash(spec)
+        assert tested["bars"] < 3000
+        assert len(tested["verdicts"]) == 6
+
+        rule = await call(client, "compile_alert", text="alert me if BTC drops 5% in 4 hours")
+        assert rule["symbol"] == "BTC"
+        assert rule["expr"]["op"] in ("compare", "sequence")
+        evaluated = await call(
+            client,
+            "evaluate_alert",
+            text="close crosses above the 20 ema",
+            symbol="BTCUSDT",
+            venue="binance",
+            timeframe="1h",
+        )
+        assert evaluated["fired_ts"]
+        assert isinstance(evaluated["fires_now"], bool)
+
+        scenarios = await call(client, "stress_scenarios")
+        assert len(scenarios["scenarios"]) == 4
+
+        report = await call(
+            client,
+            "portfolio_risk",
+            holdings=[{"symbol": "BTCUSDT", "venue": "binance", "quantity": 0.5}],
+            timeframe="1h",
+            monte_carlo_paths=1000,
+        )
+        assert [v["confidence"] for v in report["var"]] == [0.95, 0.99]
+        assert report["stress"][3]["id"] == "crypto_winter_60"
+
+
+async def test_errors_are_reported_not_raised(candle_lake_file: Path, tmp_path: Path) -> None:
+    server = build_server(candle_lake_file, tmp_path / "runs")
+    async with Client(server) as client:
+        result = await client.call_tool("detect_pattern", {"run_id": "../../etc"})
+        assert result.is_error
+        result = await client.call_tool("extract_chart_context", {"request": "fetch DOGE 1h"})
+        assert result.is_error
+        text = " ".join(getattr(b, "text", "") for b in result.content)
+        assert "no instrument in the lake matches 'DOGE'" in text
+    missing = build_server(tmp_path / "nowhere.duckdb", tmp_path / "runs")
+    async with Client(missing) as client:
+        result = await client.call_tool("lake_instruments", {})
+        assert result.is_error

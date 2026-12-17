@@ -128,4 +128,35 @@ quantterminal screen lake.duckdb "coins with volume spike > 3x 30-day average, R
 quantterminal screen lake.duckdb "US small-caps gapping up > 2% with pre-market volume > 500k" --explain
 ```
 
+## Chart-to-backtest, certificates, alerts and risk
+
+`quantterminal.agent` turns a plain-English request into a validated, signed run on the lake:
+`extract_chart_context -> detect_pattern -> compile_strategy -> run_backtest ->
+run_6_quant_checks -> emit_artifacts`. The run directory holds `snapshot.parquet` (the exact
+bars), `strategy.json` and a typed `strategy.py` that reproduces the backtest from the snapshot,
+`backtest.json`, `equity.csv` and `equity.svg` (equity and drawdown), `validation.json` (the six
+checks), `sensitivity.svg` and `certificate.json`, an Ed25519 signature over the payload the Rust
+core writes (data hash, strategy hash, figures, verdicts, report hash).
+
+```bash
+quantterminal agent lake.duckdb "fetch BTC 1h data -> find bullish engulfing -> build a strategy with $1,000 capital -> backtest" --out runs/btc
+quantterminal verify runs/btc --reproduce   # signature, file hashes, strategy hash, six checks re-run
+```
+
+The signing key comes from `QT_CERTIFICATE_KEY`, a mode-600 `QT_CERTIFICATE_KEY_FILE`, or
+`$XDG_CONFIG_HOME/quantterminal/certificate-ed25519.pem` (created mode 600); it never enters a
+run directory. `quantterminal.certificates.verify_run(path, trusted_keys=..., reproduce=True)`
+does the same checks in code.
+
+`quantterminal.alerts.compile(text)` returns the AND / OR / NOT / SEQUENCE tree of an English
+rule and `evaluate(rule, bars)` its three-valued value on every bar. `quantterminal.risk.report(
+holdings, prices, factors, config)` returns parametric, historical and Monte Carlo VaR and
+expected shortfall with component VaR, the SPY/QQQ/BTC factor decomposition, correlation
+clusters, drawdown attribution and the stress scenarios (`risk.scenarios()`: 2008 GFC, March 2020
+COVID, +100 bp, −60 % crypto winter); `lake_series` and `holdings_from_positions` build its
+inputs from the lake and from OMS positions.
+
+`quantterminal-mcp --lake lake.duckdb --runs runs` serves all of this to Claude Code as MCP
+tools (registered in the repository's `.mcp.json`).
+
 Run the tests from the repository root with `uv run pytest packages/sdk-python`.

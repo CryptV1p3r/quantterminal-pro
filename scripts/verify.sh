@@ -44,7 +44,9 @@ step "Reference fixtures: regenerate and require no diff"
 uv run --quiet scripts/reference/indicator_fixtures.py
 uv run --quiet scripts/reference/quant_fixtures.py
 uv run --quiet scripts/reference/orderflow_fixtures.py
-git diff --exit-code -- fixtures/indicators fixtures/quant fixtures/orderflow
+uv run --quiet scripts/reference/risk_fixtures.py
+git diff --exit-code -- fixtures/indicators fixtures/quant fixtures/orderflow fixtures/risk
+test -z "$(git ls-files --others --exclude-standard fixtures)"
 
 step "Python: sync"
 uv sync --frozen

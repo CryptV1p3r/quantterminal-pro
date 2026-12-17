@@ -63,3 +63,53 @@ def json_diff(actual: Any, expected: Any, path: str = "") -> list[str]:
 def assert_same(actual: Any, expected: Any) -> None:
     diffs = json_diff(actual, expected)
     assert not diffs, "\n".join(diffs[:20])
+
+
+CANDLES = REPO_ROOT / "fixtures" / "indicators" / "candles.json"
+
+
+def candle_bars(symbol: str = "BTCUSDT", venue: str = "binance") -> list[Primitive]:
+    """The 3,000 one-hour candles of ``fixtures/indicators/candles.json`` as canonical bars."""
+    c = json.loads(CANDLES.read_text())
+    return [
+        decode(
+            PrimitiveKind.BAR,
+            {
+                "symbol": symbol,
+                "venue": venue,
+                "asset_class": "CRYPTO",
+                "timeframe": "1h",
+                "ts_open": t,
+                "open": o,
+                "high": h,
+                "low": low,
+                "close": close,
+                "volume": v,
+                "quote_volume": v * close,
+                "trades_count": 10,
+            },
+        )
+        for t, o, h, low, close, v in zip(
+            c["ts_open"], c["open"], c["high"], c["low"], c["close"], c["volume"], strict=True
+        )
+    ]
+
+
+@pytest.fixture(scope="session")
+def candle_lake_file(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A lake file holding the candle fixture as BTCUSDT 1h bars on binance."""
+    from quantterminal import DataLake
+
+    path = tmp_path_factory.mktemp("candle-lake") / "lake.duckdb"
+    with DataLake(path) as lake:
+        lake.ingest(candle_bars())
+    return path
+
+
+@pytest.fixture
+def signing_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A private config directory, so tests never touch the user's certificate key."""
+    monkeypatch.delenv("QT_CERTIFICATE_KEY", raising=False)
+    monkeypatch.delenv("QT_CERTIFICATE_KEY_FILE", raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    return tmp_path / "config"

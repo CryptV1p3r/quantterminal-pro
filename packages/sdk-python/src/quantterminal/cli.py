@@ -13,6 +13,13 @@
     quantterminal market LAKE calendar [--start DATE] [--end DATE]
     (each market command takes --export FILE.parquet to write the table for the web workstation)
     quantterminal screen LAKE "QUERY" [--timeframe 1d] [--intraday-timeframe 1m] [--explain]
+    quantterminal agent LAKE "REQUEST" --out DIR [--symbol S] [--timeframe TF] [--skip-checks]
+    quantterminal verify DIR [--trusted-key BASE64]... [--reproduce]
+
+``agent`` runs the chart-to-backtest pipeline ("fetch BTC 1h data -> find bullish engulfing ->
+build a strategy with $1,000 capital -> backtest") and writes the run directory with its signed
+certificate; ``verify`` checks a run directory (written here, by the MCP server or by the web
+workstation) against its certificate, and with ``--reproduce`` re-runs the six checks.
 
 ``KIND`` is a type name (``NormalizedBar``) or a table name (``normalized_bars``). ``--start`` and
 ``--end`` take epoch milliseconds or an ISO-8601 date or time (UTC unless it carries an offset).
@@ -33,7 +40,7 @@ from typing import Any
 
 import duckdb
 
-from . import market, screener
+from . import agent, certificates, market, screener
 from .interchange import FORMATS, ExportFormat, check_format
 from .lake import DataLake, Filters, OnConflict
 from .primitives import PrimitiveKind
@@ -133,6 +140,27 @@ def _parser() -> argparse.ArgumentParser:
     screen.add_argument("--timeframe", default="1d", help="bars to judge (default: 1d)")
     screen.add_argument("--intraday-timeframe", default="1m", help="pre-market bars (1m)")
     screen.add_argument("--explain", action="store_true", help="include the SQL and definitions")
+
+    run = commands.add_parser("agent", help="run the chart-to-backtest pipeline on the lake")
+    run.add_argument("lake", type=Path, help="DuckDB lake file")
+    run.add_argument(
+        "request", help='e.g. "fetch BTC 1h data -> find bullish engulfing -> backtest"'
+    )
+    run.add_argument("--out", type=Path, required=True, help="run directory to write")
+    run.add_argument("--symbol", help="chart symbol when the request names none")
+    run.add_argument("--timeframe", help="chart timeframe when the request names none")
+    run.add_argument("--skip-checks", action="store_true", help="backtest only, no certificate")
+
+    check = commands.add_parser("verify", help="verify a run directory against its certificate")
+    check.add_argument("directory", type=Path, help="run directory")
+    check.add_argument(
+        "--trusted-key",
+        dest="trusted_keys",
+        action="append",
+        default=None,
+        help="base64 public key whose signatures count (repeatable; any signer when absent)",
+    )
+    check.add_argument("--reproduce", action="store_true", help="re-run the six checks too")
     return parser
 
 
@@ -295,6 +323,46 @@ def _screen(args: argparse.Namespace) -> dict[str, Any]:
     return summary
 
 
+def _agent(args: argparse.Namespace) -> dict[str, Any]:
+    context: agent.ChartContext = {}
+    if args.symbol:
+        context["symbol"] = args.symbol
+    if args.timeframe:
+        context["timeframe"] = args.timeframe
+    with DataLake(args.lake, read_only=True) as lake:
+        run = agent.chart_to_backtest(
+            lake, args.request, args.out, context=context, skip_checks=args.skip_checks
+        )
+    metrics = run.result["backtest"]["metrics"]
+    return {
+        "command": "agent",
+        "directory": str(run.directory),
+        "strategy_hash": run.result["strategy"]["strategy_hash"],
+        "bars": run.result["data"]["bars"],
+        "trades": metrics["trade_count"],
+        "total_return": metrics["total_return"],
+        "passed": run.passed,
+        "failed": None if run.validation is None else run.validation["failed"],
+        "key_id": None if run.certificate is None else run.certificate["key_id"],
+        "files": sorted(run.files),
+    }
+
+
+def _verify(args: argparse.Namespace) -> dict[str, Any]:
+    checked = certificates.verify_run(
+        args.directory, trusted_keys=args.trusted_keys, reproduce=args.reproduce
+    )
+    return {
+        "command": "verify",
+        "directory": str(args.directory),
+        "key_id": checked.key_id,
+        "checks": checked.checks,
+        "reproduced": checked.reproduced,
+        "passed": checked.passed,
+        "failed": checked.payload["failed"],
+    }
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
@@ -302,10 +370,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             summary = _market(args)
         elif args.command == "screen":
             summary = _screen(args)
+        elif args.command == "agent":
+            summary = _agent(args)
+        elif args.command == "verify":
+            summary = _verify(args)
         else:
             summary = _export(args) if args.command == "export" else _import(args)
-    except (ValueError, TypeError, KeyError, OSError, duckdb.Error) as error:
-        # ValueError covers CsvDecodeError and InvalidRowError.
+    except (ValueError, TypeError, LookupError, OSError, duckdb.Error) as error:
+        # ValueError covers CsvDecodeError, InvalidRowError and CertificateError.
         print(f"quantterminal {args.command}: {error}", file=sys.stderr)
         return 1
     print(json.dumps(summary))

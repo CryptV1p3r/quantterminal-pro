@@ -165,3 +165,59 @@ def session_analytics(
 
 def screener_compile(query: str, options_json: str = "") -> str:
     """Compiles an English screener query to a DuckDB SQL plan, as JSON."""
+
+def agent_plan(request: str, context_json: str = "") -> str:
+    """Parses a chart-to-backtest request against the chart context: the plan, as JSON."""
+
+def agent_resolve(query: str, venue: str, timeframe: str, instruments_json: str) -> str:
+    """The lake instrument a request's symbol stands for, as JSON (``null`` when none)."""
+
+def agent_compile(plan_json: str, source_json: str, options_json: str = "") -> str:
+    """The plan's strategy, hash, backtest settings and Python script, as JSON."""
+
+def agent_detect(
+    plan_json: str,
+    open: pa.Array,
+    high: pa.Array,
+    low: pa.Array,
+    close: pa.Array,
+    volume: pa.Array,
+    ts_open_ms: pa.Array,
+) -> str:
+    """Pattern occurrences, regimes and forward returns, as JSON."""
+
+def agent_run(
+    plan_json: str,
+    open: pa.Array,
+    high: pa.Array,
+    low: pa.Array,
+    close: pa.Array,
+    volume: pa.Array,
+    ts_open_ms: pa.Array,
+    source_json: str,
+    options_json: str = "",
+) -> str:
+    """Steps 2 to 6 of a chart-to-backtest plan on its bars, as JSON."""
+
+def alert_compile(text: str, default_timeframe: str = "1h") -> str:
+    """Compiles an English alert rule to its expression tree, as JSON."""
+
+def alert_evaluate(
+    rule_json: str,
+    ts_open_ms: pa.Array,
+    open: pa.Array,
+    high: pa.Array,
+    low: pa.Array,
+    close: pa.Array,
+    volume: pa.Array,
+    funding: pa.Array | None = None,
+    open_interest: pa.Array | None = None,
+    trigger: str = "edge",
+) -> str:
+    """Evaluates a compiled alert rule on bars, as JSON."""
+
+def risk_report(input_json: str, config_json: str = "") -> str:
+    """The portfolio risk report, as JSON."""
+
+def risk_scenarios() -> str:
+    """The built-in stress scenarios, as JSON."""

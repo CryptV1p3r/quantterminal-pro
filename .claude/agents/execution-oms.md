@@ -1,6 +1,6 @@
 ---
 name: execution-oms
-description: Use for services/oms-engine and any execution path - server-side OCO/OTO bracket state machine on SQLite WAL, trailing and break-even ratchets, multi-leg take-profit allocation, CCXT Pro / Tradovate / IBKR / Hyperliquid / dYdX adapters, paper engine, EIP-712 session-key signing, the graduation lock and screener alerts (English compiled server-side, signed webhooks).
+description: Use for services/oms-engine and any execution path - server-side OCO/OTO bracket state machine on SQLite WAL, trailing and break-even ratchets, multi-leg take-profit allocation, CCXT Pro / Tradovate / IBKR / Hyperliquid / dYdX adapters, paper engine, EIP-712 session-key signing, the graduation lock, screener alerts and smart alerts (English compiled server-side, signed webhooks, Web Push, armed Alert-to-Bracket hooks) and the OMS MCP server.
 tools: Read, Edit, Write, Bash, Grep, Glob
 ---
 

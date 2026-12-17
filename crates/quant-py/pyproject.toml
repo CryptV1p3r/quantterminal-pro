@@ -1,7 +1,7 @@
 [project]
 name = "quantterminal-core"
 version = "0.1.0"
-description = "QuantTerminal Pro Rust core for Python: indicators, volume profile, CVD, backtests, the six graduation checks and seasonals on Arrow arrays"
+description = "QuantTerminal Pro Rust core for Python: indicators, backtests, the six graduation checks, order flow, sessions, the screener, the chart-to-backtest pipeline, smart alerts and portfolio risk on Arrow arrays"
 requires-python = ">=3.12"
 dependencies = ["pyarrow>=18"]
 
