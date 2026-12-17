@@ -750,8 +750,138 @@ fn risk_scenarios() -> String {
     api::risk_scenarios()
 }
 
+/// Loads and checks a marketplace module: manifest, hash, size and exports, as JSON.
+#[pyfunction]
+#[pyo3(signature = (module_bytes, limits_json=""))]
+fn sandbox_inspect(py: Python<'_>, module_bytes: &[u8], limits_json: &str) -> PyResult<String> {
+    py.detach(|| api::sandbox_inspect(module_bytes, limits_json))
+        .map_err(value_error)
+}
+
+/// Runs an indicator module on bars: its outputs and the fuel used, as JSON.
+#[pyfunction]
+#[pyo3(signature = (module_bytes, open, high, low, close, volume, params_json="", limits_json=""))]
+#[allow(clippy::too_many_arguments)]
+fn sandbox_indicator(
+    py: Python<'_>,
+    module_bytes: &[u8],
+    open: ArrowArray,
+    high: ArrowArray,
+    low: ArrowArray,
+    close: ArrowArray,
+    volume: ArrowArray,
+    params_json: &str,
+    limits_json: &str,
+) -> PyResult<String> {
+    let bars = Bars::new(open, high, low, close, volume, None);
+    let input = bars.input()?;
+    py.detach(|| api::sandbox_indicator(module_bytes, params_json, &input, limits_json))
+        .map_err(value_error)
+}
+
+/// Determinism and repaint audit of an indicator module, as JSON.
+#[pyfunction]
+#[pyo3(signature = (module_bytes, open, high, low, close, volume, params_json="", limits_json=""))]
+#[allow(clippy::too_many_arguments)]
+fn sandbox_audit_indicator(
+    py: Python<'_>,
+    module_bytes: &[u8],
+    open: ArrowArray,
+    high: ArrowArray,
+    low: ArrowArray,
+    close: ArrowArray,
+    volume: ArrowArray,
+    params_json: &str,
+    limits_json: &str,
+) -> PyResult<String> {
+    let bars = Bars::new(open, high, low, close, volume, None);
+    let input = bars.input()?;
+    py.detach(|| api::sandbox_audit_indicator(module_bytes, params_json, &input, limits_json))
+        .map_err(value_error)
+}
+
+/// Backtests a strategy module: the backtest and the fuel used, as JSON.
+#[pyfunction]
+#[pyo3(signature = (module_bytes, open, high, low, close, volume, ts_open_ms=None, params_json="", config_json="", limits_json=""))]
+#[allow(clippy::too_many_arguments)]
+fn sandbox_backtest(
+    py: Python<'_>,
+    module_bytes: &[u8],
+    open: ArrowArray,
+    high: ArrowArray,
+    low: ArrowArray,
+    close: ArrowArray,
+    volume: ArrowArray,
+    ts_open_ms: Option<ArrowArray>,
+    params_json: &str,
+    config_json: &str,
+    limits_json: &str,
+) -> PyResult<String> {
+    let bars = Bars::new(open, high, low, close, volume, ts_open_ms);
+    let input = bars.input()?;
+    py.detach(|| api::sandbox_backtest(module_bytes, params_json, &input, config_json, limits_json))
+        .map_err(value_error)
+}
+
+/// Runs the six checks on a strategy module: the validation report, as JSON.
+#[pyfunction]
+#[pyo3(signature = (module_bytes, open, high, low, close, volume, ts_open_ms=None, config_json="", limits_json=""))]
+#[allow(clippy::too_many_arguments)]
+fn sandbox_validate(
+    py: Python<'_>,
+    module_bytes: &[u8],
+    open: ArrowArray,
+    high: ArrowArray,
+    low: ArrowArray,
+    close: ArrowArray,
+    volume: ArrowArray,
+    ts_open_ms: Option<ArrowArray>,
+    config_json: &str,
+    limits_json: &str,
+) -> PyResult<String> {
+    let bars = Bars::new(open, high, low, close, volume, ts_open_ms);
+    let input = bars.input()?;
+    py.detach(|| api::sandbox_validate(module_bytes, &input, config_json, limits_json))
+        .map_err(value_error)
+}
+
+/// An author's reputation from resolved calls, as JSON.
+#[pyfunction]
+#[pyo3(signature = (input_json, config_json=""))]
+fn social_reputation(input_json: &str, config_json: &str) -> PyResult<String> {
+    api::social_reputation(input_json, config_json).map_err(value_error)
+}
+
+/// Leave-one-out Sharpe contributions of R multiples, as JSON.
+#[pyfunction]
+fn social_sharpe_contributions(r: Vec<f64>) -> String {
+    api::social_sharpe_contributions(&r)
+}
+
+/// Screens a call for spam and pump-and-dump patterns, as JSON.
+#[pyfunction]
+#[pyo3(signature = (post_json, config_json=""))]
+fn social_screen(post_json: &str, config_json: &str) -> PyResult<String> {
+    api::social_screen(post_json, config_json).map_err(value_error)
+}
+
+/// Performance of an account history, as JSON.
+#[pyfunction]
+fn track_record(points_json: &str) -> PyResult<String> {
+    api::track_record(points_json).map_err(value_error)
+}
+
 #[pymodule]
 fn quantterminal_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(sandbox_inspect, module)?)?;
+    module.add_function(wrap_pyfunction!(sandbox_indicator, module)?)?;
+    module.add_function(wrap_pyfunction!(sandbox_audit_indicator, module)?)?;
+    module.add_function(wrap_pyfunction!(sandbox_backtest, module)?)?;
+    module.add_function(wrap_pyfunction!(sandbox_validate, module)?)?;
+    module.add_function(wrap_pyfunction!(social_reputation, module)?)?;
+    module.add_function(wrap_pyfunction!(social_sharpe_contributions, module)?)?;
+    module.add_function(wrap_pyfunction!(social_screen, module)?)?;
+    module.add_function(wrap_pyfunction!(track_record, module)?)?;
     module.add_function(wrap_pyfunction!(indicator_catalog, module)?)?;
     module.add_function(wrap_pyfunction!(compute_indicator, module)?)?;
     module.add_function(wrap_pyfunction!(volume_profile, module)?)?;

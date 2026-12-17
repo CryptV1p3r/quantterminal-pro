@@ -14,8 +14,11 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use super::ParamSpace;
 use super::{CheckError, Gate, Result, map_indices};
-use crate::backtest::{ParamSet, StrategySpec};
+use crate::backtest::ParamSet;
+#[cfg(test)]
+use crate::backtest::StrategySpec;
 
 /// Settings of the sensitivity check.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -87,18 +90,19 @@ pub type Neighbour = (BTreeMap<String, f64>, ParamSet);
 
 /// The neighbour parameter sets of `base` (without `base` itself) and the mode used.
 pub fn neighbours(
-    spec: &StrategySpec,
+    spec: &(impl ParamSpace + ?Sized),
     base: &ParamSet,
     config: &SensitivityConfig,
 ) -> (Vec<Neighbour>, &'static str) {
     let mut steps = vec![0.0];
     steps.extend(config.steps.iter().copied().filter(|s| *s != 0.0));
-    let names: Vec<&String> = spec.params.keys().collect();
+    let defs = spec.param_defs();
+    let names: Vec<&String> = defs.keys().collect();
     // Per parameter: the distinct (move, value) pairs.
     let axes: Vec<Vec<(f64, f64)>> = names
         .iter()
         .map(|name| {
-            let def = spec.params[*name];
+            let def = defs[*name];
             let value = base[*name];
             let mut out: Vec<(f64, f64)> = Vec::new();
             for &s in &steps {
@@ -164,7 +168,7 @@ pub fn neighbours(
 /// error when the parameters cannot be computed (a neighbour that cannot run counts as a
 /// total loss).
 pub fn sensitivity<F>(
-    spec: &StrategySpec,
+    spec: &(impl ParamSpace + ?Sized),
     base: &ParamSet,
     base_metrics: (f64, f64),
     config: &SensitivityConfig,
@@ -178,7 +182,7 @@ where
             "max_drop must be positive".into(),
         ));
     }
-    if spec.params.is_empty() {
+    if spec.param_defs().is_empty() {
         return Err(CheckError::Insufficient(
             "the strategy has no parameters to perturb".into(),
         ));

@@ -53,6 +53,7 @@ __all__ = [
     "RunVerification",
     "default_key_path",
     "key_id",
+    "load_key_file",
     "load_signing_key",
     "public_key_text",
     "sign",
@@ -108,6 +109,11 @@ def _key_from_file(path: Path) -> Ed25519PrivateKey:
             raise CertificateError(f"{path} does not hold an Ed25519 key")
         return key
     return Ed25519PrivateKey.from_private_bytes(_seed(data.decode("ascii"), str(path)))
+
+
+def load_key_file(path: Path) -> Ed25519PrivateKey:
+    """An Ed25519 key from a PEM or raw-seed file that only its owner can read (mode 600)."""
+    return _key_from_file(path)
 
 
 def default_key_path() -> Path:

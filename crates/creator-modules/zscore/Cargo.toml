@@ -1,0 +1,12 @@
+[package]
+name = "qt-zscore"
+description = "Sample marketplace indicator: rolling z-score of the close and its mean"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+qt-module-sdk = { path = "../sdk" }

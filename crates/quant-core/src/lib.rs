@@ -31,11 +31,13 @@ pub mod orderflow;
 pub mod primitives;
 pub mod risk;
 pub mod rng;
+pub mod sandbox;
 pub mod schema;
 pub mod screener;
 pub mod seasonals;
 mod serde_ext;
 pub mod sessions;
+pub mod social;
 pub mod stats;
 pub mod validation;
 

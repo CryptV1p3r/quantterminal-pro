@@ -390,58 +390,7 @@ impl StrategySpec {
     /// lexicographic order of parameter names. When there are more than `max` combinations an
     /// evenly spaced subset of `max` is returned. The defaults are always included.
     pub fn grid(&self, max: usize) -> Result<Vec<ParamSet>> {
-        let axes: Vec<(String, Vec<f64>)> = self
-            .params
-            .iter()
-            .map(|(name, p)| {
-                let count = ((p.max - p.min) / p.step + 1e-9).floor() as usize + 1;
-                let values = (0..count)
-                    .map(|k| {
-                        let v = p.min + k as f64 * p.step;
-                        if p.integer { v.round() } else { v }
-                    })
-                    .collect();
-                (name.clone(), values)
-            })
-            .collect();
-        let total = axes
-            .iter()
-            .try_fold(1_usize, |acc, (_, v)| acc.checked_mul(v.len()));
-        match total {
-            Some(t) if t <= MAX_GRID => {}
-            _ => {
-                return Err(BacktestError::InvalidStrategy(format!(
-                    "the parameter grid has more than {MAX_GRID} combinations; widen the steps"
-                )));
-            }
-        }
-        let mut all = vec![ParamSet::new()];
-        for (name, values) in &axes {
-            let mut next = Vec::with_capacity(all.len() * values.len());
-            for base in &all {
-                for v in values {
-                    let mut p = base.clone();
-                    p.insert(name.clone(), *v);
-                    next.push(p);
-                }
-            }
-            all = next;
-        }
-        all.retain(|p| self.grid_is_valid(p));
-        let max = max.max(1);
-        let mut grid = if all.len() > max {
-            let stride = all.len() as f64 / max as f64;
-            (0..max)
-                .map(|k| all[(k as f64 * stride).floor() as usize].clone())
-                .collect()
-        } else {
-            all
-        };
-        let defaults = self.defaults();
-        if !grid.contains(&defaults) {
-            grid.push(defaults);
-        }
-        Ok(grid)
+        param_grid(&self.params, &self.constraints, max)
     }
 
     /// Computes the indicators for `params` on `bars`.
@@ -610,6 +559,115 @@ fn shift(values: Vec<f64>, offset: i64) -> Vec<f64> {
     lagged(&values, offset as usize)
 }
 
+/// The defaults of `params`: the parameter set traded live.
+pub fn param_defaults(params: &BTreeMap<String, ParamDef>) -> ParamSet {
+    params.iter().map(|(k, p)| (k.clone(), p.default)).collect()
+}
+
+/// Checks parameter definitions: finite ranges, positive steps, the default inside its range,
+/// whole numbers for integer parameters, and defaults that satisfy `constraints`.
+pub fn check_params(params: &BTreeMap<String, ParamDef>, constraints: &[Constraint]) -> Result<()> {
+    let bad = |m: String| Err(BacktestError::InvalidStrategy(m));
+    for (name, p) in params {
+        let finite = [p.default, p.min, p.max, p.step]
+            .iter()
+            .all(|v| v.is_finite());
+        if !finite || p.min > p.max || p.step <= 0.0 {
+            return bad(format!(
+                "parameter {name}: need finite min <= max and step > 0"
+            ));
+        }
+        if p.default < p.min || p.default > p.max {
+            return bad(format!("parameter {name}: default outside [min, max]"));
+        }
+        if p.integer
+            && [p.default, p.min, p.max, p.step]
+                .iter()
+                .any(|v| v.fract() != 0.0)
+        {
+            return bad(format!(
+                "parameter {name}: integer parameters need whole numbers"
+            ));
+        }
+    }
+    for c in constraints {
+        for o in c.operands() {
+            if let ConstraintOperand::Param(name) = o
+                && !params.contains_key(name)
+            {
+                return bad(format!("unknown parameter {name:?}"));
+            }
+        }
+    }
+    let defaults = param_defaults(params);
+    if !constraints.iter().all(|c| c.holds(&defaults)) {
+        return bad("the default parameters break a constraint".into());
+    }
+    Ok(())
+}
+
+/// Every combination of the ranges of `params` that satisfies `constraints`, in lexicographic
+/// order of parameter names; an evenly spaced subset of `max` when there are more, always
+/// including the defaults (see [`StrategySpec::grid`]).
+pub fn param_grid(
+    params: &BTreeMap<String, ParamDef>,
+    constraints: &[Constraint],
+    max: usize,
+) -> Result<Vec<ParamSet>> {
+    let axes: Vec<(String, Vec<f64>)> = params
+        .iter()
+        .map(|(name, p)| {
+            let count = ((p.max - p.min) / p.step + 1e-9).floor() as usize + 1;
+            let values = (0..count)
+                .map(|k| {
+                    let v = p.min + k as f64 * p.step;
+                    if p.integer { v.round() } else { v }
+                })
+                .collect();
+            (name.clone(), values)
+        })
+        .collect();
+    let total = axes
+        .iter()
+        .try_fold(1_usize, |acc, (_, v)| acc.checked_mul(v.len()));
+    match total {
+        Some(t) if t <= MAX_GRID => {}
+        _ => {
+            return Err(BacktestError::InvalidStrategy(format!(
+                "the parameter grid has more than {MAX_GRID} combinations; widen the steps"
+            )));
+        }
+    }
+    let holds = |p: &ParamSet| constraints.iter().all(|c| c.holds(p));
+    let mut all = vec![ParamSet::new()];
+    for (name, values) in &axes {
+        let mut next = Vec::with_capacity(all.len() * values.len());
+        for base in &all {
+            for v in values {
+                let mut p = base.clone();
+                p.insert(name.clone(), *v);
+                next.push(p);
+            }
+        }
+        all = next;
+    }
+    all.retain(|p| holds(p));
+    let max = max.max(1);
+    let mut grid = if all.len() > max {
+        let stride = all.len() as f64 / max as f64;
+        (0..max)
+            .map(|k| all[(k as f64 * stride).floor() as usize].clone())
+            .collect()
+    } else {
+        all
+    };
+    let defaults = param_defaults(params);
+    if !grid.contains(&defaults) {
+        grid.push(defaults);
+    }
+    Ok(grid)
+}
+
 impl Constraint {
     fn operands(&self) -> &[ConstraintOperand; 2] {
         match self {
@@ -617,7 +675,8 @@ impl Constraint {
         }
     }
 
-    fn holds(&self, params: &ParamSet) -> bool {
+    /// Whether `params` satisfies the relation (a missing parameter fails it).
+    pub fn holds(&self, params: &ParamSet) -> bool {
         let value = |o: &ConstraintOperand| match o {
             ConstraintOperand::Number(x) => Some(*x),
             ConstraintOperand::Param(name) => params.get(name).copied(),
