@@ -30,6 +30,7 @@ export interface SyncListener {
 export class SyncHub {
   private readonly listeners = new Map<string, SyncListener>();
   private forwarding = false;
+  private readonly taps = new Set<(event: CrosshairEvent) => void>();
   settings: Pick<SyncSettings, 'crosshair' | 'dateRange'> = { crosshair: true, dateRange: false };
   /** The last range a pane published, so a pane that appears can join it. */
   lastRange: RangeEvent | null = null;
@@ -51,7 +52,19 @@ export class SyncHub {
     }
   }
 
+  /**
+   * Hears every crosshair a pane publishes, whatever the sync settings (the multiplayer layer
+   * shares the user's cursor with the room). Returns the unsubscribe function.
+   */
+  tap(listener: (event: CrosshairEvent) => void): () => void {
+    this.taps.add(listener);
+    return () => {
+      this.taps.delete(listener);
+    };
+  }
+
   publishCrosshair(event: CrosshairEvent): void {
+    if (!this.forwarding) for (const tap of this.taps) tap(event);
     if (!this.settings.crosshair) return;
     this.forward(event.source, (l) => l.crosshair(event));
   }

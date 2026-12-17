@@ -19,6 +19,7 @@ import {
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 
 import { ANCHOR_COUNT, TimeIndex, hitTest, moveDrawing, type Anchor, type Drawing, type DrawingKind, type Point } from '../drawings/model.ts';
+import { CollabLayer, EMPTY_COLLAB_SCENE, type CollabScene } from '../collab/primitive.ts';
 import { DrawingsPrimitive } from '../drawings/primitive.ts';
 import { breakAtGaps, toLineData } from '../indicators/series.ts';
 import { EMPTY_SCENE, type OverlayLine, type SessionScene } from '../sessions/model.ts';
@@ -89,6 +90,12 @@ interface ChartPaneProps {
   onDrawingCreate?: (drawing: NewDrawing) => void;
   onDrawingChange?: (drawing: Drawing) => void;
   onDrawingSelect?: (id: string | null) => void;
+  /** Other people's cursors and the room's comment pins. */
+  collab?: CollabScene;
+  /** A click picks a point (to anchor a comment) instead of drawing or panning. */
+  pickMode?: boolean;
+  onPick?: (anchor: Anchor) => void;
+  onPinSelect?: (id: string) => void;
 }
 
 interface ChartHandles {
@@ -98,6 +105,7 @@ interface ChartHandles {
   markers: ISeriesMarkersPluginApi<Time>;
   drawings: DrawingsPrimitive;
   sessions: SessionLayer;
+  collab: CollabLayer;
 }
 
 interface Placing {
@@ -151,6 +159,10 @@ export function ChartPane({
   onDrawingCreate,
   onDrawingChange,
   onDrawingSelect,
+  collab = EMPTY_COLLAB_SCENE,
+  pickMode = false,
+  onPick,
+  onPinSelect,
 }: ChartPaneProps) {
   const wrapperRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -173,10 +185,10 @@ export function ChartPane({
   const decimals = useMemo(() => priceDecimals(bars), [bars]);
 
   // Everything the event handlers read, kept current without re-subscribing them.
-  const live = useRef({ bars, times, index, instrument, paneId, hub, drawings, selectedDrawing, tool, decimals });
-  live.current = { bars, times, index, instrument, paneId, hub, drawings, selectedDrawing, tool, decimals };
-  const callbacks = useRef({ onActivate, onDrawingCreate, onDrawingChange, onDrawingSelect });
-  callbacks.current = { onActivate, onDrawingCreate, onDrawingChange, onDrawingSelect };
+  const live = useRef({ bars, times, index, instrument, paneId, hub, drawings, selectedDrawing, tool, decimals, pickMode });
+  live.current = { bars, times, index, instrument, paneId, hub, drawings, selectedDrawing, tool, decimals, pickMode };
+  const callbacks = useRef({ onActivate, onDrawingCreate, onDrawingChange, onDrawingSelect, onPick, onPinSelect });
+  callbacks.current = { onActivate, onDrawingCreate, onDrawingChange, onDrawingSelect, onPick, onPinSelect };
 
   /** Repaints the drawings layer from the props plus any drag or placement in progress. */
   const paintDrawings = () => {
@@ -220,8 +232,16 @@ export function ChartPane({
     candles.attachPrimitive(sessionLayer);
     const drawingsLayer = new DrawingsPrimitive();
     candles.attachPrimitive(drawingsLayer);
+    const collabLayer = new CollabLayer();
+    candles.attachPrimitive(collabLayer);
+    collabLayer.onPlaced = (pins, cursors) => {
+      const wrapper = wrapperRef.current;
+      if (wrapper === null) return;
+      wrapper.dataset.cursors = String(cursors);
+      wrapper.dataset.pins = JSON.stringify(pins.map((pin) => ({ id: pin.id, x: Math.round(pin.x), y: Math.round(pin.y) })));
+    };
     const markerApi = createSeriesMarkers(candles, []);
-    handlesRef.current = { chart, candles, volume, markers: markerApi, drawings: drawingsLayer, sessions: sessionLayer };
+    handlesRef.current = { chart, candles, volume, markers: markerApi, drawings: drawingsLayer, sessions: sessionLayer, collab: collabLayer };
 
     const onCrosshair = (param: MouseEventParams<Time>) => {
       const { hub: h, index: idx, instrument: inst, paneId: id } = live.current;
@@ -432,17 +452,21 @@ export function ChartPane({
 
   useEffect(paintDrawings, [drawings, selectedDrawing, index, times, decimals]);
 
+  useEffect(() => {
+    handlesRef.current?.collab.setScene(collab, index);
+  }, [collab, index]);
+
   // The chart must not pan while a tool places points.
   useEffect(() => {
     const handles = handlesRef.current;
     if (handles === null) return;
-    const free = tool === null;
+    const free = tool === null && !pickMode;
     handles.chart.applyOptions({ handleScroll: free, handleScale: free });
     if (tool === null && placingRef.current !== null) {
       placingRef.current = null;
       paintDrawings();
     }
-  }, [tool]);
+  }, [tool, pickMode]);
 
   useEffect(() => {
     if (tool === null) return undefined;
@@ -482,6 +506,11 @@ export function ChartPane({
     if (handles === null || p === null || event.button !== 0) return;
     const anchor = handles.drawings.toAnchor(p);
     if (anchor === null) return;
+    if (live.current.pickMode) {
+      event.stopPropagation();
+      callbacks.current.onPick?.(anchor);
+      return;
+    }
     const currentTool = live.current.tool;
     if (currentTool !== null) {
       event.stopPropagation();
@@ -498,6 +527,12 @@ export function ChartPane({
         finishPlacing([placing.anchors[0] ?? anchor, anchor]);
       }
       paintDrawings();
+      return;
+    }
+    const pin = handles.collab.pinAt(p);
+    if (pin !== null) {
+      event.stopPropagation();
+      callbacks.current.onPinSelect?.(pin);
       return;
     }
     const hit = hitTest(handles.drawings.place(), p, live.current.selectedDrawing);
@@ -539,7 +574,8 @@ export function ChartPane({
     }
     if (container !== null && p !== null) {
       const over = live.current.tool === null && hitTest(handles.drawings.place(), p, live.current.selectedDrawing) !== null;
-      container.style.cursor = live.current.tool !== null ? 'crosshair' : over ? 'move' : '';
+      const overPin = handles.collab.pinAt(p) !== null;
+      container.style.cursor = live.current.tool !== null || live.current.pickMode ? 'crosshair' : overPin ? 'pointer' : over ? 'move' : '';
     }
   }
 
@@ -557,7 +593,7 @@ export function ChartPane({
     const dragging = draggingRef.current;
     if (dragging === null || handles === null) return;
     draggingRef.current = null;
-    const free = live.current.tool === null;
+    const free = live.current.tool === null && !live.current.pickMode;
     handles.chart.applyOptions({ handleScroll: free, handleScale: free });
     if (dragging.current !== dragging.original) callbacks.current.onDrawingChange?.(dragging.current);
     paintDrawings();

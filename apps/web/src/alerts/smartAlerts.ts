@@ -8,6 +8,7 @@
 import type { AlertNodeState } from '@quantterminal/quant-wasm';
 
 import { omsRequest, type OmsConnection } from '../screener/omsAlerts.ts';
+import { serviceWorker, serviceWorkerAvailable } from '../pwa.ts';
 
 export type Side = 'BUY' | 'SELL';
 
@@ -168,19 +169,18 @@ function base64UrlBytes(text: string): Uint8Array<ArrayBuffer> {
 
 /** Whether this browser can receive Web Push (service workers, PushManager, a secure context). */
 export function pushSupported(): boolean {
-  return typeof window !== 'undefined' && window.isSecureContext && 'serviceWorker' in navigator && 'PushManager' in window;
+  return serviceWorkerAvailable() && 'PushManager' in window;
 }
 
 /**
- * Subscribes this browser to the OMS's notifications: registers `/push-sw.js`, asks for
+ * Subscribes this browser to the OMS's notifications: registers the service worker, asks for
  * permission, subscribes with the server's VAPID key and registers the subscription.
  */
 export async function subscribeToPush(conn: OmsConnection, label: string): Promise<void> {
-  if (!pushSupported()) throw new Error('this browser cannot receive push notifications here (it needs HTTPS or localhost)');
+  if (!pushSupported()) throw new Error('this browser cannot receive push notifications here (it needs the production build on HTTPS or localhost)');
   const { public_key: key } = await omsRequest<{ public_key: string }>(conn, 'GET', '/v1/push/vapid');
   if ((await Notification.requestPermission()) !== 'granted') throw new Error('notifications are blocked for this page');
-  const registration = await navigator.serviceWorker.register('/push-sw.js');
-  await navigator.serviceWorker.ready;
+  const registration = await serviceWorker();
   const subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: base64UrlBytes(key) });
   await omsRequest(conn, 'POST', '/v1/push/subscriptions', { ...subscription.toJSON(), label });
 }

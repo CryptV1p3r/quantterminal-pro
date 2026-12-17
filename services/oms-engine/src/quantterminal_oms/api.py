@@ -16,11 +16,9 @@ and Web Push (``/v1/push/*``, see :mod:`quantterminal_oms.notify`).
 from __future__ import annotations
 
 import asyncio
-import hmac
-import ipaddress
 import re
 import uuid
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from typing import Annotated, Any, Literal
 
@@ -41,6 +39,8 @@ from .alerts import (
     UnknownAlertError,
     compile_alert_query,
 )
+from .auth import AdminOnly, Caller, caller, own, resolver, socket_principal
+from .collab import Collab, CollabError, ForbiddenError, Role, UnknownRoomError
 from .domain import (
     BracketPolicy,
     CancelRequested,
@@ -52,12 +52,14 @@ from .domain import (
 )
 from .engine import Engine, UnknownVenueError
 from .export import AccountTable, export_account
+from .extension import Extension
 from .graduation import (
     GraduationInputError,
     GraduationRecord,
     StrategyNotGraduatedError,
     inline_bars,
 )
+from .identity import Identity, IdentityError, Principal, UnknownUserError, User
 from .keys import DelegatedKey, KeyVault, VaultError
 from .machine import InvalidRequestError, ManagedBracket
 from .notify import PushNotifier, PushSubscription
@@ -427,28 +429,47 @@ class BracketView(BaseModel):
         )
 
 
+class UserIn(_Body):
+    name: str = Field(min_length=1, max_length=48)
+    accounts: list[str] = Field(default_factory=list, max_length=64)
+
+
+class AccountsIn(_Body):
+    accounts: list[str] = Field(max_length=64)
+
+
+class DisableIn(_Body):
+    disabled: bool = True
+
+
+class RoomIn(_Body):
+    name: str = Field(min_length=1, max_length=80)
+
+
+class MemberIn(_Body):
+    role: Role
+
+
+class ThreadIn(_Body):
+    """A comment thread anchored at ``(price, ts)``: the exact price and bar open time
+    (epoch ms), so the pin stays on that point at any zoom or scale."""
+
+    price: float
+    ts: int = Field(ge=MIN_TS_MS, le=MAX_TS_MS)
+    text: str = Field(min_length=1, max_length=2_000)
+    symbol: str | None = Field(default=None, max_length=64)
+    timeframe: str | None = Field(default=None, max_length=8)
+
+
+class ReplyIn(_Body):
+    text: str = Field(min_length=1, max_length=2_000)
+
+
+class ResolveIn(_Body):
+    resolved: bool = True
+
+
 # -- authentication -------------------------------------------------------------------------------
-
-
-def _loopback(host: str | None) -> bool:
-    if host is None:
-        return False
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return host == "localhost"
-
-
-def _authorizer(token: str | None) -> Callable[[str | None, str | None], bool]:
-    def allowed(header: str | None, host: str | None) -> bool:
-        if token is None:
-            return _loopback(host)
-        if header is None:
-            return False
-        scheme, _, given = header.partition(" ")
-        return scheme.lower() == "bearer" and hmac.compare_digest(given.encode(), token.encode())
-
-    return allowed
 
 
 # -- application ----------------------------------------------------------------------------------
@@ -465,14 +486,21 @@ def create_app(
     alerts: ScreenerAlerts | None = None,
     smart_alerts: SmartAlerts | None = None,
     push: PushNotifier | None = None,
+    identity: Identity | None = None,
+    collab: Collab | None = None,
+    extensions: Sequence[Extension] = (),
 ) -> FastAPI:
     """The API over ``engine``. With ``manage_engine`` the app starts and stops the engine.
     ``vault`` and ``hyperliquid`` enable the delegated-key routes. ``cors_origins`` lists the
     browser origins (the web workstation's Strategy Tester and trading panels) allowed to call
     it; they still need the bearer token, or a loopback address without one. ``alerts``
     enables the screener alert routes and ``smart_alerts`` the smart alert routes; the app
-    starts and stops their background loops. ``push`` enables the Web Push routes."""
-    allowed = _authorizer(token)
+    starts and stops their background loops. ``push`` enables the Web Push routes.
+
+    ``identity`` adds users (their own tokens and accounts, see :mod:`quantterminal_oms.identity`)
+    and ``collab`` the multiplayer chart rooms. ``extensions`` add routers and background
+    services (the signal ledger, the marketplace, copy trading, the offline workspace)."""
+    resolve = resolver(token, identity)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -482,9 +510,13 @@ def create_app(
             await alerts.start()
         if smart_alerts is not None:
             await smart_alerts.start()
+        for extension in extensions:
+            await extension.start()
         try:
             yield
         finally:
+            for extension in reversed(extensions):
+                await extension.stop()
             if smart_alerts is not None:
                 await smart_alerts.stop()
             if alerts is not None:
@@ -493,6 +525,7 @@ def create_app(
                 await engine.stop()
 
     app = FastAPI(title="QuantTerminal OMS", version=__version__, lifespan=lifespan)
+    app.state.resolve = resolve
     if cors_origins:
         app.add_middleware(
             CORSMiddleware,
@@ -503,12 +536,12 @@ def create_app(
             max_age=600,
         )
 
-    async def authorized(request: Request) -> None:
-        host = request.client.host if request.client else None
-        if not allowed(request.headers.get("authorization"), host):
-            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "missing or invalid bearer token")
+    def own_bracket(who: Principal, order_id: str) -> ManagedBracket:
+        b = engine.get(order_id)
+        own(who, b.order.account_id)
+        return b
 
-    router = APIRouter(dependencies=[Depends(authorized)])
+    router = APIRouter(dependencies=[Depends(caller)])
 
     @app.exception_handler(InvalidRequestError)
     async def _invalid(_: Request, error: InvalidRequestError) -> JSONResponse:
@@ -562,8 +595,18 @@ def create_app(
             "journal_mode": engine.store.pragma("journal_mode"),
         }
 
+    @router.get("/v1/me")
+    async def me(who: Caller) -> dict[str, Any]:
+        return {
+            "user_id": who.user_id,
+            "name": who.name,
+            "admin": who.admin,
+            "accounts": sorted(who.accounts),
+        }
+
     @router.post("/v1/brackets", status_code=201)
-    async def submit(body: BracketIn) -> BracketView:
+    async def submit(body: BracketIn, who: Caller) -> BracketView:
+        own(who, body.account_id)
         b = await engine.submit(
             body.to_order(engine.clock()), body.policy, strategy_hash=body.strategy_hash
         )
@@ -626,7 +669,7 @@ def create_app(
             )
         return record
 
-    @router.delete("/v1/strategies/graduations/{strategy_hash}")
+    @router.delete("/v1/strategies/graduations/{strategy_hash}", dependencies=AdminOnly)
     async def revoke(strategy_hash: str) -> dict[str, Any]:
         """Closes the lock for a strategy until it graduates again."""
         try:
@@ -637,32 +680,50 @@ def create_app(
             ) from None
         return record.summary()
 
-    @router.get("/v1/brackets")
-    async def brackets(
-        account_id: str | None = None,
-        state: str | None = None,
-        active: bool = False,
-        limit: Annotated[int, Query(ge=1, le=1000)] = 200,
-    ) -> list[BracketView]:
+    def find_brackets(
+        account_id: str | None, state: str | None, active: bool, limit: int
+    ) -> list[ManagedBracket]:
         if active:
-            found = [
+            return [
                 b
                 for b in engine.active()
                 if (account_id is None or b.order.account_id == account_id)
                 and (state is None or b.state == state)
             ]
+        stored = engine.store.brackets(account_id=account_id, state=state, limit=limit)
+        return [engine.get(b.order_id) for b in stored]
+
+    @router.get("/v1/brackets")
+    async def brackets(
+        who: Caller,
+        account_id: str | None = None,
+        state: str | None = None,
+        active: bool = False,
+        limit: Annotated[int, Query(ge=1, le=1000)] = 200,
+    ) -> list[BracketView]:
+        if account_id is not None:
+            own(who, account_id)
+            found = find_brackets(account_id, state, active, limit)
+        elif who.admin:
+            found = find_brackets(None, state, active, limit)
         else:
-            found = engine.store.brackets(account_id=account_id, state=state, limit=limit)
-            found = [engine.get(b.order_id) for b in found]
+            # A user without an account filter sees its own accounts only.
+            found = [
+                b
+                for account in sorted(who.accounts)
+                for b in find_brackets(account, state, active, limit)
+            ]
+            found.sort(key=lambda b: b.updated_at, reverse=True)
+            found = found[:limit]
         return [BracketView.of(b) for b in found]
 
     @router.get("/v1/brackets/{order_id}")
-    async def bracket(order_id: str) -> BracketView:
-        return BracketView.of(engine.get(order_id))
+    async def bracket(order_id: str, who: Caller) -> BracketView:
+        return BracketView.of(own_bracket(who, order_id))
 
     @router.get("/v1/brackets/{order_id}/journal")
-    async def journal(order_id: str) -> list[dict[str, Any]]:
-        engine.get(order_id)
+    async def journal(order_id: str, who: Caller) -> list[dict[str, Any]]:
+        own_bracket(who, order_id)
         return [
             {
                 "seq": j.seq,
@@ -674,29 +735,34 @@ def create_app(
         ]
 
     @router.post("/v1/brackets/{order_id}/cancel")
-    async def cancel(order_id: str) -> BracketView:
+    async def cancel(order_id: str, who: Caller) -> BracketView:
+        own_bracket(who, order_id)
         b = await engine.request(CancelRequested(ts=engine.clock(), order_id=order_id))
         return BracketView.of(b)
 
     @router.post("/v1/brackets/{order_id}/flatten")
-    async def flatten(order_id: str) -> BracketView:
+    async def flatten(order_id: str, who: Caller) -> BracketView:
+        own_bracket(who, order_id)
         b = await engine.request(FlattenRequested(ts=engine.clock(), order_id=order_id))
         return BracketView.of(b)
 
     @router.patch("/v1/brackets/{order_id}/stop")
-    async def move_stop(order_id: str, body: StopIn) -> BracketView:
+    async def move_stop(order_id: str, body: StopIn, who: Caller) -> BracketView:
+        own_bracket(who, order_id)
         event = StopMoveRequested(ts=engine.clock(), order_id=order_id, stop_price=body.stop_price)
         return BracketView.of(await engine.request(event))
 
     @router.patch("/v1/brackets/{order_id}/targets/{leg_id}")
-    async def move_target(order_id: str, leg_id: str, body: TargetIn) -> BracketView:
+    async def move_target(order_id: str, leg_id: str, body: TargetIn, who: Caller) -> BracketView:
+        own_bracket(who, order_id)
         event = TargetMoveRequested(
             ts=engine.clock(), order_id=order_id, leg_id=leg_id, target_price=body.target_price
         )
         return BracketView.of(await engine.request(event))
 
     @router.post("/v1/accounts/{account_id}/cancel-all")
-    async def cancel_all(account_id: str) -> list[BracketView]:
+    async def cancel_all(account_id: str, who: Caller) -> list[BracketView]:
+        own(who, account_id)
         out = []
         for b in [b for b in engine.active() if b.order.account_id == account_id]:
             try:
@@ -712,18 +778,23 @@ def create_app(
         return out
 
     @router.get("/v1/accounts/{account_id}/positions")
-    async def positions(account_id: str, venue: str | None = None) -> list[PortfolioPosition]:
+    async def positions(
+        account_id: str, who: Caller, venue: str | None = None
+    ) -> list[PortfolioPosition]:
+        own(who, account_id)
         return await engine.positions(account_id, venue)
 
     @router.get("/v1/accounts/{account_id}/export/{table}")
     async def export(
         account_id: str,
         table: AccountTable,
+        who: Caller,
         format: Literal["parquet", "csv", "arrow"] = "parquet",
         venue: str | None = None,
     ) -> Response:
         """The account's brackets (every state, from the OMS store) or open positions (from the
         venues) as one canonical Parquet, CSV or Arrow file."""
+        own(who, account_id)
         rows: list[BracketOrder] | list[PortfolioPosition]
         if table == "brackets":
             rows = [
@@ -744,7 +815,8 @@ def create_app(
         )
 
     @router.post("/v1/preview")
-    async def preview(body: PreviewIn) -> ExecutionPreview:
+    async def preview(body: PreviewIn, who: Caller) -> ExecutionPreview:
+        own(who, body.account_id)
         request = PreviewRequest(
             account_id=body.account_id,
             symbol=body.symbol,
@@ -762,7 +834,7 @@ def create_app(
             raise HTTPException(400, f"{name} is not a paper venue")
         return venue
 
-    @router.post("/v1/venues/{venue}/market/{symbol}/book", status_code=204)
+    @router.post("/v1/venues/{venue}/market/{symbol}/book", status_code=204, dependencies=AdminOnly)
     async def feed_book(venue: str, symbol: str, body: BookIn) -> None:
         """Market data for a paper venue: bar and tick replay drive paper trading with it."""
         book = OrderBook(
@@ -772,7 +844,9 @@ def create_app(
         )
         await paper(venue).on_book(symbol, book)
 
-    @router.post("/v1/venues/{venue}/market/{symbol}/trade", status_code=204)
+    @router.post(
+        "/v1/venues/{venue}/market/{symbol}/trade", status_code=204, dependencies=AdminOnly
+    )
     async def feed_trade(venue: str, symbol: str, body: TradeIn) -> None:
         await paper(venue).on_trade(symbol, body.price, body.size, body.aggressor, body.ts)
 
@@ -781,7 +855,7 @@ def create_app(
             raise HTTPException(404, "Hyperliquid is not configured")
         return hyperliquid
 
-    @router.post("/v1/dex/hyperliquid/agents", status_code=201)
+    @router.post("/v1/dex/hyperliquid/agents", status_code=201, dependencies=AdminOnly)
     async def new_agent(body: AgentIn) -> dict[str, Any]:
         """Creates an agent key and returns the EIP-712 message the master wallet signs."""
         approval = agents().prepare(
@@ -799,18 +873,18 @@ def create_app(
             "typed_data": approval.typed_data,
         }
 
-    @router.post("/v1/dex/hyperliquid/agents/{agent_address}/approve")
+    @router.post("/v1/dex/hyperliquid/agents/{agent_address}/approve", dependencies=AdminOnly)
     async def approve_agent(agent_address: str, body: ApprovalIn) -> KeyView:
         key = await agents().approve(agent_address, body.signature.model_dump())
         return KeyView.of(key)
 
-    @router.get("/v1/dex/keys")
+    @router.get("/v1/dex/keys", dependencies=AdminOnly)
     async def delegated_keys(venue: str | None = None) -> list[KeyView]:
         if vault is None:
             return []
         return [KeyView.of(k) for k in vault.keys(venue)]
 
-    @router.post("/v1/dex/keys/{venue}/{account_id}/{address}/revoke")
+    @router.post("/v1/dex/keys/{venue}/{account_id}/{address}/revoke", dependencies=AdminOnly)
     async def revoke_key(venue: str, account_id: str, address: str) -> KeyView:
         """Stops using a key here. Revoke it at the venue too (Hyperliquid: approve a new
         agent under the same name; dYdX: remove the authenticator)."""
@@ -819,7 +893,7 @@ def create_app(
         vault.set_status(venue, account_id, address, "REVOKED")
         return KeyView.of(vault.get(venue, account_id, address))
 
-    @router.post("/v1/screener/compile")
+    @router.post("/v1/screener/compile", dependencies=AdminOnly)
     async def compile_screen(body: ScreenIn) -> dict[str, Any]:
         """What the server's compiler makes of an English screen (nothing runs)."""
         plan = compile_alert_query(body.query, body.options())
@@ -845,7 +919,7 @@ def create_app(
             }
         )
 
-    @router.post("/v1/alerts", status_code=201)
+    @router.post("/v1/alerts", status_code=201, dependencies=AdminOnly)
     async def create_alert(body: AlertIn) -> AlertView:
         """Compiles the English screen on the server and scans it in the background."""
         alert = screener_alerts().create(
@@ -859,11 +933,11 @@ def create_app(
         )
         return view(alert, detail=True)
 
-    @router.get("/v1/alerts")
+    @router.get("/v1/alerts", dependencies=AdminOnly)
     async def list_alerts() -> list[AlertView]:
         return [view(a, detail=False) for a in screener_alerts().alerts()]
 
-    @router.get("/v1/alerts/events")
+    @router.get("/v1/alerts/events", dependencies=AdminOnly)
     async def alert_events(
         after: Annotated[int | None, Query(ge=0)] = None,
         limit: Annotated[int, Query(ge=1, le=1_000)] = 100,
@@ -871,11 +945,11 @@ def create_app(
         """Events of every alert: after ``after`` oldest first, or the latest newest first."""
         return screener_alerts().events(after=after, limit=limit)
 
-    @router.get("/v1/alerts/{alert_id}")
+    @router.get("/v1/alerts/{alert_id}", dependencies=AdminOnly)
     async def get_alert(alert_id: str) -> AlertView:
         return view(screener_alerts().get(alert_id), detail=True)
 
-    @router.patch("/v1/alerts/{alert_id}")
+    @router.patch("/v1/alerts/{alert_id}", dependencies=AdminOnly)
     async def patch_alert(alert_id: str, body: AlertPatch) -> AlertView:
         store = screener_alerts()
         current = store.get(alert_id)
@@ -897,11 +971,11 @@ def create_app(
             changes["options"] = options
         return view(store.update(alert_id, changes), detail=True)
 
-    @router.delete("/v1/alerts/{alert_id}", status_code=204)
+    @router.delete("/v1/alerts/{alert_id}", status_code=204, dependencies=AdminOnly)
     async def delete_alert(alert_id: str) -> None:
         screener_alerts().delete(alert_id)
 
-    @router.post("/v1/alerts/{alert_id}/run")
+    @router.post("/v1/alerts/{alert_id}/run", dependencies=AdminOnly)
     async def run_alert(alert_id: str) -> dict[str, Any]:
         """Scans the alert now; returns it with the event the scan raised, if any."""
         alert, event = await screener_alerts().run(alert_id)
@@ -910,7 +984,7 @@ def create_app(
             "event": None if event is None else event.model_dump(mode="json"),
         }
 
-    @router.get("/v1/alerts/{alert_id}/events")
+    @router.get("/v1/alerts/{alert_id}/events", dependencies=AdminOnly)
     async def events_of(
         alert_id: str,
         after: Annotated[int | None, Query(ge=0)] = None,
@@ -936,7 +1010,7 @@ def create_app(
                 fields["rule"] = None
         return SmartAlertView.model_validate(fields)
 
-    @router.post("/v1/smart-alerts/compile")
+    @router.post("/v1/smart-alerts/compile", dependencies=AdminOnly)
     async def compile_smart_rule(body: RuleIn) -> dict[str, Any]:
         """The expression tree the server compiles from an English rule (nothing is stored).
         A rule it cannot read is a 422 with the span to highlight."""
@@ -949,7 +1023,7 @@ def create_app(
                 422, {"message": message.rsplit(" (at ", 1)[0], "start": start, "end": end}
             ) from None
 
-    @router.post("/v1/smart-alerts", status_code=201)
+    @router.post("/v1/smart-alerts", status_code=201, dependencies=AdminOnly)
     async def create_smart_alert(body: SmartAlertIn) -> SmartAlertView:
         """Compiles the rule on the server and evaluates it as bars arrive. A bracket action is
         stored disarmed unless it says ``armed: true``."""
@@ -969,11 +1043,11 @@ def create_app(
         )
         return smart_view(alert, detail=True)
 
-    @router.get("/v1/smart-alerts")
+    @router.get("/v1/smart-alerts", dependencies=AdminOnly)
     async def list_smart_alerts() -> list[SmartAlertView]:
         return [smart_view(a, detail=False) for a in smart().alerts()]
 
-    @router.get("/v1/smart-alerts/events")
+    @router.get("/v1/smart-alerts/events", dependencies=AdminOnly)
     async def smart_alert_events(
         after: Annotated[int | None, Query(ge=0)] = None,
         limit: Annotated[int, Query(ge=1, le=1_000)] = 100,
@@ -981,11 +1055,11 @@ def create_app(
         """Events of every smart alert: after ``after`` oldest first, or the latest."""
         return smart().events(after=after, limit=limit)
 
-    @router.get("/v1/smart-alerts/{alert_id}")
+    @router.get("/v1/smart-alerts/{alert_id}", dependencies=AdminOnly)
     async def get_smart_alert(alert_id: str) -> SmartAlertView:
         return smart_view(smart().get(alert_id), detail=True)
 
-    @router.patch("/v1/smart-alerts/{alert_id}")
+    @router.patch("/v1/smart-alerts/{alert_id}", dependencies=AdminOnly)
     async def patch_smart_alert(alert_id: str, body: SmartAlertPatch) -> SmartAlertView:
         given = body.model_fields_set
         changes: dict[str, Any] = {
@@ -993,16 +1067,16 @@ def create_app(
         }
         return smart_view(smart().update(alert_id, changes), detail=True)
 
-    @router.delete("/v1/smart-alerts/{alert_id}", status_code=204)
+    @router.delete("/v1/smart-alerts/{alert_id}", status_code=204, dependencies=AdminOnly)
     async def delete_smart_alert(alert_id: str) -> None:
         smart().delete(alert_id)
 
-    @router.post("/v1/smart-alerts/{alert_id}/arm")
+    @router.post("/v1/smart-alerts/{alert_id}/arm", dependencies=AdminOnly)
     async def arm_smart_alert(alert_id: str, body: ArmIn) -> SmartAlertView:
         """One-click Alert -> Bracket: arms (or disarms) the alert's bracket action."""
         return smart_view(smart().arm(alert_id, body.armed), detail=True)
 
-    @router.post("/v1/smart-alerts/{alert_id}/run")
+    @router.post("/v1/smart-alerts/{alert_id}/run", dependencies=AdminOnly)
     async def run_smart_alert(alert_id: str) -> dict[str, Any]:
         """Evaluates the alert now; returns it with the event this raised, if any."""
         alert, event = await smart().run(alert_id)
@@ -1011,7 +1085,7 @@ def create_app(
             "event": None if event is None else event.model_dump(mode="json"),
         }
 
-    @router.get("/v1/smart-alerts/{alert_id}/events")
+    @router.get("/v1/smart-alerts/{alert_id}/events", dependencies=AdminOnly)
     async def smart_events_of(
         alert_id: str,
         after: Annotated[int | None, Query(ge=0)] = None,
@@ -1028,16 +1102,16 @@ def create_app(
             )
         return push
 
-    @router.get("/v1/push/vapid")
+    @router.get("/v1/push/vapid", dependencies=AdminOnly)
     async def vapid() -> dict[str, str]:
         """The ``applicationServerKey`` browsers subscribe with."""
         return {"public_key": notifier().public_key}
 
-    @router.get("/v1/push/subscriptions")
+    @router.get("/v1/push/subscriptions", dependencies=AdminOnly)
     async def push_subscriptions() -> list[PushSubscriptionView]:
         return [PushSubscriptionView.of(s) for s in notifier().subscriptions()]
 
-    @router.post("/v1/push/subscriptions", status_code=201)
+    @router.post("/v1/push/subscriptions", status_code=201, dependencies=AdminOnly)
     async def subscribe(body: PushSubscriptionIn) -> PushSubscriptionView:
         try:
             added = notifier().subscribe(
@@ -1047,12 +1121,12 @@ def create_app(
             raise HTTPException(422, str(error)) from None
         return PushSubscriptionView.of(added)
 
-    @router.delete("/v1/push/subscriptions", status_code=204)
+    @router.delete("/v1/push/subscriptions", status_code=204, dependencies=AdminOnly)
     async def unsubscribe(endpoint: Annotated[str, Query(min_length=1)]) -> None:
         if not notifier().unsubscribe(endpoint):
             raise HTTPException(404, "no such subscription")
 
-    @router.post("/v1/push/test")
+    @router.post("/v1/push/test", dependencies=AdminOnly)
     async def push_test() -> dict[str, int]:
         """Sends a test notification to every subscription."""
         return await notifier().send(
@@ -1064,16 +1138,150 @@ def create_app(
             }
         )
 
+    # -- users (Phase 6) ---------------------------------------------------------------------------
+
+    def users() -> Identity:
+        if identity is None:
+            raise HTTPException(404, "this server has no users (single-user mode)")
+        return identity
+
+    @app.exception_handler(IdentityError)
+    async def _identity(_: Request, error: IdentityError) -> JSONResponse:
+        return JSONResponse({"detail": str(error)}, status_code=422)
+
+    @app.exception_handler(UnknownUserError)
+    async def _unknown_user(_: Request, error: UnknownUserError) -> JSONResponse:
+        return JSONResponse({"detail": f"unknown user {error.args[0]}"}, status_code=404)
+
+    @router.post("/v1/users", status_code=201, dependencies=AdminOnly)
+    async def create_user(body: UserIn) -> dict[str, Any]:
+        """A new user; its token is in this response only."""
+        user, user_token = users().create(body.name, body.accounts, engine.clock())
+        return {"user": user.model_dump(), "token": user_token}
+
+    @router.get("/v1/users", dependencies=AdminOnly)
+    async def list_users() -> list[User]:
+        return users().users()
+
+    @router.get("/v1/users/directory")
+    async def directory() -> list[dict[str, str]]:
+        """Ids and names of active users (to invite them to a room)."""
+        return users().directory()
+
+    @router.put("/v1/users/{user_id}/accounts", dependencies=AdminOnly)
+    async def set_accounts(user_id: str, body: AccountsIn) -> User:
+        return users().set_accounts(user_id, body.accounts)
+
+    @router.post("/v1/users/{user_id}/token", dependencies=AdminOnly)
+    async def rotate_token(user_id: str) -> dict[str, str]:
+        return {"token": users().rotate(user_id)}
+
+    @router.post("/v1/users/{user_id}/disable", dependencies=AdminOnly)
+    async def disable_user(user_id: str, body: DisableIn) -> User:
+        return users().set_disabled(user_id, body.disabled)
+
+    # -- rooms (Phase 6) ---------------------------------------------------------------------------
+
+    def rooms() -> Collab:
+        if collab is None:
+            raise HTTPException(404, "multiplayer rooms need users on this server")
+        return collab
+
+    @app.exception_handler(CollabError)
+    async def _collab(_: Request, error: CollabError) -> JSONResponse:
+        return JSONResponse({"detail": str(error)}, status_code=422)
+
+    @app.exception_handler(UnknownRoomError)
+    async def _unknown_room(_: Request, error: UnknownRoomError) -> JSONResponse:
+        return JSONResponse({"detail": f"unknown room {error.args[0]}"}, status_code=404)
+
+    @app.exception_handler(ForbiddenError)
+    async def _forbidden(_: Request, error: ForbiddenError) -> JSONResponse:
+        return JSONResponse({"detail": str(error)}, status_code=403)
+
+    @router.post("/v1/rooms", status_code=201)
+    async def create_room(body: RoomIn, who: Caller) -> Any:
+        return rooms().create_room(who, body.name)
+
+    @router.get("/v1/rooms")
+    async def list_rooms(who: Caller) -> Any:
+        return rooms().rooms(who)
+
+    @router.get("/v1/rooms/{room_id}")
+    async def get_room(room_id: str, who: Caller) -> Any:
+        return rooms().room(who, room_id)
+
+    @router.put("/v1/rooms/{room_id}/members/{user_id}")
+    async def set_member(room_id: str, user_id: str, body: MemberIn, who: Caller) -> Any:
+        return rooms().set_member(who, room_id, user_id, body.role)
+
+    @router.delete("/v1/rooms/{room_id}/members/{user_id}")
+    async def remove_member(room_id: str, user_id: str, who: Caller) -> Any:
+        return rooms().remove_member(who, room_id, user_id)
+
+    @router.get("/v1/rooms/{room_id}/comments")
+    async def comment_threads(room_id: str, who: Caller) -> list[dict[str, Any]]:
+        return rooms().threads(who, room_id)
+
+    @router.post("/v1/rooms/{room_id}/comments", status_code=201)
+    async def new_thread(room_id: str, body: ThreadIn, who: Caller) -> dict[str, Any]:
+        """A comment thread anchored at an exact price and bar time."""
+        return rooms().add_thread(
+            who,
+            room_id,
+            price=body.price,
+            ts=body.ts,
+            text=body.text,
+            symbol=body.symbol,
+            timeframe=body.timeframe,
+        )
+
+    @router.post("/v1/rooms/{room_id}/comments/{thread_id}/replies", status_code=201)
+    async def reply(room_id: str, thread_id: str, body: ReplyIn, who: Caller) -> dict[str, Any]:
+        try:
+            return rooms().reply(who, room_id, thread_id, body.text)
+        except KeyError:
+            raise HTTPException(404, f"unknown thread {thread_id}") from None
+
+    @router.post("/v1/rooms/{room_id}/comments/{thread_id}/resolve", status_code=204)
+    async def resolve_thread(room_id: str, thread_id: str, body: ResolveIn, who: Caller) -> None:
+        try:
+            rooms().resolve_thread(who, room_id, thread_id, body.resolved)
+        except KeyError:
+            raise HTTPException(404, f"unknown thread {thread_id}") from None
+
+    for extension in extensions:
+        extension.routes(router)
+
     app.include_router(router)
+
+    @app.websocket("/v1/collab/signal")
+    async def signal(socket: WebSocket) -> None:
+        """y-webrtc signaling and voice huddles (see :mod:`quantterminal_oms.collab`)."""
+        who = socket_principal(socket)
+        if who is None or collab is None:
+            await socket.close(code=4401 if who is None else 4404)
+            return
+        await socket.accept()
+        await collab.signal(socket, who)
+
+    @app.websocket("/v1/collab/{doc_name}")
+    async def collaborate(socket: WebSocket, doc_name: str) -> None:
+        """A y-websocket connection to a shared document."""
+        who = socket_principal(socket)
+        if who is None or collab is None:
+            await socket.close(code=4401 if who is None else 4404)
+            return
+        if collab.access(who, doc_name) is None:
+            await socket.close(code=4403)
+            return
+        await socket.accept()
+        await collab.serve(socket, who, doc_name)
 
     @app.websocket("/v1/stream")
     async def stream(socket: WebSocket) -> None:
-        header = socket.headers.get("authorization")
-        query = socket.query_params.get("token")
-        if header is None and query is not None:
-            header = f"Bearer {query}"
-        host = socket.client.host if socket.client else None
-        if not allowed(header, host):
+        who = socket_principal(socket)
+        if who is None:
             await socket.close(code=4401)
             return
         await socket.accept()
@@ -1085,7 +1293,8 @@ def create_app(
             queue.put_nowait(message)
 
         def push(b: ManagedBracket) -> None:
-            put({"type": "bracket", "data": _json(BracketView.of(b))})
+            if who.owns(b.order.account_id):
+                put({"type": "bracket", "data": _json(BracketView.of(b))})
 
         def push_alert(event: AlertEvent) -> None:
             put({"type": "alert", "data": event.model_dump(mode="json")})
@@ -1094,11 +1303,15 @@ def create_app(
             put({"type": "smart_alert", "data": event.model_dump(mode="json")})
 
         unsubscribe = engine.listen(push)
-        unsubscribe_alerts = alerts.listen(push_alert) if alerts is not None else None
-        unsubscribe_smart = smart_alerts.listen(push_smart) if smart_alerts is not None else None
+        unsubscribe_alerts = alerts.listen(push_alert) if alerts is not None and who.admin else None
+        unsubscribe_smart = (
+            smart_alerts.listen(push_smart) if smart_alerts is not None and who.admin else None
+        )
 
         async def pump() -> None:
             for b in engine.active():
+                if not who.owns(b.order.account_id):
+                    continue
                 await socket.send_json({"type": "bracket", "data": _json(BracketView.of(b))})
             while True:
                 await socket.send_json(await queue.get())

@@ -1,0 +1,19 @@
+# Sample QuantTerminal marketplace modules (ABI v1), built for wasm32-unknown-unknown by
+# scripts/build-creator-modules.sh into fixtures/marketplace/. A separate workspace: these are
+# creator code compiled to WebAssembly, never linked into the host.
+[workspace]
+resolver = "3"
+members = ["sdk", "zscore", "ema-cross"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+debug = false
+strip = true

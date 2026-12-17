@@ -1,0 +1,19 @@
+{
+  "name": "@quantterminal/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "QuantTerminal Pro desktop shell (Tauri v2)",
+  "scripts": {
+    "tauri": "tauri",
+    "app:dev": "tauri dev",
+    "app:bundle": "tauri build",
+    "app:smoke": "node e2e/smoke.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1",
+    "@types/node": "^26.6.11",
+    "typescript": "^6.0.3"
+  }
+}

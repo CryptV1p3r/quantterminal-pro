@@ -94,6 +94,34 @@ brackets use)::
     subject = "mailto:ops@example.com"    # a contact the push services can reach
     ttl_s = 86400
 
+    # Phase 6: every table below is on by default; `enabled = false` turns one off.
+    [collab]                              # multiplayer chart rooms, workspaces, signaling
+    workspace_max_age_s = 86400           # offline paper orders older than this expire
+
+    [social]                              # the accountability ledger
+    max_fill_age_s = 60                   # a call must be published within this of its fill
+    lake = "~/.quantterminal/lake.duckdb" # recent bars for the pump screen (optional)
+    market_timeframe = "1h"
+
+    [marketplace]                         # sandboxed creator modules with six-check badges
+    audit_symbol = "BTC-USDT"             # the default audit series in the lake
+    audit_venue = "binance"
+    audit_timeframe = "1d"
+    min_paper_trades = 5                  # paper record needed before a strategy goes live
+    min_paper_days = 14
+    max_paper_drawdown = 0.25
+    dispute_window_days = 30
+
+    [copy]                                # verified copy trading of marketplace strategies
+    mark_every_s = 1.0                    # how often copies are marked for drawdown breakers
+
+    [track_records]                       # read-only verification of live accounts
+    flex_attempts = 10
+
+The signal ledger, audit badges and track records are signed with an Ed25519 attestation key,
+``server.attestation_key_file`` (default next to the database; created mode 600, never logged
+or sent: clients get its public key only).
+
 **Secrets never go in the file.** A secret field ``x`` is given as ``x_env`` (the name of an
 environment variable) or ``x_file`` (a file only its owner can read); a literal value is refused.
 Master wallet keys are never configured at all: DEX venues trade with delegated keys only
@@ -117,10 +145,17 @@ from pathlib import Path
 from typing import Any
 
 from .alerts import AlertSettings, ScreenerAlerts
+from .attest import Attestor
+from .collab import Collab
+from .copytrade import CopyRouter
 from .domain import InstrumentSpec, VenueCapabilities
 from .engine import Engine, now_ms
+from .extension import Extension
 from .graduation import GraduationLock, GraduationSettings
+from .identity import Identity
 from .keys import KeyVault, Secret, install_redaction
+from .ledger import LedgerSettings, SignalLedger, lake_market
+from .marketplace import Marketplace, MarketplaceSettings
 from .notify import (
     DEFAULT_PUSH_HOSTS,
     PushNotifier,
@@ -130,7 +165,9 @@ from .notify import (
 )
 from .smart_alerts import SmartAlerts
 from .store import Store
+from .track_records import TrackRecords, TrackRecordSettings
 from .venues.base import Venue
+from .workspace import WorkspaceReconciler, WorkspaceSettings
 
 log = logging.getLogger("quantterminal_oms.server")
 
@@ -157,10 +194,15 @@ class ServerSettings:
     vault_key_file: Path = field(default_factory=lambda: Path("~/.quantterminal/oms-vault.key"))
     cors_origins: tuple[str, ...] = ()
     """Browser origins (the web workstation) allowed to call the API. Empty: none."""
+    attestation_key_file: Path | None = None
+    """Ed25519 key signing the ledger, badges and track records (default: beside the
+    database, ``oms-attest.pem``)."""
 
 
 _ORIGIN = re.compile(
     r"^https?://[A-Za-z0-9.\-]+(:\d{1,5})?$|^https?://\[[0-9A-Fa-f:.]+\](:\d{1,5})?$"
+    # The Tauri desktop shell's origin on macOS and Linux (Windows uses http://tauri.localhost).
+    r"|^tauri://localhost$"
 )
 
 
@@ -195,6 +237,16 @@ class Built:
     """Smart alerts (same lake), with their Alert -> Bracket hook into ``engine``."""
     push: PushNotifier | None = None
     """Web Push, when ``[alerts.push]`` is configured."""
+    identity: Identity | None = None
+    collab: Collab | None = None
+    extensions: list[Extension] = field(default_factory=list)
+    """The signal ledger, marketplace, copy router, track records and workspace reconciler."""
+    closers: list[Callable[[], None]] = field(default_factory=list)
+
+    def close(self) -> None:
+        """Closes the stores (``--check`` exits without serving)."""
+        for close in self.closers:
+            close()
 
 
 # -- reading the file ------------------------------------------------------------------------------
@@ -468,6 +520,11 @@ def settings_of(raw: Mapping[str, Any], environ: Mapping[str, str] = os.environ)
         vault=_path(server, "vault", where, ServerSettings().vault),
         vault_key_file=_path(server, "vault_key_file", where, ServerSettings().vault_key_file),
         cors_origins=_origins(server, where),
+        attestation_key_file=(
+            _path(server, "attestation_key_file", where, Path())
+            if "attestation_key_file" in server
+            else None
+        ),
     )
     if not 0 <= settings.port <= 65_535:
         raise ConfigError("server.port must be between 0 and 65535")
@@ -700,6 +757,184 @@ BUILDERS: dict[str, Callable[[str, Mapping[str, Any], _Context], Venue]] = {
 }
 
 
+def _enabled(table: Mapping[str, Any], where: str) -> bool:
+    return _bool(table, "enabled", where, True)
+
+
+def _known(table: Mapping[str, Any], where: str, keys: set[str]) -> None:
+    unknown = sorted(set(table) - keys - {"enabled"})
+    if unknown:
+        raise ConfigError(f"{where}: unknown keys {', '.join(unknown)}")
+
+
+def _optional_path(table: Mapping[str, Any], key: str, where: str) -> Path | None:
+    return _path(table, key, where, Path()) if key in table else None
+
+
+def ledger_of(raw: Mapping[str, Any]) -> LedgerSettings | None:
+    table = _table(raw, "social", "")
+    where = "social"
+    _known(
+        table,
+        where,
+        {"max_fill_age_s", "lake", "market_timeframe", "market_bars", "screen", "reputation"},
+    )
+    if not _enabled(table, where):
+        return None
+    return LedgerSettings(
+        max_fill_age_s=_float(table, "max_fill_age_s", where, 60.0),
+        screen=_table(table, "screen", where) or None,
+        reputation=_table(table, "reputation", where) or None,
+        lake=_optional_path(table, "lake", where),
+        market_timeframe=_str(table, "market_timeframe", where, "1h"),
+        market_bars=_int(table, "market_bars", where, 48),
+    )
+
+
+def marketplace_of(raw: Mapping[str, Any]) -> MarketplaceSettings | None:
+    table = _table(raw, "marketplace", "")
+    where = "marketplace"
+    defaults = MarketplaceSettings()
+    _known(
+        table,
+        where,
+        {
+            "lake",
+            "audit_symbol",
+            "audit_venue",
+            "audit_timeframe",
+            "min_audit_bars",
+            "min_paper_trades",
+            "min_paper_days",
+            "max_paper_drawdown",
+            "dispute_window_days",
+            "max_run_bars",
+        },
+    )
+    if not _enabled(table, where):
+        return None
+    settings = MarketplaceSettings(
+        lake=_optional_path(table, "lake", where),
+        audit_symbol=_str(table, "audit_symbol", where) if "audit_symbol" in table else None,
+        audit_venue=_str(table, "audit_venue", where) if "audit_venue" in table else None,
+        audit_timeframe=_str(table, "audit_timeframe", where, defaults.audit_timeframe),
+        min_audit_bars=_int(table, "min_audit_bars", where, defaults.min_audit_bars),
+        min_paper_trades=_int(table, "min_paper_trades", where, defaults.min_paper_trades),
+        min_paper_days=_float(table, "min_paper_days", where, defaults.min_paper_days),
+        max_paper_drawdown=_float(table, "max_paper_drawdown", where, defaults.max_paper_drawdown),
+        dispute_window_days=_float(
+            table, "dispute_window_days", where, defaults.dispute_window_days
+        ),
+        max_run_bars=_int(table, "max_run_bars", where, defaults.max_run_bars),
+    )
+    if settings.min_audit_bars < 50 or settings.max_run_bars < 1:
+        raise ConfigError(f"{where}: min_audit_bars must be >= 50 and max_run_bars >= 1")
+    if not 0 < settings.max_paper_drawdown < 1:
+        raise ConfigError(f"{where}.max_paper_drawdown must be between 0 and 1")
+    return settings
+
+
+def track_records_of(raw: Mapping[str, Any]) -> TrackRecordSettings | None:
+    table = _table(raw, "track_records", "")
+    where = "track_records"
+    d = TrackRecordSettings()
+    _known(
+        table,
+        where,
+        {
+            "hyperliquid_url",
+            "binance_url",
+            "ibkr_url",
+            "timeout_s",
+            "flex_attempts",
+            "flex_wait_s",
+            "challenge_ttl_s",
+        },
+    )
+    if not _enabled(table, where):
+        return None
+    urls = {}
+    for key in ("hyperliquid_url", "binance_url", "ibkr_url"):
+        url = _str(table, key, where, getattr(d, key))
+        if urllib.parse.urlsplit(url).scheme != "https":
+            raise ConfigError(f"{where}.{key} must be an https URL")
+        urls[key] = url
+    return TrackRecordSettings(
+        **urls,
+        timeout_s=_float(table, "timeout_s", where, d.timeout_s),
+        flex_attempts=_int(table, "flex_attempts", where, d.flex_attempts),
+        flex_wait_s=_float(table, "flex_wait_s", where, d.flex_wait_s),
+        challenge_ttl_s=_int(table, "challenge_ttl_s", where, d.challenge_ttl_s),
+    )
+
+
+def _phase6(
+    raw: Mapping[str, Any],
+    settings: ServerSettings,
+    engine: Engine,
+    clock: Callable[[], int],
+    built: Built,
+) -> None:
+    """Users, rooms and the Phase 6 services of a configuration, added to ``built``."""
+    db = settings.database
+    identity = Identity(db)
+    built.identity = identity
+    built.closers.append(identity.close)
+    collab_table = _table(raw, "collab", "")
+    _known(collab_table, "collab", {"workspace_max_age_s"})
+    ledger_settings = ledger_of(raw)
+    market_settings = marketplace_of(raw)
+    copy_table = _table(raw, "copy", "")
+    _known(copy_table, "copy", {"mark_every_s"})
+    record_settings = track_records_of(raw)
+    key_file = settings.attestation_key_file or db.parent / "oms-attest.pem"
+    attestor: Attestor | None = None
+    if ledger_settings is not None or market_settings is not None or record_settings is not None:
+        try:
+            attestor = Attestor.from_file(key_file)
+        except (OSError, ValueError) as error:
+            raise ConfigError(f"attestation key {key_file}: {error}") from None
+    if _enabled(collab_table, "collab"):
+        collab = Collab(db, identity, clock=clock)
+        built.collab = collab
+        built.closers.append(collab.close)
+        max_age = _float(collab_table, "workspace_max_age_s", "collab", 86_400.0)
+        built.extensions.append(
+            WorkspaceReconciler(collab, engine, identity, WorkspaceSettings(max_age_s=max_age))
+        )
+    if ledger_settings is not None and attestor is not None:
+        market = (
+            lake_market(
+                ledger_settings.lake, ledger_settings.market_timeframe, ledger_settings.market_bars
+            )
+            if ledger_settings.lake is not None
+            else None
+        )
+        ledger = SignalLedger(db, engine, identity, attestor, ledger_settings, market=market)
+        built.extensions.append(ledger)
+        built.closers.append(ledger.close)
+    marketplace: Marketplace | None = None
+    if market_settings is not None and attestor is not None:
+        marketplace = Marketplace(db, engine, identity, attestor, market_settings)
+        built.extensions.append(marketplace)
+        built.closers.append(marketplace.close)
+        if _enabled(copy_table, "copy"):
+            copier = CopyRouter(
+                db,
+                engine,
+                marketplace,
+                mark_every_s=_float(copy_table, "mark_every_s", "copy", 1.0) or None,
+            )
+            built.extensions.append(copier)
+            built.closers.append(copier.close)
+    if record_settings is not None and attestor is not None:
+        records = TrackRecords(
+            db, identity, attestor, record_settings, marketplace=marketplace, clock=clock
+        )
+        built.extensions.append(records)
+        built.closers.append(records.close)
+
+
 def build(
     raw: Mapping[str, Any],
     *,
@@ -752,7 +987,7 @@ def build(
         smart = SmartAlerts(
             settings.database, alert_settings, engine=engine, push=push, clock=clock
         )
-    return Built(
+    built = Built(
         settings,
         engine,
         venues,
@@ -763,6 +998,17 @@ def build(
         smart,
         push,
     )
+    built.closers += [engine.store.close, graduation.close]
+    if alerts is not None:
+        built.closers.append(alerts.close)
+    if smart is not None:
+        built.closers.append(smart.close)
+    if push is not None:
+        built.closers.append(push.close)
+    if built.vault is not None:
+        built.closers.append(built.vault.close)
+    _phase6(raw, settings, engine, clock, built)
+    return built
 
 
 def describe(built: Built) -> list[str]:
@@ -806,6 +1052,11 @@ def describe(built: Built) -> list[str]:
             f" {a.default_interval_s:g} s by default (min {a.min_interval_s:g} s), webhook"
             f" {'signed' if a.webhook_secret else 'unsigned' if a.webhook_url else 'off'}"
         )
+    services = [type(e).__name__ for e in built.extensions]
+    lines.append(
+        f"users: {'on' if built.identity is not None else 'off'}; chart rooms and workspaces:"
+        f" {'on' if built.collab is not None else 'off'}; services: {', '.join(services) or 'none'}"
+    )
     if built.smart_alerts is not None:
         a = built.smart_alerts.settings
         armed = sum(
@@ -867,15 +1118,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     for line in describe(built):
         print(line, file=sys.stderr)
     if args.check:
-        built.engine.store.close()
-        if built.alerts is not None:
-            built.alerts.close()
-        if built.smart_alerts is not None:
-            built.smart_alerts.close()
-        if built.push is not None:
-            built.push.close()
-        if built.vault is not None:
-            built.vault.close()
+        built.close()
         return 0
 
     import uvicorn
@@ -891,6 +1134,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         alerts=built.alerts,
         smart_alerts=built.smart_alerts,
         push=built.push,
+        identity=built.identity,
+        collab=built.collab,
+        extensions=built.extensions,
     )
     uvicorn.run(
         app,

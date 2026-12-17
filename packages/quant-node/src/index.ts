@@ -19,6 +19,7 @@ import { agentApi, type RawAgentCore } from '@quantterminal/quant-wasm/agent';
 import { alertsApi, type RawAlertCore } from '@quantterminal/quant-wasm/alerts';
 import { orderflowApi, type RawOrderflowCore } from '@quantterminal/quant-wasm/orderflow';
 import { riskApi, type RawRiskCore } from '@quantterminal/quant-wasm/risk';
+import { socialApi, type RawSocialCore } from '@quantterminal/quant-wasm/social';
 import { strategyApi } from '@quantterminal/quant-wasm/strategy';
 import type {
   BarArrays,
@@ -43,13 +44,20 @@ export type * from '@quantterminal/quant-wasm/agent';
 export type * from '@quantterminal/quant-wasm/alerts';
 export type * from '@quantterminal/quant-wasm/orderflow';
 export type * from '@quantterminal/quant-wasm/risk';
+export type * from '@quantterminal/quant-wasm/social';
 export type * from '@quantterminal/quant-wasm/strategy';
 export { AGENT_STEPS, TextSpanError, pipelineValidation } from '@quantterminal/quant-wasm/agent';
 export { ScreenerCompileError } from '@quantterminal/quant-wasm/orderflow';
 export { CHECK_NAMES } from '@quantterminal/quant-wasm/strategy';
 
 /** The functions `crates/quant-node` exports. */
-interface NativeCore extends RawStrategyCore, RawOrderflowCore, RawAgentCore, RawAlertCore, RawRiskCore {
+interface NativeCore
+  extends RawStrategyCore,
+    RawOrderflowCore,
+    RawAgentCore,
+    RawAlertCore,
+    RawRiskCore,
+    RawSocialCore {
   indicatorCatalog(): string;
   computeIndicator(
     id: string,
@@ -219,3 +227,24 @@ const risk = riskApi(core);
 export const riskReport = risk.riskReport;
 /** The built-in stress scenarios. */
 export const riskScenarios = risk.riskScenarios;
+
+const social = socialApi(core);
+
+/** Loads and checks a marketplace module (manifest, hash, exports); throws if refused. */
+export const sandboxInspect = social.sandboxInspect;
+/** Runs a sandboxed indicator module. */
+export const sandboxIndicator = social.sandboxIndicator;
+/** Determinism and repaint audit of a sandboxed indicator. */
+export const sandboxAuditIndicator = social.sandboxAuditIndicator;
+/** Backtests a sandboxed strategy module. */
+export const sandboxBacktest = social.sandboxBacktest;
+/** The six checks on a sandboxed strategy module. */
+export const sandboxValidate = social.sandboxValidate;
+/** An author's reputation from resolved calls. */
+export const socialReputation = social.socialReputation;
+/** Leave-one-out Sharpe contributions of R multiples. */
+export const socialSharpeContributions = social.socialSharpeContributions;
+/** The pre-publication spam and pump-and-dump screen. */
+export const socialScreen = social.socialScreen;
+/** Sharpe, Sortino, drawdown and Calmar of an account history. */
+export const trackRecord = social.trackRecord;

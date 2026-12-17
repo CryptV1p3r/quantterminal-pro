@@ -34,6 +34,10 @@ files = [
 module = ["pyarrow", "pyarrow.*", "duckdb", "duckdb.*", "hyperliquid.*", "ccxt.*", "ib_async.*", "eventkit", "eventkit.*", "http_ece"]
 ignore_missing_imports = true
 
+[tool.ruff.lint.per-file-ignores]
+# Tables of screen cases: one call per line reads better than wrapped strings.
+"scripts/reference/social_fixtures.py" = ["E501"]
+
 [tool.ruff.lint.isort]
 known-first-party = ["quantterminal", "quantterminal_oms"]
 known-local-folder = ["conftest"]

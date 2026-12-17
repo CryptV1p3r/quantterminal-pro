@@ -36,11 +36,20 @@ import init, {
   probabilityOfOverfitting as rawProbabilityOfOverfitting,
   riskReport as rawRiskReport,
   riskScenarios as rawRiskScenarios,
+  sandboxAuditIndicator as rawSandboxAuditIndicator,
+  sandboxBacktest as rawSandboxBacktest,
+  sandboxIndicator as rawSandboxIndicator,
+  sandboxInspect as rawSandboxInspect,
+  sandboxValidate as rawSandboxValidate,
   screenerCompile as rawScreenerCompile,
   seasonals as rawSeasonals,
   sessionAnalytics as rawSessionAnalytics,
+  socialReputation as rawSocialReputation,
+  socialScreen as rawSocialScreen,
+  socialSharpeContributions as rawSocialSharpeContributions,
   strategyInfo as rawStrategyInfo,
   strategySamples as rawStrategySamples,
+  trackRecord as rawTrackRecord,
   tradeProfile as rawTradeProfile,
   validatePrimitiveJson as rawValidatePrimitiveJson,
   validateStrategy as rawValidateStrategy,
@@ -52,12 +61,14 @@ import { agentApi } from './agent.js';
 import { alertsApi } from './alerts.js';
 import { orderflowApi } from './orderflow.js';
 import { riskApi } from './risk.js';
+import { socialApi } from './social.js';
 import { strategyApi } from './strategy.js';
 
 export * from './agent.js';
 export * from './alerts.js';
 export * from './orderflow.js';
 export * from './risk.js';
+export * from './social.js';
 export * from './strategy.js';
 
 /** Picker group. */
@@ -363,3 +374,37 @@ const risk = riskApi(() => {
 export const riskReport = risk.riskReport;
 /** The built-in stress scenarios. */
 export const riskScenarios = risk.riskScenarios;
+
+const social = socialApi(() => {
+  requireLoaded();
+  return {
+    sandboxInspect: rawSandboxInspect,
+    sandboxIndicator: rawSandboxIndicator,
+    sandboxAuditIndicator: rawSandboxAuditIndicator,
+    sandboxBacktest: rawSandboxBacktest,
+    sandboxValidate: rawSandboxValidate,
+    socialReputation: rawSocialReputation,
+    socialSharpeContributions: rawSocialSharpeContributions,
+    socialScreen: rawSocialScreen,
+    trackRecord: rawTrackRecord,
+  };
+});
+
+/** Loads and checks a marketplace module (manifest, hash, exports); throws if refused. */
+export const sandboxInspect = social.sandboxInspect;
+/** Runs a sandboxed indicator module. */
+export const sandboxIndicator = social.sandboxIndicator;
+/** Determinism and repaint audit of a sandboxed indicator. */
+export const sandboxAuditIndicator = social.sandboxAuditIndicator;
+/** Backtests a sandboxed strategy module. */
+export const sandboxBacktest = social.sandboxBacktest;
+/** The six checks on a sandboxed strategy module. */
+export const sandboxValidate = social.sandboxValidate;
+/** An author's reputation from resolved calls. */
+export const socialReputation = social.socialReputation;
+/** Leave-one-out Sharpe contributions of R multiples. */
+export const socialSharpeContributions = social.socialSharpeContributions;
+/** The pre-publication spam and pump-and-dump screen. */
+export const socialScreen = social.socialScreen;
+/** Sharpe, Sortino, drawdown and Calmar of an account history. */
+export const trackRecord = social.trackRecord;

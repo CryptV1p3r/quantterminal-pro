@@ -1,0 +1,9 @@
+[package]
+name = "qt-module-sdk"
+description = "Helpers for QuantTerminal marketplace modules: allocation, columns, intents, the manifest section"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+libm = "0.2"

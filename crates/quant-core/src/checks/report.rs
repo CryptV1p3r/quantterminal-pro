@@ -9,11 +9,78 @@ use super::sensitivity::{SensitivityConfig, SensitivityResult, sensitivity};
 use super::stress::{StressConfig, StressResult, stress};
 use super::wfa::{WfaConfig, WfaResult, walk_forward};
 use super::{Check, CheckError, Result, map_indices};
+use std::collections::BTreeMap;
+
+use crate::backtest::spec::{ParamDef, param_defaults, param_grid};
 use crate::backtest::{
     BacktestConfig, BacktestResult, Costs, Metrics, ParamSet, StrategySpec, Trade, run_bars,
 };
 use crate::indicators::BarInput;
 use crate::stats;
+
+/// A strategy's tunable parameters and the constraints between them.
+pub trait ParamSpace {
+    /// The parameters, by name.
+    fn param_defs(&self) -> &BTreeMap<String, ParamDef>;
+    /// Whether `params` satisfies every constraint.
+    fn grid_is_valid(&self, params: &ParamSet) -> bool;
+}
+
+impl ParamSpace for StrategySpec {
+    fn param_defs(&self) -> &BTreeMap<String, ParamDef> {
+        &self.params
+    }
+
+    fn grid_is_valid(&self, params: &ParamSet) -> bool {
+        StrategySpec::grid_is_valid(self, params)
+    }
+}
+
+/// Anything the six checks can validate: a parameter space and a backtest for any point of it.
+/// [`StrategySpec`] is one; a sandboxed marketplace module ([`crate::sandbox`]) is another.
+pub trait StrategySource: ParamSpace + Sync {
+    /// Display name.
+    fn strategy_name(&self) -> String;
+    /// The `strategy_hash` that links reports, signals and live orders to this exact strategy.
+    fn strategy_hash(&self) -> String;
+    /// The parameters traded live.
+    fn defaults(&self) -> ParamSet {
+        param_defaults(self.param_defs())
+    }
+    /// The parameter grid backtested as trials (see [`StrategySpec::grid`]).
+    fn grid(&self, max: usize) -> crate::backtest::Result<Vec<ParamSet>>;
+    /// Backtests `params` on `bars`.
+    fn backtest(
+        &self,
+        params: &ParamSet,
+        bars: &BarInput<'_>,
+        config: &BacktestConfig,
+    ) -> crate::backtest::Result<BacktestResult>;
+}
+
+impl StrategySource for StrategySpec {
+    fn strategy_name(&self) -> String {
+        self.name.clone()
+    }
+
+    fn strategy_hash(&self) -> String {
+        self.hash()
+    }
+
+    fn grid(&self, max: usize) -> crate::backtest::Result<Vec<ParamSet>> {
+        param_grid(&self.params, &self.constraints, max)
+    }
+
+    fn backtest(
+        &self,
+        params: &ParamSet,
+        bars: &BarInput<'_>,
+        config: &BacktestConfig,
+    ) -> crate::backtest::Result<BacktestResult> {
+        let mut strategy = self.compile(params, bars)?;
+        run_bars(bars, &mut strategy, config)
+    }
+}
 
 /// Settings of a full validation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -79,7 +146,7 @@ pub struct Checks {
 /// Everything [`validate`] found.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ValidationReport {
-    /// [`StrategySpec::hash`] of the validated specification.
+    /// [`StrategySource::strategy_hash`] of the validated strategy.
     pub strategy_hash: String,
     /// Its name.
     pub strategy_name: String,
@@ -129,12 +196,20 @@ pub fn validate(
     bars: &BarInput<'_>,
     config: &ValidationConfig,
 ) -> Result<ValidationReport> {
+    validate_source(spec, bars, config)
+}
+
+/// Validates any [`StrategySource`] on `bars`, exactly as [`validate`] does a specification.
+pub fn validate_source(
+    spec: &(impl StrategySource + ?Sized),
+    bars: &BarInput<'_>,
+    config: &ValidationConfig,
+) -> Result<ValidationReport> {
     let live = spec.defaults();
     let grid = spec.grid(config.trials_cap())?;
     let bt = config.backtest;
     let run = |params: &ParamSet, costs: Costs| -> crate::backtest::Result<BacktestResult> {
-        let mut strategy = spec.compile(params, bars)?;
-        run_bars(bars, &mut strategy, &BacktestConfig { costs, ..bt })
+        spec.backtest(params, bars, &BacktestConfig { costs, ..bt })
     };
     let base = run(&live, bt.costs)?;
     if base.returns.len() < 2 {
@@ -202,8 +277,8 @@ pub fn validate(
         .ts_open_ms
         .and_then(|ts| Some((*ts.first()?, *ts.last()?)));
     Ok(ValidationReport {
-        strategy_hash: spec.hash(),
-        strategy_name: spec.name.clone(),
+        strategy_hash: spec.strategy_hash(),
+        strategy_name: spec.strategy_name(),
         params: live,
         bars: bars.close.len(),
         period,

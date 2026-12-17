@@ -221,3 +221,69 @@ def risk_report(input_json: str, config_json: str = "") -> str:
 
 def risk_scenarios() -> str:
     """The built-in stress scenarios, as JSON."""
+
+def sandbox_inspect(module_bytes: bytes, limits_json: str = "") -> str:
+    """Loads and checks a marketplace module: manifest, hash, size and exports, as JSON."""
+
+def sandbox_indicator(
+    module_bytes: bytes,
+    open: pa.Array,
+    high: pa.Array,
+    low: pa.Array,
+    close: pa.Array,
+    volume: pa.Array,
+    params_json: str = "",
+    limits_json: str = "",
+) -> str:
+    """Runs an indicator module on bars: its outputs and the fuel used, as JSON."""
+
+def sandbox_audit_indicator(
+    module_bytes: bytes,
+    open: pa.Array,
+    high: pa.Array,
+    low: pa.Array,
+    close: pa.Array,
+    volume: pa.Array,
+    params_json: str = "",
+    limits_json: str = "",
+) -> str:
+    """Determinism and repaint audit of an indicator module, as JSON."""
+
+def sandbox_backtest(
+    module_bytes: bytes,
+    open: pa.Array,
+    high: pa.Array,
+    low: pa.Array,
+    close: pa.Array,
+    volume: pa.Array,
+    ts_open_ms: pa.Array | None = None,
+    params_json: str = "",
+    config_json: str = "",
+    limits_json: str = "",
+) -> str:
+    """Backtests a strategy module: the backtest and the fuel used, as JSON."""
+
+def sandbox_validate(
+    module_bytes: bytes,
+    open: pa.Array,
+    high: pa.Array,
+    low: pa.Array,
+    close: pa.Array,
+    volume: pa.Array,
+    ts_open_ms: pa.Array | None = None,
+    config_json: str = "",
+    limits_json: str = "",
+) -> str:
+    """Runs the six checks on a strategy module: the validation report, as JSON."""
+
+def social_reputation(input_json: str, config_json: str = "") -> str:
+    """An author's reputation from resolved calls, as JSON."""
+
+def social_sharpe_contributions(r: list[float]) -> str:
+    """Leave-one-out Sharpe contributions of R multiples, as JSON."""
+
+def social_screen(post_json: str, config_json: str = "") -> str:
+    """Screens a call for spam and pump-and-dump patterns, as JSON."""
+
+def track_record(points_json: str) -> str:
+    """Performance of an account history, as JSON."""

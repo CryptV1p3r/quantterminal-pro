@@ -8,20 +8,37 @@
     "dev": "pnpm run extensions && vite",
     "build": "pnpm run extensions && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.sw.json",
     "test": "vitest run",
     "e2e": "playwright test"
   },
   "dependencies": {
+    "@codemirror/lang-javascript": "6.2.5",
+    "@codemirror/lang-json": "6.0.2",
+    "@codemirror/lang-python": "6.2.1",
+    "@codemirror/language": "6.13.1",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.44.3",
     "@duckdb/duckdb-wasm": "1.33.1-dev129.0",
+    "@lezer/highlight": "1.2.5",
     "@quantterminal/quant-wasm": "workspace:*",
     "@quantterminal/sdk": "workspace:*",
     "@tradingview/lwc-toolkit": "1.1.0",
+    "codemirror": "6.0.2",
+    "lib0": "0.2.121",
     "lightweight-charts": "5.3.0",
     "pyodide": "314.0.8",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "sucrase": "3.35.1"
+    "sucrase": "3.35.1",
+    "workbox-precaching": "7.4.1",
+    "workbox-routing": "7.4.1",
+    "workbox-strategies": "7.4.1",
+    "y-indexeddb": "9.0.12",
+    "y-protocols": "1.0.7",
+    "y-webrtc": "10.3.0",
+    "y-websocket": "3.1.0",
+    "yjs": "13.6.33"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2",
@@ -33,6 +50,7 @@
     "tailwindcss": "^4.3.5",
     "typescript": "^6.0.3",
     "vite": "^8.4.2",
+    "vite-plugin-pwa": "2.0.0",
     "vitest": "^5.1.2"
   }
 }

@@ -1,0 +1,32 @@
+[package]
+name = "quantterminal-desktop"
+version = "0.1.0"
+description = "QuantTerminal Pro desktop shell (Tauri v2) over the offline web workstation"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+# Its own workspace: Tauri needs the system WebView libraries, which the core crates do not.
+[workspace]
+
+[lib]
+name = "quantterminal_desktop"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.8.1", features = [] }
+
+[dependencies]
+tauri = { version = "2.13.1", features = [] }
+
+[lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

@@ -9,7 +9,8 @@
 //! | Parameter sensitivity surface | [`sensitivity`] | no ±10 %/±20 % neighbour loses more than 40 % of the Sharpe ratio |
 //! | Monte Carlo trade resampling | [`monte_carlo`] | ruin probability ≤ 1 % and 99th-percentile drawdown ≤ 50 % over 10,000 paths |
 //!
-//! [`validate`] runs all six on one [`crate::backtest::StrategySpec`]: it backtests every
+//! [`validate`] runs all six on one [`crate::backtest::StrategySpec`] (and [`validate_source`] on
+//! any [`StrategySource`], such as a sandboxed marketplace module): it backtests every
 //! combination of the specification's parameter grid (the *trials*), and checks the default
 //! parameters, which are the ones that would trade live. Each check can also be called on its
 //! own with plain arrays.
@@ -27,7 +28,10 @@ pub mod wfa;
 
 use serde::Serialize;
 
-pub use report::{Checks, ValidationConfig, ValidationReport, validate};
+pub use report::{
+    Checks, ParamSpace, StrategySource, ValidationConfig, ValidationReport, validate,
+    validate_source,
+};
 
 use crate::backtest::BacktestError;
 

@@ -621,9 +621,20 @@ def build_server(
 
 
 def main(argv: list[str] | None = None) -> None:
-    """``quantterminal-mcp``: serve the research tools over stdio."""
+    """``quantterminal-mcp``: serve the research tools over stdio, or over streamable HTTP on a
+    loopback port with ``--http PORT`` (``http://127.0.0.1:PORT/mcp``)."""
     parser = argparse.ArgumentParser(prog="quantterminal-mcp", description=__doc__.split("\n")[0])
     parser.add_argument("--lake", required=True, help="the DuckDB lake file (opened read-only)")
     parser.add_argument("--runs", default="quantterminal-runs", help="directory for run artifacts")
+    parser.add_argument(
+        "--http",
+        type=int,
+        metavar="PORT",
+        help="serve streamable HTTP on 127.0.0.1:PORT/mcp instead of stdio",
+    )
     args = parser.parse_args(argv)
-    build_server(args.lake, args.runs).run("stdio")
+    server = build_server(args.lake, args.runs)
+    if args.http is None:
+        server.run("stdio")
+    else:
+        server.run("streamable-http", host="127.0.0.1", port=args.http)

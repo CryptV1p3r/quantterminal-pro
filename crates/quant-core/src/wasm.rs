@@ -597,3 +597,129 @@ pub fn risk_report(input_json: &str, config_json: &str) -> Result<String, JsErro
 pub fn risk_scenarios() -> String {
     api::risk_scenarios()
 }
+
+/// Loads and checks a marketplace module (manifest, hash, size, exports).
+#[wasm_bindgen(js_name = sandboxInspect)]
+pub fn sandbox_inspect(module: &[u8], limits_json: &str) -> Result<String, JsError> {
+    api::sandbox_inspect(module, limits_json).map_err(js)
+}
+
+/// Runs an indicator module on bars.
+#[wasm_bindgen(js_name = sandboxIndicator)]
+#[allow(clippy::too_many_arguments)]
+pub fn sandbox_indicator(
+    module: &[u8],
+    params_json: &str,
+    open: &[f64],
+    high: &[f64],
+    low: &[f64],
+    close: &[f64],
+    volume: &[f64],
+    limits_json: &str,
+) -> Result<String, JsError> {
+    let bars = Bars::new(None)?;
+    api::sandbox_indicator(
+        module,
+        params_json,
+        &bars.input(open, high, low, close, volume),
+        limits_json,
+    )
+    .map_err(js)
+}
+
+/// Determinism and repaint audit of an indicator module.
+#[wasm_bindgen(js_name = sandboxAuditIndicator)]
+#[allow(clippy::too_many_arguments)]
+pub fn sandbox_audit_indicator(
+    module: &[u8],
+    params_json: &str,
+    open: &[f64],
+    high: &[f64],
+    low: &[f64],
+    close: &[f64],
+    volume: &[f64],
+    limits_json: &str,
+) -> Result<String, JsError> {
+    let bars = Bars::new(None)?;
+    api::sandbox_audit_indicator(
+        module,
+        params_json,
+        &bars.input(open, high, low, close, volume),
+        limits_json,
+    )
+    .map_err(js)
+}
+
+/// Backtests a strategy module.
+#[wasm_bindgen(js_name = sandboxBacktest)]
+#[allow(clippy::too_many_arguments)]
+pub fn sandbox_backtest(
+    module: &[u8],
+    params_json: &str,
+    open: &[f64],
+    high: &[f64],
+    low: &[f64],
+    close: &[f64],
+    volume: &[f64],
+    ts_open_ms: Option<Vec<f64>>,
+    config_json: &str,
+    limits_json: &str,
+) -> Result<String, JsError> {
+    let bars = Bars::new(ts_open_ms)?;
+    api::sandbox_backtest(
+        module,
+        params_json,
+        &bars.input(open, high, low, close, volume),
+        config_json,
+        limits_json,
+    )
+    .map_err(js)
+}
+
+/// Runs the six checks on a strategy module.
+#[wasm_bindgen(js_name = sandboxValidate)]
+#[allow(clippy::too_many_arguments)]
+pub fn sandbox_validate(
+    module: &[u8],
+    open: &[f64],
+    high: &[f64],
+    low: &[f64],
+    close: &[f64],
+    volume: &[f64],
+    ts_open_ms: Option<Vec<f64>>,
+    config_json: &str,
+    limits_json: &str,
+) -> Result<String, JsError> {
+    let bars = Bars::new(ts_open_ms)?;
+    api::sandbox_validate(
+        module,
+        &bars.input(open, high, low, close, volume),
+        config_json,
+        limits_json,
+    )
+    .map_err(js)
+}
+
+/// An author's reputation from resolved calls.
+#[wasm_bindgen(js_name = socialReputation)]
+pub fn social_reputation(input_json: &str, config_json: &str) -> Result<String, JsError> {
+    api::social_reputation(input_json, config_json).map_err(js)
+}
+
+/// Leave-one-out Sharpe contributions of R multiples.
+#[wasm_bindgen(js_name = socialSharpeContributions)]
+pub fn social_sharpe_contributions(r: &[f64]) -> String {
+    api::social_sharpe_contributions(r)
+}
+
+/// Screens a call for spam and pump-and-dump patterns before publication.
+#[wasm_bindgen(js_name = socialScreen)]
+pub fn social_screen(post_json: &str, config_json: &str) -> Result<String, JsError> {
+    api::social_screen(post_json, config_json).map_err(js)
+}
+
+/// Performance of an account history.
+#[wasm_bindgen(js_name = trackRecord)]
+pub fn track_record(points_json: &str) -> Result<String, JsError> {
+    api::track_record(points_json).map_err(js)
+}

@@ -5,7 +5,12 @@ const PORT = 4173;
 const TIMED = /screener\.spec\.ts$/;
 // Uses the installed Google Chrome; set PLAYWRIGHT_CHANNEL=chromium after
 // `pnpm exec playwright install chromium` on machines without Chrome.
-const chrome = { ...devices['Desktop Chrome'], channel: process.env.PLAYWRIGHT_CHANNEL ?? 'chrome' };
+// The fake microphone lets the multiplayer spec run a voice huddle between two pages.
+const chrome = {
+  ...devices['Desktop Chrome'],
+  channel: process.env.PLAYWRIGHT_CHANNEL ?? 'chrome',
+  launchOptions: { args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] },
+};
 
 export default defineConfig({
   testDir: './e2e',

@@ -1,0 +1,12 @@
+[package]
+name = "qt-ema-cross"
+description = "Sample marketplace strategy: EMA cross with an ATR stop, bar for bar the EMA Cross sample specification"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+qt-module-sdk = { path = "../sdk" }

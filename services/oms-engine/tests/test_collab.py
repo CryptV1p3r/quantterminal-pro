@@ -1,0 +1,424 @@
+"""Users, account scoping, chart rooms over the y-websocket protocol, comments and signaling,
+against a real uvicorn server (Starlette's TestClient needs httpx 2)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+import uvicorn
+import websockets
+from pycrdt import Doc, Map
+from test_api import BOOK, BRACKET, TOKEN, make_engine
+
+from quantterminal_oms.api import create_app
+from quantterminal_oms.collab import (
+    MESSAGE_AWARENESS,
+    MESSAGE_SYNC,
+    SYNC_STEP1,
+    SYNC_STEP2,
+    SYNC_UPDATE,
+    Collab,
+    Reader,
+    awareness_message,
+    parse_awareness,
+    sync_message,
+)
+from quantterminal_oms.engine import Engine
+from quantterminal_oms.extension import Extension
+from quantterminal_oms.identity import Identity
+
+pytestmark = pytest.mark.anyio
+
+ADMIN = {"Authorization": f"Bearer {TOKEN}"}
+
+
+@asynccontextmanager
+async def running(
+    tmp_path: Path,
+    extensions: Callable[[Engine, Identity, Collab], list[Extension]] | None = None,
+) -> AsyncIterator[tuple[httpx.AsyncClient, int, Engine, Collab]]:
+    engine, _ = make_engine(tmp_path)
+    identity = Identity(tmp_path / "oms.sqlite")
+    collab = Collab(tmp_path / "oms.sqlite", identity, clock=engine.clock)
+    app = create_app(
+        engine,
+        token=TOKEN,
+        identity=identity,
+        collab=collab,
+        extensions=extensions(engine, identity, collab) if extensions is not None else (),
+    )
+    config = uvicorn.Config(
+        app, host="127.0.0.1", port=0, log_level="warning", timeout_graceful_shutdown=5
+    )
+    server = uvicorn.Server(config)
+    task = asyncio.create_task(server.serve())
+    async with asyncio.timeout(10):
+        while not server.started:
+            if task.done():
+                task.result()
+            await asyncio.sleep(0.01)
+    port = server.servers[0].sockets[0].getsockname()[1]
+    try:
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", trust_env=False) as http:
+            yield http, port, engine, collab
+    finally:
+        server.should_exit = True
+        await task
+
+
+async def user(http: httpx.AsyncClient, name: str, accounts: list[str]) -> tuple[str, str]:
+    r = await http.post("/v1/users", json={"name": name, "accounts": accounts}, headers=ADMIN)
+    assert r.status_code == 201, r.text
+    body = r.json()
+    return body["user"]["user_id"], body["token"]
+
+
+def auth(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+class YClient:
+    """A minimal y-websocket client over a pycrdt document."""
+
+    def __init__(self, socket: Any, doc: Doc[Any] | None = None) -> None:
+        self.socket = socket
+        self.doc: Doc[Any] = doc if doc is not None else Doc()
+        self.awareness: dict[int, Any] = {}
+        self.synced = asyncio.Event()
+        self.updates = 0
+        self.task = asyncio.create_task(self._read())
+
+    @classmethod
+    @asynccontextmanager
+    async def connect(
+        cls, port: int, name: str, token: str, doc: Doc[Any] | None = None
+    ) -> AsyncIterator[YClient]:
+        """Connects (with ``doc``, a document edited offline, to reconnect with it)."""
+        url = f"ws://127.0.0.1:{port}/v1/collab/{name}?token={token}"
+        async with websockets.connect(url, proxy=None) as socket:
+            client = cls(socket, doc)
+            await socket.send(sync_message(SYNC_STEP1, client.doc.get_state()))
+            async with asyncio.timeout(5):
+                await client.synced.wait()
+            try:
+                yield client
+            finally:
+                client.task.cancel()
+
+    async def _read(self) -> None:
+        async for message in self.socket:
+            reader = Reader(message)
+            kind = reader.var_uint()
+            if kind == MESSAGE_SYNC:
+                step = reader.var_uint()
+                payload = reader.var_bytes()
+                if step == SYNC_STEP1:
+                    await self.socket.send(sync_message(SYNC_STEP2, self.doc.get_update(payload)))
+                else:
+                    self.doc.apply_update(payload)
+                    self.updates += 1
+                    if step == SYNC_STEP2:
+                        self.synced.set()
+            elif kind == MESSAGE_AWARENESS:
+                for client, _clock, state in parse_awareness(reader.var_bytes()):
+                    self.awareness[client] = state
+
+    async def edit(self, key: str, value: Any) -> None:
+        before = self.doc.get_state()
+        self.doc.get("chart", type=Map)[key] = value
+        await self.socket.send(sync_message(SYNC_UPDATE, self.doc.get_update(before)))
+
+    def chart(self) -> dict[str, Any]:
+        return self.doc.get("chart", type=Map).to_py() or {}
+
+
+async def eventually(check: Any, timeout: float = 5.0) -> None:
+    async with asyncio.timeout(timeout):
+        while not check():
+            await asyncio.sleep(0.02)
+
+
+async def test_users_act_on_their_own_accounts(tmp_path: Path) -> None:
+    async with running(tmp_path) as (http, _, engine, _):
+        await http.post("/v1/venues/paper/market/BTC-USDT/book", json=BOOK, headers=ADMIN)
+        alice, alice_token = await user(http, "alice", ["acct"])
+        _, bob_token = await user(http, "bob", ["bob-paper"])
+        r = await http.post(
+            "/v1/users", json={"name": "Carol", "accounts": ["acct"]}, headers=ADMIN
+        )
+        assert r.status_code == 422
+        assert "another user" in r.json()["detail"]
+        me = (await http.get("/v1/me", headers=auth(alice_token))).json()
+        assert me == {"user_id": alice, "name": "alice", "admin": False, "accounts": ["acct"]}
+        r = await http.post("/v1/brackets", json=BRACKET, headers=auth(bob_token))
+        assert r.status_code == 403
+        r = await http.post("/v1/brackets", json=BRACKET, headers=auth(alice_token))
+        assert r.status_code == 201
+        assert [
+            b["order"]["order_id"]
+            for b in (await http.get("/v1/brackets", headers=auth(alice_token))).json()
+        ] == ["b1"]
+        assert (await http.get("/v1/brackets", headers=auth(bob_token))).json() == []
+        assert (await http.get("/v1/brackets/b1", headers=auth(bob_token))).status_code == 403
+        assert (
+            await http.post("/v1/brackets/b1/cancel", headers=auth(bob_token))
+        ).status_code == 403
+        assert (
+            await http.get("/v1/accounts/acct/positions", headers=auth(bob_token))
+        ).status_code == 403
+        # Server configuration stays with the administrator.
+        r = await http.post(
+            "/v1/venues/paper/market/BTC-USDT/book", json=BOOK, headers=auth(alice_token)
+        )
+        assert r.status_code == 403
+        assert (await http.get("/v1/users", headers=auth(alice_token))).status_code == 403
+        assert (await http.get("/v1/users/directory", headers=auth(bob_token))).status_code == 200
+        # A rotated token stops working at once.
+        new = (await http.post(f"/v1/users/{alice}/token", headers=ADMIN)).json()["token"]
+        assert (await http.get("/v1/me", headers=auth(alice_token))).status_code == 401
+        assert (await http.get("/v1/me", headers=auth(new))).status_code == 200
+        assert engine.get("b1").order.account_id == "acct"
+
+
+async def test_users_stream_only_their_brackets(tmp_path: Path) -> None:
+    async with running(tmp_path) as (http, port, _, _):
+        await http.post("/v1/venues/paper/market/BTC-USDT/book", json=BOOK, headers=ADMIN)
+        _, alice = await user(http, "alice", ["acct"])
+        _, bob = await user(http, "bob", ["bob-paper"])
+        async with (
+            websockets.connect(f"ws://127.0.0.1:{port}/v1/stream?token={alice}", proxy=None) as a,
+            websockets.connect(f"ws://127.0.0.1:{port}/v1/stream?token={bob}", proxy=None) as b,
+        ):
+            assert (
+                await http.post("/v1/brackets", json=BRACKET, headers=auth(alice))
+            ).status_code == 201
+            first = json.loads(await asyncio.wait_for(a.recv(), 5))
+            assert first["data"]["order"]["order_id"] == "b1"
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(b.recv(), 0.5)
+
+
+async def test_rooms_roles_and_shared_documents(tmp_path: Path) -> None:
+    async with running(tmp_path) as (http, port, _, _):
+        alice, alice_token = await user(http, "alice", [])
+        bob, bob_token = await user(http, "bob", [])
+        _, eve_token = await user(http, "eve", [])
+        room = (
+            await http.post("/v1/rooms", json={"name": "BTC desk"}, headers=auth(alice_token))
+        ).json()
+        room_id = room["room_id"]
+        assert room["role"] == "edit"
+        assert (await http.get(f"/v1/rooms/{room_id}", headers=auth(bob_token))).status_code == 404
+        r = await http.put(
+            f"/v1/rooms/{room_id}/members/{bob}", json={"role": "view"}, headers=auth(bob_token)
+        )
+        assert r.status_code == 404
+        r = await http.put(
+            f"/v1/rooms/{room_id}/members/{bob}",
+            json={"role": "view"},
+            headers=auth(alice_token),
+        )
+        assert [m["role"] for m in r.json()["members"]] == ["edit", "view"]
+        r = await http.put(
+            f"/v1/rooms/{room_id}/members/{alice}",
+            json={"role": "view"},
+            headers=auth(alice_token),
+        )
+        assert r.status_code == 422  # the owner always edits
+
+        doc = f"room:{room_id}"
+        with pytest.raises(websockets.InvalidStatus):
+            async with websockets.connect(
+                f"ws://127.0.0.1:{port}/v1/collab/{doc}?token={eve_token}", proxy=None
+            ) as s:
+                await s.recv()
+        async with (
+            YClient.connect(port, doc, alice_token) as editor,
+            YClient.connect(port, doc, bob_token) as viewer,
+        ):
+            await editor.edit("symbol", "BTC-USDT")
+            await eventually(lambda: viewer.chart().get("symbol") == "BTC-USDT")
+            # A viewer's change is dropped by the server: nobody else sees it.
+            await viewer.edit("symbol", "DOGE-USDT")
+            await editor.edit("timeframe", "1h")
+            await eventually(lambda: viewer.chart().get("timeframe") == "1h")
+            await asyncio.sleep(0.2)
+            assert editor.chart() == {"symbol": "BTC-USDT", "timeframe": "1h"}
+
+            # Presence carries the server's idea of who is who.
+            spoof = {"user": {"id": alice, "name": "alice", "role": "edit"}, "cursor": [1, 2]}
+            await viewer.socket.send(awareness_message([(4242, 1, json.dumps(spoof))]))
+            await eventually(lambda: 4242 in editor.awareness)
+            assert editor.awareness[4242]["user"] == {"id": bob, "name": "bob", "role": "view"}
+            assert editor.awareness[4242]["cursor"] == [1, 2]
+            # Another connection cannot speak for that client id.
+            taken = {"cursor": [9, 9]}
+            await editor.socket.send(awareness_message([(4242, 2, json.dumps(taken))]))
+            await asyncio.sleep(0.3)
+            assert viewer.awareness.get(4242) is None
+            assert editor.awareness[4242]["cursor"] == [1, 2]
+        # Everything persisted: a new connection gets the document from the update log.
+        async with YClient.connect(port, doc, alice_token) as again:
+            assert again.chart() == {"symbol": "BTC-USDT", "timeframe": "1h"}
+
+
+async def test_presence_leaves_with_the_connection(tmp_path: Path) -> None:
+    async with running(tmp_path) as (http, port, _, _):
+        _, alice = await user(http, "alice", [])
+        room_id = (await http.post("/v1/rooms", json={"name": "r"}, headers=auth(alice))).json()[
+            "room_id"
+        ]
+        doc = f"room:{room_id}"
+        async with YClient.connect(port, doc, alice) as first:
+            async with YClient.connect(port, doc, TOKEN) as second:
+                await second.socket.send(awareness_message([(7, 1, json.dumps({"crosshair": 1}))]))
+                await eventually(lambda: first.awareness.get(7) is not None)
+                assert first.awareness[7]["user"]["name"] == "admin"
+            await eventually(lambda: 7 in first.awareness and first.awareness[7] is None)
+
+
+async def test_comments_are_written_by_the_server(tmp_path: Path) -> None:
+    async with running(tmp_path) as (http, port, _, _):
+        alice, alice_token = await user(http, "alice", [])
+        bob, bob_token = await user(http, "bob", [])
+        room_id = (
+            await http.post("/v1/rooms", json={"name": "r"}, headers=auth(alice_token))
+        ).json()["room_id"]
+        await http.put(
+            f"/v1/rooms/{room_id}/members/{bob}",
+            json={"role": "view"},
+            headers=auth(alice_token),
+        )
+        name = f"room:{room_id}:comments"
+        async with YClient.connect(port, name, bob_token) as reader:
+            thread = {
+                "price": 64_250.5,
+                "ts": 1_765_000_000_000,
+                "text": "Liquidity sweep here",
+                "symbol": "BTC-USDT",
+            }
+            r = await http.post(
+                f"/v1/rooms/{room_id}/comments", json=thread, headers=auth(bob_token)
+            )
+            assert r.status_code == 403  # viewers read comments only
+            r = await http.post(
+                f"/v1/rooms/{room_id}/comments", json=thread, headers=auth(alice_token)
+            )
+            assert r.status_code == 201
+            thread_id = r.json()["id"]
+            await eventually(
+                lambda: thread_id in (reader.doc.get("threads", type=Map).to_py() or {})
+            )
+            pinned = reader.doc.get("threads", type=Map).to_py()[thread_id]
+            assert pinned["price"] == 64_250.5
+            assert pinned["ts"] == 1_765_000_000_000
+            assert pinned["author_id"] == alice
+            assert pinned["messages"][0]["text"] == "Liquidity sweep here"
+            # The comments document is read-only for every client, editors included.
+            before = reader.doc.get_state()
+            reader.doc.get("threads", type=Map)["forged"] = Map({"author_id": alice})
+            await reader.socket.send(sync_message(SYNC_UPDATE, reader.doc.get_update(before)))
+            r = await http.post(
+                f"/v1/rooms/{room_id}/comments/{thread_id}/replies",
+                json={"text": "Agreed"},
+                headers=auth(alice_token),
+            )
+            assert r.status_code == 201
+            r = await http.post(
+                f"/v1/rooms/{room_id}/comments/{thread_id}/resolve",
+                json={"resolved": True},
+                headers=auth(alice_token),
+            )
+            assert r.status_code == 204
+        threads = (await http.get(f"/v1/rooms/{room_id}/comments", headers=auth(bob_token))).json()
+        assert [t["id"] for t in threads] == [thread_id]
+        assert threads[0]["resolved"] is True
+        assert [m["text"] for m in threads[0]["messages"]] == ["Liquidity sweep here", "Agreed"]
+
+
+async def test_signaling_roles_and_huddle_senders(tmp_path: Path) -> None:
+    async with running(tmp_path) as (http, port, _, _):
+        alice, alice_token = await user(http, "alice", [])
+        bob, bob_token = await user(http, "bob", [])
+        _, eve_token = await user(http, "eve", [])
+        room_id = (
+            await http.post("/v1/rooms", json={"name": "r"}, headers=auth(alice_token))
+        ).json()["room_id"]
+        await http.put(
+            f"/v1/rooms/{room_id}/members/{bob}",
+            json={"role": "view"},
+            headers=auth(alice_token),
+        )
+        url = f"ws://127.0.0.1:{port}/v1/collab/signal?token="
+        async with (
+            websockets.connect(url + alice_token, proxy=None) as a,
+            websockets.connect(url + bob_token, proxy=None) as b,
+            websockets.connect(url + eve_token, proxy=None) as e,
+        ):
+
+            async def recv(s: Any) -> dict[str, Any]:
+                message: dict[str, Any] = json.loads(await asyncio.wait_for(s.recv(), 5))
+                return message
+
+            await a.send(
+                json.dumps(
+                    {"type": "subscribe", "topics": [f"room:{room_id}", f"huddle:{room_id}"]}
+                )
+            )
+            await b.send(
+                json.dumps(
+                    {"type": "subscribe", "topics": [f"room:{room_id}", f"huddle:{room_id}"]}
+                )
+            )
+            assert await recv(b) == {
+                "type": "error",
+                "topic": f"room:{room_id}",
+                "reason": "forbidden",
+            }
+            await e.send(json.dumps({"type": "subscribe", "topics": [f"huddle:{room_id}"]}))
+            assert (await recv(e))["reason"] == "forbidden"
+            await b.send(json.dumps({"type": "ping"}))
+            assert await recv(b) == {"type": "pong"}
+            offer = {
+                "type": "publish",
+                "topic": f"huddle:{room_id}",
+                "kind": "hello",
+                "from": "p1",
+                "sender": {"id": alice},
+            }
+            await b.send(json.dumps(offer))
+            got = await recv(a)
+            assert got["sender"] == {"id": bob, "name": "bob"}
+            assert got["kind"] == "hello"
+            assert got["clients"] == 2
+            # The viewer never hears the room's y-webrtc topic.
+            await a.send(json.dumps({"type": "publish", "topic": f"room:{room_id}", "data": "x"}))
+            assert (await recv(a))["data"] == "x"
+            own = await recv(b)
+            assert own["topic"] == f"huddle:{room_id}"
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(b.recv(), 0.3)
+
+
+async def test_removed_members_are_disconnected(tmp_path: Path) -> None:
+    async with running(tmp_path) as (http, port, _, _):
+        _, alice = await user(http, "alice", [])
+        bob, bob_token = await user(http, "bob", [])
+        room_id = (await http.post("/v1/rooms", json={"name": "r"}, headers=auth(alice))).json()[
+            "room_id"
+        ]
+        await http.put(
+            f"/v1/rooms/{room_id}/members/{bob}", json={"role": "edit"}, headers=auth(alice)
+        )
+        async with YClient.connect(port, f"room:{room_id}", bob_token) as client:
+            await http.delete(f"/v1/rooms/{room_id}/members/{bob}", headers=auth(alice))
+            await eventually(lambda: client.task.done())
+        r = await http.get(f"/v1/rooms/{room_id}", headers=auth(bob_token))
+        assert r.status_code == 404

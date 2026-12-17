@@ -4,7 +4,7 @@
 //! `Float64Array`s read in place. Backtests, the six validation checks and seasonals wrap
 //! `quant_core::api` and return the JSON the WASM and Python builds return.
 
-use napi::bindgen_prelude::{Float64Array, Float64ArraySlice};
+use napi::bindgen_prelude::{Float64Array, Float64ArraySlice, Uint8ArraySlice};
 use napi::{Error, Result};
 use napi_derive::napi;
 use quant_core::api::{self, Mode};
@@ -624,4 +624,128 @@ pub fn risk_report(input_json: String, config_json: String) -> Result<String> {
 #[napi]
 pub fn risk_scenarios() -> String {
     api::risk_scenarios()
+}
+
+/// Loads and checks a marketplace module (manifest, hash, size, exports).
+#[napi]
+pub fn sandbox_inspect(module: Uint8ArraySlice, limits_json: String) -> Result<String> {
+    api::sandbox_inspect(&module, &limits_json).map_err(reason)
+}
+
+/// Runs an indicator module on bars.
+#[napi]
+#[allow(clippy::too_many_arguments)]
+pub fn sandbox_indicator(
+    module: Uint8ArraySlice,
+    params_json: String,
+    open: Float64ArraySlice,
+    high: Float64ArraySlice,
+    low: Float64ArraySlice,
+    close: Float64ArraySlice,
+    volume: Float64ArraySlice,
+    limits_json: String,
+) -> Result<String> {
+    api::sandbox_indicator(
+        &module,
+        &params_json,
+        &bars(&open, &high, &low, &close, &volume, None),
+        &limits_json,
+    )
+    .map_err(reason)
+}
+
+/// Determinism and repaint audit of an indicator module.
+#[napi]
+#[allow(clippy::too_many_arguments)]
+pub fn sandbox_audit_indicator(
+    module: Uint8ArraySlice,
+    params_json: String,
+    open: Float64ArraySlice,
+    high: Float64ArraySlice,
+    low: Float64ArraySlice,
+    close: Float64ArraySlice,
+    volume: Float64ArraySlice,
+    limits_json: String,
+) -> Result<String> {
+    api::sandbox_audit_indicator(
+        &module,
+        &params_json,
+        &bars(&open, &high, &low, &close, &volume, None),
+        &limits_json,
+    )
+    .map_err(reason)
+}
+
+/// Backtests a strategy module.
+#[napi]
+#[allow(clippy::too_many_arguments)]
+pub fn sandbox_backtest(
+    module: Uint8ArraySlice,
+    params_json: String,
+    open: Float64ArraySlice,
+    high: Float64ArraySlice,
+    low: Float64ArraySlice,
+    close: Float64ArraySlice,
+    volume: Float64ArraySlice,
+    ts_open_ms: Option<Float64ArraySlice>,
+    config_json: String,
+    limits_json: String,
+) -> Result<String> {
+    let ts = ts_open_ms.as_deref().map(epoch_ms).transpose()?;
+    api::sandbox_backtest(
+        &module,
+        &params_json,
+        &bars(&open, &high, &low, &close, &volume, ts.as_deref()),
+        &config_json,
+        &limits_json,
+    )
+    .map_err(reason)
+}
+
+/// Runs the six checks on a strategy module.
+#[napi]
+#[allow(clippy::too_many_arguments)]
+pub fn sandbox_validate(
+    module: Uint8ArraySlice,
+    open: Float64ArraySlice,
+    high: Float64ArraySlice,
+    low: Float64ArraySlice,
+    close: Float64ArraySlice,
+    volume: Float64ArraySlice,
+    ts_open_ms: Option<Float64ArraySlice>,
+    config_json: String,
+    limits_json: String,
+) -> Result<String> {
+    let ts = ts_open_ms.as_deref().map(epoch_ms).transpose()?;
+    api::sandbox_validate(
+        &module,
+        &bars(&open, &high, &low, &close, &volume, ts.as_deref()),
+        &config_json,
+        &limits_json,
+    )
+    .map_err(reason)
+}
+
+/// An author's reputation from resolved calls.
+#[napi]
+pub fn social_reputation(input_json: String, config_json: String) -> Result<String> {
+    api::social_reputation(&input_json, &config_json).map_err(reason)
+}
+
+/// Leave-one-out Sharpe contributions of R multiples.
+#[napi]
+pub fn social_sharpe_contributions(r: Float64ArraySlice) -> String {
+    api::social_sharpe_contributions(&r)
+}
+
+/// Screens a call for spam and pump-and-dump patterns before publication.
+#[napi]
+pub fn social_screen(post_json: String, config_json: String) -> Result<String> {
+    api::social_screen(&post_json, &config_json).map_err(reason)
+}
+
+/// Performance of an account history.
+#[napi]
+pub fn track_record(points_json: String) -> Result<String> {
+    api::track_record(&points_json).map_err(reason)
 }

@@ -76,6 +76,12 @@ _EVENT: TypeAdapter[Event] = TypeAdapter(Event)
 _COMMANDS: TypeAdapter[list[Command]] = TypeAdapter(list[Command])
 
 
+def _like_prefix(prefix: str) -> str:
+    """A LIKE pattern matching strings that start with ``prefix`` (escape character ``\\``)."""
+    escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return escaped + "%"
+
+
 class DuplicateFillError(Exception):
     """The venue reported a trade the store already holds (replayed or duplicated feed)."""
 
@@ -281,6 +287,14 @@ class Store:
         return bool(
             self._read("SELECT 1 FROM fills WHERE venue = ? AND trade_id = ?", (venue, trade_id))
         )
+
+    def first_fill(self, order_id: str, slot: str) -> int | None:
+        """Venue time (epoch ms) of the first fill of a bracket slot, ``None`` before one."""
+        rows = self._read(
+            "SELECT MIN(ts) FROM fills WHERE order_id = ? AND client_id LIKE ? ESCAPE '\\'",
+            (order_id, _like_prefix(f"{order_id}.{slot}.")),
+        )
+        return None if not rows or rows[0][0] is None else int(rows[0][0])
 
     def journal(self, order_id: str) -> list[JournalEntry]:
         rows = self._read(

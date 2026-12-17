@@ -20,12 +20,51 @@ research operating system. See [`docs/SPEC.md`](docs/SPEC.md) for the product sp
 
 ## Quick start
 
-Requirements: Rust (pinned by `rust-toolchain.toml`), [uv](https://docs.astral.sh/uv/),
-Node 22 with pnpm 10, Google Chrome for E2E.
+Requirements: Rust (pinned by `rust-toolchain.toml`, with the `wasm32-unknown-unknown` target),
+`wasm-bindgen-cli` at the version in `Cargo.lock`, [uv](https://docs.astral.sh/uv/), Node 22
+with pnpm 10, and Google Chrome for the E2E tests.
 
 ```bash
-uv sync
-pnpm install
+bash scripts/start.sh
+```
+
+One command starts everything on `127.0.0.1` and stops it all on Ctrl-C:
+
+| Service | Address | What |
+| --- | --- | --- |
+| Web workstation | http://127.0.0.1:4173 | Production build with the service worker: installable, works offline |
+| OMS | http://127.0.0.1:8710 | Paper trading, brackets, alerts, multiplayer rooms, social ledger, marketplace, copy trading |
+| Research MCP server | http://127.0.0.1:8711/mcp | Lake, patterns, chart-to-backtest, six checks, alerts, risk |
+| OMS MCP server | http://127.0.0.1:8712/mcp | Brackets, positions, previews, smart alerts (paper venues only) |
+
+The first run creates `~/.quantterminal` (mode 700; set `QT_HOME` to move it) with a paper-only
+`oms.toml`, the administrator token in `oms.token` (mode 600), the OMS databases, an empty
+server lake and the logs. Paste the token into a panel's token field to sign in: it stays in
+page memory, never in storage or a URL. Create more users (for multiplayer rooms and the social
+feed) as the administrator:
+
+```bash
+curl -K <(printf 'header = "Authorization: Bearer %s"\n' "$(cat ~/.quantterminal/oms.token)") \
+  -H 'Content-Type: application/json' -d '{"name": "alice", "accounts": ["alice-paper"]}' \
+  http://127.0.0.1:8710/v1/users          # answers with alice's own token, once
+```
+
+Options: `--dev` (Vite dev server on :5173 with hot reload, no service worker), `--no-mcp`,
+`--self-test` (start, check every endpoint, stop). Ports: `QT_OMS_PORT`, `QT_WEB_PORT`,
+`QT_MCP_PORT`, `QT_OMS_MCP_PORT`. Add live venues by editing `oms.toml`
+([`services/oms-engine/oms.example.toml`](services/oms-engine/oms.example.toml)); keys come
+from environment variables or mode-600 files only. The dYdX daemon starts too when
+`QT_DAEMON_TOKEN_FILE` is set.
+
+Desktop app: see [`apps/desktop`](apps/desktop/README.md) (Tauri v2, embeds the web build).
+Phones and tablets get the touch layout of the same workstation; install it from the browser
+menu to keep it offline.
+
+Run every verification gate (Rust, WASM, Python, TypeScript, Playwright, the desktop smoke test
+and the launcher self-test):
+
+```bash
+uv sync && pnpm install
 bash scripts/verify.sh
 ```
 

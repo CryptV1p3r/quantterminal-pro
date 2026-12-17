@@ -71,7 +71,9 @@ export type WorkspaceAction =
   | { type: 'update-drawing'; drawing: Drawing }
   | { type: 'delete-drawing'; id: string }
   | { type: 'select-drawing'; id: string | null }
-  | { type: 'clear-drawings'; paneId?: string };
+  | { type: 'clear-drawings'; paneId?: string }
+  /** Drawings changed elsewhere (a room, another device): replace or add by id, remove by id. */
+  | { type: 'merge-drawings'; upsert: readonly Drawing[]; remove: readonly string[] };
 
 const emptyPane = (i: number): PaneState => ({ id: `p${i}`, instrument: null, timeframe: null, indicators: [] });
 
@@ -208,11 +210,25 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       };
     case 'select-drawing':
       return { ...state, selectedDrawing: action.id };
+    case 'merge-drawings': {
+      if (action.upsert.length === 0 && action.remove.length === 0) return state;
+      const removed = new Set(action.remove);
+      const incoming = new Map(action.upsert.map((d) => [d.id, d]));
+      const drawings = state.drawings.filter((d) => !removed.has(d.id)).map((d) => incoming.get(d.id) ?? d);
+      const present = new Set(drawings.map((d) => d.id));
+      for (const d of action.upsert) if (!present.has(d.id) && !removed.has(d.id)) drawings.push(d);
+      return {
+        ...state,
+        drawings,
+        selectedDrawing: state.selectedDrawing !== null && removed.has(state.selectedDrawing) ? null : state.selectedDrawing,
+      };
+    }
     case 'clear-drawings': {
       const { paneId } = action;
       return {
         ...state,
-        drawings: paneId === undefined ? [] : state.drawings.filter((d) => d.paneId !== paneId),
+        // Room drawings belong to the room's document: they are deleted one by one, by co-editors.
+        drawings: state.drawings.filter((d) => d.room !== undefined || (paneId !== undefined && d.paneId !== paneId)),
         selectedDrawing: null,
       };
     }

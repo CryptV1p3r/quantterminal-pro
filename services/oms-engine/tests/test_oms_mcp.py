@@ -212,3 +212,12 @@ def test_the_token_comes_from_the_environment_or_a_private_file(tmp_path: Path) 
         read_token({"QT_OMS_TOKEN_FILE": str(file)})
     with pytest.raises(ValueError, match="not both"):
         read_token({"QT_OMS_TOKEN": "a", "QT_OMS_TOKEN_FILE": str(file)})
+
+
+def test_http_transport_never_allows_live_venues(capsys: pytest.CaptureFixture[str]) -> None:
+    from quantterminal_oms.mcp_server import main
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(["--http", "8799", "--allow-live"])
+    assert exit_info.value.code == 2
+    assert "--allow-live is only available over stdio" in capsys.readouterr().err

@@ -29,9 +29,11 @@ use crate::orderflow::{
     footprint::{self as fp, FootprintConfig},
 };
 use crate::risk::{self, RiskConfig, RiskError, RiskInput};
+use crate::sandbox::{Limits, SandboxError, SandboxModule};
 use crate::screener::{self, CompileOptions, ScreenerError};
 use crate::seasonals::{self, SeasonalsError};
 use crate::sessions::{self, SessionBars, SessionConfig, SessionError, SessionWindow};
+use crate::social::{self, AnomalyConfig, PostInput, ReputationConfig, ResolvedCall, TrackPoint};
 
 /// Why an API call failed.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -71,6 +73,12 @@ pub enum ApiError {
     /// A risk report could not be computed.
     #[error(transparent)]
     Risk(#[from] RiskError),
+    /// A marketplace module was refused or failed.
+    #[error(transparent)]
+    Sandbox(#[from] SandboxError),
+    /// A social computation rejected its input.
+    #[error("{0}")]
+    Social(String),
 }
 
 /// Result alias for the API.
@@ -651,6 +659,127 @@ pub fn risk_report(input_json: &str, config_json: &str) -> Result<String> {
 /// The built-in stress scenarios.
 pub fn risk_scenarios() -> String {
     to_json(&risk::scenarios())
+}
+
+fn json_arg<T: DeserializeOwned>(what: &'static str, json: &str) -> Result<T> {
+    serde_json::from_str(json).map_err(|e| ApiError::Json {
+        what,
+        message: e.to_string(),
+    })
+}
+
+fn module(bytes: &[u8], limits_json: &str) -> Result<SandboxModule> {
+    let limits: Limits = settings("sandbox limits", limits_json)?;
+    Ok(SandboxModule::load(bytes, limits)?)
+}
+
+fn module_params(m: &SandboxModule, params_json: &str) -> Result<ParamSet> {
+    let mut params = crate::backtest::spec::param_defaults(&m.manifest().params);
+    if !params_json.trim().is_empty() {
+        let given: ParamSet = json_arg("parameters", params_json)?;
+        params.extend(given);
+    }
+    Ok(params)
+}
+
+/// Loads and checks a marketplace module: its manifest, hash, size and exports.
+pub fn sandbox_inspect(module_bytes: &[u8], limits_json: &str) -> Result<String> {
+    Ok(to_json(&module(module_bytes, limits_json)?.info()))
+}
+
+/// Runs an indicator module (`params_json`: overrides of the manifest defaults).
+pub fn sandbox_indicator(
+    module_bytes: &[u8],
+    params_json: &str,
+    bars: &BarInput<'_>,
+    limits_json: &str,
+) -> Result<String> {
+    let m = module(module_bytes, limits_json)?;
+    let params = module_params(&m, params_json)?;
+    Ok(to_json(&m.indicator(&params, bars)?))
+}
+
+/// Determinism and repaint audit of an indicator module.
+pub fn sandbox_audit_indicator(
+    module_bytes: &[u8],
+    params_json: &str,
+    bars: &BarInput<'_>,
+    limits_json: &str,
+) -> Result<String> {
+    let m = module(module_bytes, limits_json)?;
+    let params = module_params(&m, params_json)?;
+    Ok(to_json(&m.audit_indicator(&params, bars)?))
+}
+
+/// Backtests a strategy module (`config_json`: a [`BacktestConfig`]).
+pub fn sandbox_backtest(
+    module_bytes: &[u8],
+    params_json: &str,
+    bars: &BarInput<'_>,
+    config_json: &str,
+    limits_json: &str,
+) -> Result<String> {
+    let m = module(module_bytes, limits_json)?;
+    let params = module_params(&m, params_json)?;
+    let config: BacktestConfig = settings("backtest config", config_json)?;
+    Ok(to_json(&m.backtest_with_fuel(&params, bars, &config)?))
+}
+
+/// Runs the six checks on a strategy module (`config_json`: a [`ValidationConfig`]). The
+/// report's `strategy_hash` is the module's SHA-256.
+pub fn sandbox_validate(
+    module_bytes: &[u8],
+    bars: &BarInput<'_>,
+    config_json: &str,
+    limits_json: &str,
+) -> Result<String> {
+    let m = module(module_bytes, limits_json)?;
+    if m.manifest().kind != crate::sandbox::ModuleKind::Strategy {
+        return Err(SandboxError::Input("only strategy modules can be validated".into()).into());
+    }
+    let config: ValidationConfig = settings("validation config", config_json)?;
+    Ok(to_json(&checks::validate_source(&m, bars, &config)?))
+}
+
+/// An author's reputation. `input_json`: `{"calls": [ResolvedCall], "last_activity_ts",
+/// "now_ts"}`; `config_json`: a [`ReputationConfig`].
+pub fn social_reputation(input_json: &str, config_json: &str) -> Result<String> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Input {
+        calls: Vec<ResolvedCall>,
+        last_activity_ts: i64,
+        now_ts: i64,
+    }
+    let input: Input = json_arg("reputation input", input_json)?;
+    let config: ReputationConfig = settings("reputation config", config_json)?;
+    let rep = social::reputation(&input.calls, input.last_activity_ts, input.now_ts, &config)
+        .map_err(ApiError::Social)?;
+    Ok(to_json(&rep))
+}
+
+/// Leave-one-out Sharpe contributions of R multiples in resolution order (`null` where
+/// undefined).
+pub fn social_sharpe_contributions(r: &[f64]) -> String {
+    to_json(&social::sharpe_contributions(r))
+}
+
+/// Screens a call before publication (`post_json`: a [`PostInput`], `config_json`: an
+/// [`AnomalyConfig`]).
+pub fn social_screen(post_json: &str, config_json: &str) -> Result<String> {
+    let post: PostInput = json_arg("post", post_json)?;
+    let config: AnomalyConfig = settings("screen config", config_json)?;
+    Ok(to_json(
+        &social::screen(&post, &config).map_err(ApiError::Social)?,
+    ))
+}
+
+/// Performance of an account history (`points_json`: a list of [`TrackPoint`]).
+pub fn track_record(points_json: &str) -> Result<String> {
+    let points: Vec<TrackPoint> = json_arg("track points", points_json)?;
+    Ok(to_json(
+        &social::track_record(&points).map_err(ApiError::Social)?,
+    ))
 }
 
 /// Converts epoch-millisecond times that crossed a JavaScript boundary as `f64`.

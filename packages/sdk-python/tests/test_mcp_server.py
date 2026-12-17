@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import json
+import socket
+import subprocess
+import sys
+import time
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from mcp import Client
@@ -189,3 +194,80 @@ async def test_errors_are_reported_not_raised(candle_lake_file: Path, tmp_path: 
     async with Client(missing) as client:
         result = await client.call_tool("lake_instruments", {})
         assert result.is_error
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port: int = sock.getsockname()[1]
+        return port
+
+
+async def test_serves_streamable_http_on_loopback(candle_lake_file: Path, tmp_path: Path) -> None:
+    """``--http PORT``: the same tools over streamable HTTP, bound to 127.0.0.1 only."""
+    port = _free_port()
+    process = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "from quantterminal.mcp_server import main; main()",
+            "--lake",
+            str(candle_lake_file),
+            "--runs",
+            str(tmp_path / "runs"),
+            "--http",
+            str(port),
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        deadline = time.monotonic() + 60
+        while True:
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=0.5).close()
+                break
+            except OSError:
+                if process.poll() is not None or time.monotonic() > deadline:
+                    stderr = process.stderr.read().decode() if process.stderr else ""
+                    raise AssertionError(f"the HTTP server did not start: {stderr}") from None
+                time.sleep(0.2)
+        async with Client(f"http://127.0.0.1:{port}/mcp") as client:
+            tools = {t.name for t in (await client.list_tools()).tools}
+            assert set(STEPS) <= tools
+            instruments = await call(client, "lake_instruments")
+        assert instruments
+        # A web page must not drive the tools through DNS rebinding or a cross-origin request:
+        # foreign Host and Origin headers are refused before any tool runs.
+        initialize = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "page", "version": "1"},
+            },
+        }
+        headers = {"Accept": "application/json, text/event-stream"}
+        async with httpx.AsyncClient(timeout=10) as http:
+            url = f"http://127.0.0.1:{port}/mcp"
+            evil_origin = await http.post(
+                url, json=initialize, headers={**headers, "Origin": "http://evil.example"}
+            )
+            assert evil_origin.status_code == 403
+            evil_host = await http.post(
+                url, json=initialize, headers={**headers, "Host": f"evil.example:{port}"}
+            )
+            assert evil_host.status_code in (400, 403, 421)
+        # Loopback only: the port is not bound on the other interfaces.
+        addresses = {
+            info[4][0] for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)
+        } - {"127.0.0.1"}
+        for address in addresses:
+            with socket.socket() as other:
+                other.settimeout(0.5)
+                assert other.connect_ex((address, port)) != 0
+    finally:
+        process.terminate()
+        process.wait(timeout=30)

@@ -15,6 +15,7 @@ dependencies = [
     "ccxt>=4.5.97,<5",
     "ib-async>=3.1,<4",
     "mcp>=2.3,<3",
+    "pycrdt>=0.14.13,<0.15",
 ]
 
 [project.scripts]

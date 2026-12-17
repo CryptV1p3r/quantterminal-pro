@@ -12,7 +12,7 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
 
@@ -20,6 +20,21 @@ jobs:
         run: rustup toolchain install
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            apps/desktop/src-tauri
+
+      # The Tauri desktop shell builds against WebKitGTK 4.1; its smoke test drives the app
+      # through tauri-driver and WebKitWebDriver on a virtual display.
+      - name: Desktop shell system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libssl-dev \
+            libayatana-appindicator3-dev librsvg2-dev webkit2gtk-driver xvfb
+
+      - name: tauri-driver (WebDriver bridge for the desktop smoke test)
+        run: cargo install tauri-driver --version 2.2.0 --locked
 
       - name: Read the wasm-bindgen version pinned by Cargo.lock
         run: |

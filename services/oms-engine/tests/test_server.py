@@ -159,14 +159,16 @@ def test_a_public_address_needs_a_token(tmp_path: Path) -> None:
 
 def test_cors_origins_are_explicit(tmp_path: Path) -> None:
     web = "http://localhost:5173"
-    raw = {"server": server(tmp_path, cors_origins=[web]), "venues": {"paper": PAPER}}
+    desktop = ("tauri://localhost", "http://tauri.localhost")
+    raw = {"server": server(tmp_path, cors_origins=[web, *desktop]), "venues": {"paper": PAPER}}
     built = build(raw, environ={})
-    assert built.settings.cors_origins == (web,)
+    assert built.settings.cors_origins == (web, *desktop)
     built.engine.store.close()
     bad_origins = [
         ("*", "any web page"),
         ("http://x.test/path", "not an origin"),
         ("ftp://x", "not an origin"),
+        ("tauri://evil.test", "not an origin"),
     ]
     for bad, message in bad_origins:
         raw = {"server": server(tmp_path, cors_origins=[bad]), "venues": {"paper": PAPER}}
