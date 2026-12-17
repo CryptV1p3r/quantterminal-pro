@@ -201,6 +201,8 @@ class Venue(ABC):
 
     name: str
     capabilities: VenueCapabilities
+    simulated: bool = False
+    """Fills are simulated (paper trading): the graduation lock does not apply."""
 
     @abstractmethod
     async def start(self, sink: Sink) -> None:

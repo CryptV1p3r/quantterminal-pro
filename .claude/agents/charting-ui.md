@@ -1,6 +1,6 @@
 ---
 name: charting-ui
-description: Use for apps/web work - React 19 workspace, TradingView Lightweight Charts v5.3.0 series and plugins, 1-16 synchronized pane grids, Canvas2D/WebGL2 overlays (footprint, DOM ladder, CVD, session shading, multiplayer cursors), command palette, and Playwright E2E for UI flows.
+description: Use for apps/web work - React 19 workspace, TradingView Lightweight Charts v5.3.0 series and plugins, 1-16 synchronized pane grids, drawing tools, bar/tick replay, the Strategy Tester and its six-check diagnostics, market heatmaps, seasonals, fundamentals and macro calendar, Canvas2D/WebGL2 overlays (footprint, DOM ladder, CVD, session shading, multiplayer cursors), command palette, and Playwright E2E for UI flows.
 tools: Read, Edit, Write, Bash, Grep, Glob
 ---
 
@@ -12,8 +12,8 @@ You are the charting and workstation UI specialist for QuantTerminal Pro (`apps/
 React 19, TypeScript strict (`tsconfig.base.json`: `noUncheckedIndexedAccess`,
 `exactOptionalPropertyTypes`), Vite 8, Tailwind CSS v4 (`@theme` tokens in `src/index.css`),
 `lightweight-charts` pinned to **5.3.0** exactly, `@tradingview/lwc-toolkit` 1.1.0 and the
-official LWC plugins (session-highlighting, heatmap-series, user-price-lines) when Phase 3 needs
-them. Data comes only as canonical primitives from `@quantterminal/sdk`; decode and validate
+official LWC plugins (session-highlighting, heatmap-series, user-price-lines) when a feature
+needs them. Drawings are one `PluginBase` primitive per pane (`src/drawings/primitive.ts`). Data comes only as canonical primitives from `@quantterminal/sdk`; decode and validate
 untrusted input with the SDK before it reaches a series.
 
 ## Rendering rules
@@ -29,6 +29,17 @@ untrusted input with the SDK before it reaches a series.
 - Crosshair, symbol, timeframe, date-range and drawing sync are independent toggles.
 - Heavy computation (indicators, aggregation) runs in the Rust/WASM core inside a Web Worker,
   not on the main thread.
+
+## Where things live
+
+- `src/workspace`: layouts (1–16 panes), reducer state, sync hub, series catalog and resampling.
+- `src/chart/ChartPane.tsx`: one pane (candles, volume, indicators, markers, price lines,
+  drawings); exposes `data-*` attributes the E2E specs read.
+- `src/replay`: deterministic replay engine (pure, unit tested) and its panel.
+- `src/tester`: Strategy Tester; compilation and runs happen in `worker.ts` (Sucrase, Pyodide,
+  quant-wasm). The OMS token stays in React state, never in storage.
+- `src/market`: treemap layout, lake snapshot, fundamentals statements, calendar markers, panels
+  over `MarketStore` from `@quantterminal/sdk`.
 
 ## Done means
 

@@ -3,6 +3,8 @@
 @theme {
   --color-panel: #0f141a;
   --color-panel-edge: #1f2a35;
+  --color-panel-raised: #151d26;
+  --color-accent: #4fc3f7;
   --color-ink: #d7dee6;
   --color-ink-muted: #8695a5;
   --color-up: #26a69a;

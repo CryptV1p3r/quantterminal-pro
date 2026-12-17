@@ -58,7 +58,7 @@ pub fn linearreg_intercept(input: &[f64], period: usize) -> Result<Vec<f64>> {
 /// Angle of the least-squares slope in degrees, `atan(slope) * 180 / pi`.
 /// Warm-up `period - 1`. *TA-Lib `LINEARREG_ANGLE`.*
 pub fn linearreg_angle(input: &[f64], period: usize) -> Result<Vec<f64>> {
-    regression_series(input, period, |m, _, _| m.atan() * (180.0 / PI))
+    regression_series(input, period, |m, _, _| libm::atan(m) * (180.0 / PI))
 }
 
 /// Time-series forecast: the least-squares line extended one bar ahead.

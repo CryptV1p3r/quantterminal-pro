@@ -106,6 +106,32 @@ async def test_without_a_token_only_loopback_clients_are_served(tmp_path: Path) 
     engine.store.close()
 
 
+async def test_browser_origins_must_be_listed(tmp_path: Path) -> None:
+    engine, _ = make_engine(tmp_path)
+    web = "http://localhost:5173"
+    app = create_app(engine, token=TOKEN, manage_engine=False, cors_origins=[web])
+    transport = httpx.ASGITransport(app=app)
+    preflight = {
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "authorization,content-type",
+    }
+    async with httpx.AsyncClient(transport=transport, base_url="http://oms") as http:
+        allowed = await http.options("/v1/brackets", headers={"Origin": web, **preflight})
+        assert allowed.status_code == 200
+        assert allowed.headers["access-control-allow-origin"] == web
+        evil = {"Origin": "https://evil.example", **preflight}
+        denied = await http.options("/v1/brackets", headers=evil)
+        assert denied.status_code == 400
+        assert "access-control-allow-origin" not in denied.headers
+        # CORS does not replace the token.
+        assert (await http.get("/health", headers={"Origin": web})).status_code == 401
+    plain = httpx.ASGITransport(app=create_app(engine, token=TOKEN, manage_engine=False))
+    async with httpx.AsyncClient(transport=plain, base_url="http://oms") as http:
+        response = await http.options("/v1/brackets", headers={"Origin": web, **preflight})
+        assert "access-control-allow-origin" not in response.headers
+    engine.store.close()
+
+
 async def test_bracket_lifecycle_over_http(
     client: tuple[httpx.AsyncClient, Engine, PaperVenue],
 ) -> None:

@@ -7,6 +7,11 @@
         [--where SQL] [--overwrite]
     quantterminal import LAKE KIND SOURCE [--format parquet|csv|arrow]
         [--on-conflict replace|ignore|error] [--no-validate]
+    quantterminal market LAKE fundamentals SYMBOL... [--from-file companyfacts.json]
+    quantterminal market LAKE sp500 [--from-file IVV_holdings.csv | --holdings-url URL]
+    quantterminal market LAKE crypto [--from-file coins_markets.json]
+    quantterminal market LAKE calendar [--start DATE] [--end DATE]
+    (each market command takes --export FILE.parquet to write the table for the web workstation)
 
 ``KIND`` is a type name (``NormalizedBar``) or a table name (``normalized_bars``). ``--start`` and
 ``--end`` take epoch milliseconds or an ISO-8601 date or time (UTC unless it carries an offset).
@@ -21,12 +26,13 @@ import json
 import re
 import sys
 from collections.abc import Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import duckdb
 
+from . import market
 from .interchange import FORMATS, ExportFormat, check_format
 from .lake import DataLake, Filters, OnConflict
 from .primitives import PrimitiveKind
@@ -109,7 +115,109 @@ def _parser() -> argparse.ArgumentParser:
         action="store_false",
         help="skip model validation (CHECK constraints still apply)",
     )
+    data = commands.add_parser("market", help="load market reference data into the lake")
+    data.add_argument("lake", type=Path, help="DuckDB lake file (created if missing)")
+    data.add_argument("dataset", choices=["fundamentals", "sp500", "crypto", "calendar"])
+    data.add_argument("symbols", nargs="*", help="tickers, for fundamentals")
+    data.add_argument("--from-file", type=Path, help="a downloaded payload instead of fetching")
+    data.add_argument("--holdings-url", default=IVV_HOLDINGS_URL, help="iShares holdings CSV")
+    data.add_argument(
+        "--start", type=_date, default=None, help="calendar start (default: today-30d)"
+    )
+    data.add_argument("--end", type=_date, default=None, help="calendar end (default: today+60d)")
+    data.add_argument("--export", type=Path, help="also write the table to this Parquet file")
     return parser
+
+
+IVV_HOLDINGS_URL = (
+    "https://www.ishares.com/us/products/239726/ishares-core-sp-500-etf/1467271812596.ajax"
+    "?fileType=csv&fileName=IVV_holdings&dataType=fund"
+)
+
+#: Releases on the macro calendar: FRED release id, name, importance, headline series, unit.
+CALENDAR_RELEASES = (
+    market.ReleaseSpec(10, "CPI", 3, "CPIAUCSL", "index"),
+    market.ReleaseSpec(50, "Employment Situation (nonfarm payrolls)", 3, "PAYEMS", "thousands"),
+    market.ReleaseSpec(53, "GDP", 3, "GDP", "USD bn"),
+    market.ReleaseSpec(54, "Personal Income and Outlays (PCE)", 3, "PCEPI", "index"),
+    market.ReleaseSpec(46, "Producer Price Index", 2, "PPIFIS", "index"),
+    market.ReleaseSpec(9, "Retail Sales", 2, "RSAFS", "USD mn"),
+    market.ReleaseSpec(13, "Industrial Production", 2, "INDPRO", "index"),
+    market.ReleaseSpec(180, "Jobless Claims", 2, "ICSA", "claims"),
+    market.ReleaseSpec(27, "Housing Starts", 1, "HOUST", "thousands"),
+    market.ReleaseSpec(101, "FOMC Press Release (fed funds target)", 3, "DFEDTARU", "%"),
+)
+
+
+def _date(text: str) -> date:
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a YYYY-MM-DD date") from None
+
+
+def _market(args: argparse.Namespace) -> dict[str, Any]:
+    now = datetime.now(UTC)
+    table: market.MarketTable
+    with DataLake(args.lake) as lake:
+        data = market.MarketData(lake)
+        if args.dataset == "fundamentals":
+            if not args.symbols:
+                raise ValueError("fundamentals needs at least one ticker")
+            table = "fundamentals"
+            rows: list[dict[str, Any]] = []
+            if args.from_file is not None:
+                payload = json.loads(args.from_file.read_text())
+                rows = market.parse_sec_companyfacts(payload, args.symbols[0])
+            else:
+                ciks = market.fetch_sec_tickers()
+                for symbol in args.symbols:
+                    cik = ciks.get(symbol.upper())
+                    if cik is None:
+                        raise ValueError(f"{symbol} is not in the SEC ticker list")
+                    rows += market.parse_sec_companyfacts(
+                        market.fetch_sec_companyfacts(cik), symbol
+                    )
+        elif args.dataset == "sp500":
+            table = "market_snapshot"
+            if args.from_file is not None:
+                text = args.from_file.read_text(encoding="utf-8-sig")
+                rows = market.parse_ishares_holdings(
+                    text, as_of=None if market.ishares_holdings_date(text) else now
+                )
+            else:
+                rows = market.fetch_ishares_holdings(args.holdings_url)
+        elif args.dataset == "crypto":
+            table = "market_snapshot"
+            if args.from_file is not None:
+                rows = market.parse_coingecko_markets(json.loads(args.from_file.read_text()))
+            else:
+                rows = market.fetch_coingecko_markets()
+        else:
+            table = "macro_events"
+            start = args.start or (now.date() - timedelta(days=30))
+            end = args.end or (now.date() + timedelta(days=60))
+            dates = market.fetch_fred_release_dates(start, end)
+            vintages = {
+                spec.series_id: market.fetch_fred_vintages(spec.series_id)
+                for spec in CALENDAR_RELEASES
+                if spec.series_id is not None
+            }
+            rows = market.macro_events(dates, CALENDAR_RELEASES, vintages)
+        written = data.upsert(table, rows)
+        changes = data.fill_changes_from_bars("sp500") if args.dataset == "sp500" else 0
+        exported = None
+        if args.export is not None:
+            data.export(table, args.export)
+            exported = str(args.export)
+    return {
+        "command": "market",
+        "dataset": args.dataset,
+        "table": table,
+        "rows": written,
+        "changes_from_bars": changes,
+        "export": exported,
+    }
 
 
 def _export(args: argparse.Namespace) -> dict[str, Any]:
@@ -164,8 +272,11 @@ def _import(args: argparse.Namespace) -> dict[str, Any]:
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
-        summary = _export(args) if args.command == "export" else _import(args)
-    except (ValueError, TypeError, OSError, duckdb.Error) as error:
+        if args.command == "market":
+            summary = _market(args)
+        else:
+            summary = _export(args) if args.command == "export" else _import(args)
+    except (ValueError, TypeError, KeyError, OSError, duckdb.Error) as error:
         # ValueError covers CsvDecodeError and InvalidRowError.
         print(f"quantterminal {args.command}: {error}", file=sys.stderr)
         return 1

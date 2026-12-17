@@ -44,6 +44,7 @@ from .domain import (
     TargetMoveRequested,
     VenueOrder,
 )
+from .graduation import GraduationLock, StrategyNotGraduatedError
 from .machine import (
     InvalidRequestError,
     InvariantViolationError,
@@ -92,8 +93,10 @@ class Engine:
         retry: RetryPolicy | None = None,
         quiet_save_ms: int = 1000,
         audit_s: float | None = 30.0,
+        graduation: GraduationLock | None = None,
     ) -> None:
         self.store = store
+        self.graduation = graduation
         self.venues = dict(venues)
         self.clock = clock
         self.retry = retry or RetryPolicy()
@@ -178,11 +181,26 @@ class Engine:
 
     # -- user API ---------------------------------------------------------------------------------
 
-    async def submit(self, order: BracketOrder, policy: BracketPolicy) -> ManagedBracket:
+    async def submit(
+        self, order: BracketOrder, policy: BracketPolicy, *, strategy_hash: str | None = None
+    ) -> ManagedBracket:
+        """Accepts a new bracket. A bracket with a ``strategy_hash`` goes to a live venue only
+        if the graduation lock holds a current passing validation of that strategy (without a
+        lock, only to simulated venues); raises ``StrategyNotGraduatedError`` otherwise."""
         venue = self._venue(order.venue)
-        spec = await venue.instrument(order.symbol)
         now = self.clock()
+        if self.graduation is not None:
+            self.graduation.require(
+                strategy_hash, order.account_id, simulated=venue.simulated, now=now
+            )
+        elif strategy_hash is not None and not venue.simulated:
+            raise StrategyNotGraduatedError(
+                "no graduation lock is configured: strategies trade only on simulated venues"
+            )
+        spec = await venue.instrument(order.symbol)
         b = prepare(order, policy, spec, venue.capabilities, now)
+        if strategy_hash is not None:
+            b = b.model_copy(update={"strategy_hash": strategy_hash})
         if b.order_id in self._brackets:
             raise InvalidRequestError(f"bracket {b.order_id} already exists")
         async with self._locks[b.order_id]:

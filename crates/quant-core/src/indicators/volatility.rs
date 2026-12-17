@@ -137,12 +137,12 @@ pub fn choppiness(high: &[f64], low: &[f64], close: &[f64], period: usize) -> Re
     let tr_sum = sum_from(&true_range(high, low, close), period, 1);
     let hh = max_from(high, period, 0);
     let ll = min_from(low, period, 0);
-    let scale = (period as f64).log10();
+    let scale = libm::log10(period as f64);
     let mut out = nan_vec(len);
     for t in 0..len {
         let range = hh[t] - ll[t];
         if !tr_sum[t].is_nan() && range != 0.0 {
-            out[t] = 100.0 * (tr_sum[t] / range).log10() / scale;
+            out[t] = 100.0 * libm::log10(tr_sum[t] / range) / scale;
         }
     }
     Ok(out)
@@ -186,7 +186,7 @@ pub fn historical_volatility(
     let mut returns = nan_vec(len);
     for t in 1..len {
         if close[t] > 0.0 && close[t - 1] > 0.0 {
-            returns[t] = (close[t] / close[t - 1]).ln();
+            returns[t] = libm::log(close[t] / close[t - 1]);
         }
     }
     let annual = periods_per_year.sqrt();

@@ -128,6 +128,8 @@ class ManagedBracket(BaseModel):
     progress: Progress
     orders: dict[str, VenueOrder] = Field(default_factory=dict)
     updated_at: int
+    strategy_hash: str | None = None
+    """The graduated strategy that sent the bracket (``None`` for a discretionary order)."""
 
     @property
     def order_id(self) -> str:

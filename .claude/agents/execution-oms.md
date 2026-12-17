@@ -37,3 +37,10 @@ and `services/oms-engine/daemon/README.md` for the design as built.
 
 `pytest` for every endpoint and state transition (including crash/replay and partial-fill cases),
 `mypy --strict`, ruff, TS `tsc --noEmit`, and `bash scripts/verify.sh`.
+
+## Graduation lock
+
+`graduation.py` refuses live brackets whose `strategy_hash` has no passing, unexpired
+graduation. Never accept a client's validation report: the OMS reruns the six checks itself
+(PyO3) with the `[graduation]` gates and costs. Do not add a bypass, and keep `cors_origins`
+explicit (no `*`).

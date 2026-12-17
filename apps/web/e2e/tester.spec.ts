@@ -1,0 +1,106 @@
+import { expect, test, type Page } from '@playwright/test';
+
+import { SCREENSHOT_DIR, market, swingDaily } from './fixtures.ts';
+
+async function load(page: Page, rows: unknown[], name: string) {
+  await page.getByTestId('file-input').setInputFiles({ name, mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(rows)) });
+}
+
+async function hash(page: Page): Promise<string> {
+  await expect(page.getByTestId('tester-hash')).toHaveAttribute('title', /^[0-9a-f]{64}$/, { timeout: 60_000 });
+  return (await page.getByTestId('tester-hash').getAttribute('title')) ?? '';
+}
+
+test('JSON, TypeScript and Python sources compile to the same strategy hash', async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.goto('/');
+  await load(page, swingDaily(400), 'swing.json');
+  await page.getByTestId('panel-tester').click();
+  await page.getByTestId('tester-sample').selectOption('rsi_reversion');
+  await expect(page.getByTestId('tester-editor')).toHaveValue(/RSI Mean Reversion/);
+  const json = await hash(page);
+  await page.getByTestId('tester-lang-typescript').click();
+  await expect(page.getByTestId('tester-editor')).toHaveValue(/from '@quantterminal\/strategy'/);
+  await expect(page.getByTestId('tester-hash')).toHaveAttribute('title', json);
+  await page.getByTestId('tester-lang-python').click();
+  await expect(page.getByTestId('tester-editor')).toHaveValue(/from quantterminal\.strategy import/);
+  await expect(page.getByTestId('tester-hash')).toHaveAttribute('title', json, { timeout: 90_000 });
+
+  // Editing the Python changes the strategy and its hash; errors come back as Python messages.
+  const python = await page.getByTestId('tester-editor').inputValue();
+  await page.getByTestId('tester-editor').fill(python.replace('stop=percent(0.05)', 'stop=percent(0.04)'));
+  await expect(page.getByTestId('tester-hash')).not.toHaveAttribute('title', json, { timeout: 30_000 });
+  await page.getByTestId('tester-editor').fill('spec = strategy(');
+  await expect(page.getByTestId('tester-compile-error')).toContainText('Python', { timeout: 30_000 });
+  await page.getByTestId('tester-lang-typescript').click();
+  await page.getByTestId('tester-editor').fill("import { strategy } from '@quantterminal/strategy';\nexport default strategy({ name: 'Bad', entry_long: { cross_above: ['nope', 1] } });");
+  await expect(page.getByTestId('tester-compile-error')).toBeVisible();
+});
+
+test('backtests on the active chart and runs the six graduation checks', async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 1600, height: 1500 });
+  await page.goto('/');
+  await load(page, swingDaily(1500), 'swing.json');
+  await expect(page.getByTestId('status')).toHaveText('1500 bars · SWING@sim 1d · swing.json');
+  await page.getByTestId('indicator-select').selectOption('ema');
+  await page.getByTestId('panel-tester').click();
+  const sampleHash = await hash(page);
+
+  await page.getByTestId('tester-run').click();
+  await expect(page.getByTestId('tester-overview')).toBeVisible({ timeout: 60_000 });
+  const trades = Number(await page.getByTestId('tester-trades').textContent());
+  expect(trades).toBeGreaterThan(5);
+  await expect.poll(async () => Number(await page.getByTestId('chart-pane').getAttribute('data-markers'))).toBeGreaterThan(5);
+  await page.getByTestId('tester-mode').selectOption('vectorized');
+  await page.getByTestId('tester-run').click();
+  await expect(page.getByTestId('tester-overview')).toContainText('Vectorized run');
+
+  // Search the parameters near their live values, then validate.
+  const spec = JSON.parse(await page.getByTestId('tester-editor').inputValue()) as {
+    params: Record<string, { min: number; max: number; step: number }>;
+  };
+  Object.assign(spec.params.fast ?? {}, { min: 8, max: 16, step: 2 });
+  Object.assign(spec.params.slow ?? {}, { min: 20, max: 32, step: 4 });
+  Object.assign(spec.params.stop_atr ?? {}, { min: 2.5, max: 3.5, step: 0.5 });
+  await page.getByTestId('tester-editor').fill(JSON.stringify(spec, null, 2));
+  await expect(page.getByTestId('tester-hash')).not.toHaveAttribute('title', sampleHash);
+  await expect(page.getByTestId('tester-hash')).toContainText('61 grid points');
+  await page.getByTestId('tester-validate').click();
+  await expect(page.getByTestId('tester-diagnostics')).toBeVisible({ timeout: 120_000 });
+  const checks = page.getByTestId('tester-check');
+  await expect(checks).toHaveCount(6);
+  for (const name of ['walk_forward', 'pbo', 'deflated_sharpe', 'cost_stress', 'sensitivity', 'monte_carlo']) {
+    await expect(page.locator(`[data-testid="tester-check"][data-check="${name}"]`)).toHaveAttribute('data-passed', 'true');
+  }
+  await expect(page.getByTestId('tester-verdict')).toHaveAttribute('data-passed', 'true');
+  await page.screenshot({ path: `${SCREENSHOT_DIR}/quant-diagnostics.png` });
+
+  // Submitting to the OMS sends the specification and the chart's bars.
+  let posted: { spec?: { name?: string }; bars?: { close?: number[] }; venue?: string } = {};
+  await page.route('http://127.0.0.1:8710/v1/strategies/graduations', async (route) => {
+    posted = route.request().postDataJSON() as typeof posted;
+    await route.fulfill({
+      status: 201,
+      contentType: 'application/json',
+      headers: { 'Access-Control-Allow-Origin': '*' },
+      body: JSON.stringify({ status: 'PASSED', failed: [], expires_at: '2027-03-10T00:00:00Z' }),
+    });
+  });
+  await page.getByTestId('tester-graduate').click();
+  await expect(page.getByTestId('tester-graduation')).toContainText('OMS recorded PASSED');
+  expect(posted.spec?.name).toBe('EMA Cross');
+  expect(posted.bars?.close).toHaveLength(1500);
+  expect(posted.venue).toBe('sim');
+});
+
+test('fails strategies without an edge', async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.goto('/');
+  await load(page, market(), 'market.json');
+  await page.getByTestId('panel-tester').click();
+  await hash(page);
+  await page.getByTestId('tester-validate').click();
+  await expect(page.getByTestId('tester-verdict')).toHaveAttribute('data-passed', 'false', { timeout: 120_000 });
+  await expect(page.getByTestId('tester-verdict')).toContainText('Not ready for live trading');
+});

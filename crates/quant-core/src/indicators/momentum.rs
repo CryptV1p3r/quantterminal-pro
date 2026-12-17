@@ -844,7 +844,7 @@ pub fn fisher(high: &[f64], low: &[f64], period: usize) -> Result<Fisher> {
         } else {
             v
         };
-        let f = 0.5 * ((1.0 + v) / (1.0 - v)).ln() + 0.5 * prev;
+        let f = 0.5 * libm::log((1.0 + v) / (1.0 - v)) + 0.5 * prev;
         value[t] = f;
         if t + 1 > period {
             trigger[t] = prev;

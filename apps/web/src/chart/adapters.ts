@@ -30,3 +30,20 @@ export function toVolume(
     color: bar.close >= bar.open ? colors.up : colors.down,
   }));
 }
+
+/**
+ * Decimals to quote a series in: as many as its prices carry, but no more than about six
+ * significant digits (so computed prices do not print eight decimals on a 1,000 price).
+ */
+export function priceDecimals(bars: readonly NormalizedBar[]): number {
+  let decimals = 0;
+  let magnitude = Number.NEGATIVE_INFINITY;
+  for (const bar of bars.slice(-50)) {
+    const text = String(bar.close);
+    const dot = text.indexOf('.');
+    if (dot >= 0 && !text.includes('e')) decimals = Math.max(decimals, text.length - dot - 1);
+    if (bar.close > 0) magnitude = Math.max(magnitude, Math.floor(Math.log10(bar.close)));
+  }
+  const digits = Number.isFinite(magnitude) ? 5 - magnitude : 2;
+  return Math.min(Math.max(decimals, 2), Math.max(2, digits), 8);
+}

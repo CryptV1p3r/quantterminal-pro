@@ -127,6 +127,8 @@ class _Position:
 
 
 class PaperVenue(Venue):
+    simulated = True
+
     def __init__(
         self,
         instruments: dict[str, InstrumentSpec],

@@ -4,6 +4,9 @@
 //! read straight from pyarrow's buffers and results are handed back without a copy. Inputs must
 //! already have the right type (`float64`, `int64` epoch milliseconds) and no nulls: this layer
 //! never converts values, it only borrows them. The GIL is released while indicators compute.
+//!
+//! Backtests, the six validation checks and seasonals wrap `quant_core::api`: specifications,
+//! settings and results cross as JSON text, identical to what the WASM and Node builds return.
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Float64Type, Int64Type};
@@ -12,6 +15,8 @@ use arrow_data::ArrayData;
 use arrow_pyarrow::{PyArrowType, ToPyArrow};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
+use quant_core::api::{self, Mode};
+use quant_core::backtest::TickInput;
 use quant_core::indicators::{self, BarInput};
 use quant_core::primitives::PrimitiveKind;
 use quant_core::schema;
@@ -158,6 +163,242 @@ fn canonical_ddl() -> String {
     schema::canonical_ddl()
 }
 
+/// Borrowed bar columns.
+struct Bars {
+    open: ArrayRef,
+    high: ArrayRef,
+    low: ArrayRef,
+    close: ArrayRef,
+    volume: ArrayRef,
+    ts: Option<ArrayRef>,
+}
+
+impl Bars {
+    fn new(
+        open: ArrowArray,
+        high: ArrowArray,
+        low: ArrowArray,
+        close: ArrowArray,
+        volume: ArrowArray,
+        ts_open_ms: Option<ArrowArray>,
+    ) -> Self {
+        Self {
+            open: array(open),
+            high: array(high),
+            low: array(low),
+            close: array(close),
+            volume: array(volume),
+            ts: ts_open_ms.map(array),
+        }
+    }
+
+    fn input(&self) -> PyResult<BarInput<'_>> {
+        Ok(BarInput {
+            open: values::<Float64Type>("open", &self.open)?,
+            high: values::<Float64Type>("high", &self.high)?,
+            low: values::<Float64Type>("low", &self.low)?,
+            close: values::<Float64Type>("close", &self.close)?,
+            volume: values::<Float64Type>("volume", &self.volume)?,
+            ts_open_ms: self
+                .ts
+                .as_ref()
+                .map(|ts| values::<Int64Type>("ts_open_ms", ts))
+                .transpose()?,
+        })
+    }
+}
+
+fn float_rows(name: &str, rows: Vec<ArrowArray>) -> PyResult<Vec<Vec<f64>>> {
+    rows.into_iter()
+        .map(|row| {
+            let row = array(row);
+            Ok(values::<Float64Type>(name, &row)?.to_vec())
+        })
+        .collect()
+}
+
+/// The sample strategies as JSON: `[{id, strategy_hash, spec}]`.
+#[pyfunction]
+fn strategy_samples() -> String {
+    api::strategy_samples()
+}
+
+/// Checks a strategy specification: `{strategy_hash, canonical, defaults, grid_size}` as JSON.
+#[pyfunction]
+fn strategy_info(spec_json: &str) -> PyResult<String> {
+    api::strategy_info(spec_json).map_err(value_error)
+}
+
+/// Backtests a specification on float64 bar columns; `mode` is `bars` or `vectorized`.
+#[pyfunction]
+#[pyo3(signature = (spec_json, params_json, open, high, low, close, volume, ts_open_ms=None, config_json="", mode="bars"))]
+#[allow(clippy::too_many_arguments)]
+fn backtest_strategy(
+    py: Python<'_>,
+    spec_json: &str,
+    params_json: &str,
+    open: ArrowArray,
+    high: ArrowArray,
+    low: ArrowArray,
+    close: ArrowArray,
+    volume: ArrowArray,
+    ts_open_ms: Option<ArrowArray>,
+    config_json: &str,
+    mode: &str,
+) -> PyResult<String> {
+    let bars = Bars::new(open, high, low, close, volume, ts_open_ms);
+    let input = bars.input()?;
+    let mode = Mode::parse(mode).map_err(value_error)?;
+    py.detach(|| api::backtest(spec_json, params_json, &input, config_json, mode))
+        .map_err(value_error)
+}
+
+/// Backtests a target-exposure series (one float64 per bar in `[-1, 1]`, `NaN` = flat).
+#[pyfunction]
+#[pyo3(signature = (open, high, low, close, volume, targets, ts_open_ms=None, config_json=""))]
+#[allow(clippy::too_many_arguments)]
+fn backtest_targets(
+    py: Python<'_>,
+    open: ArrowArray,
+    high: ArrowArray,
+    low: ArrowArray,
+    close: ArrowArray,
+    volume: ArrowArray,
+    targets: ArrowArray,
+    ts_open_ms: Option<ArrowArray>,
+    config_json: &str,
+) -> PyResult<String> {
+    let bars = Bars::new(open, high, low, close, volume, ts_open_ms);
+    let input = bars.input()?;
+    let targets = array(targets);
+    let targets = values::<Float64Type>("targets", &targets)?;
+    py.detach(|| api::backtest_targets(&input, targets, config_json))
+        .map_err(value_error)
+}
+
+/// Aggregates trades (int64 epoch ms, float64 price and size) into `timeframe_ms` bars and
+/// backtests a specification trade by trade.
+#[pyfunction]
+#[pyo3(signature = (spec_json, params_json, ts_ms, price, size, timeframe_ms, config_json=""))]
+#[allow(clippy::too_many_arguments)]
+fn backtest_ticks(
+    py: Python<'_>,
+    spec_json: &str,
+    params_json: &str,
+    ts_ms: ArrowArray,
+    price: ArrowArray,
+    size: ArrowArray,
+    timeframe_ms: i64,
+    config_json: &str,
+) -> PyResult<String> {
+    let (ts, price, size) = (array(ts_ms), array(price), array(size));
+    let ticks = TickInput {
+        ts_ms: values::<Int64Type>("ts_ms", &ts)?,
+        price: values::<Float64Type>("price", &price)?,
+        size: values::<Float64Type>("size", &size)?,
+    };
+    py.detach(|| api::backtest_ticks(spec_json, params_json, &ticks, timeframe_ms, config_json))
+        .map_err(value_error)
+}
+
+/// The full validation settings with defaults filled in (rejects unknown fields), as JSON.
+#[pyfunction]
+#[pyo3(signature = (config_json=""))]
+fn validation_config(config_json: &str) -> PyResult<String> {
+    api::validation_config(config_json).map_err(value_error)
+}
+
+/// Runs the six graduation checks on a specification: the report as JSON.
+#[pyfunction]
+#[pyo3(signature = (spec_json, open, high, low, close, volume, ts_open_ms=None, config_json=""))]
+#[allow(clippy::too_many_arguments)]
+fn validate_strategy(
+    py: Python<'_>,
+    spec_json: &str,
+    open: ArrowArray,
+    high: ArrowArray,
+    low: ArrowArray,
+    close: ArrowArray,
+    volume: ArrowArray,
+    ts_open_ms: Option<ArrowArray>,
+    config_json: &str,
+) -> PyResult<String> {
+    let bars = Bars::new(open, high, low, close, volume, ts_open_ms);
+    let input = bars.input()?;
+    py.detach(|| api::validate(spec_json, &input, config_json))
+        .map_err(value_error)
+}
+
+/// Walk-forward analysis of trial return series (float64 arrays of equal length).
+#[pyfunction]
+#[pyo3(signature = (trials, periods_per_year, config_json=""))]
+fn walk_forward(
+    py: Python<'_>,
+    trials: Vec<ArrowArray>,
+    periods_per_year: f64,
+    config_json: &str,
+) -> PyResult<String> {
+    let trials = float_rows("trials", trials)?;
+    py.detach(|| api::walk_forward(&trials, periods_per_year, config_json))
+        .map_err(value_error)
+}
+
+/// Probability of backtest overfitting (CSCV) of trial return series.
+#[pyfunction]
+#[pyo3(signature = (trials, config_json=""))]
+fn probability_of_overfitting(
+    py: Python<'_>,
+    trials: Vec<ArrowArray>,
+    config_json: &str,
+) -> PyResult<String> {
+    let trials = float_rows("trials", trials)?;
+    py.detach(|| api::pbo(&trials, config_json))
+        .map_err(value_error)
+}
+
+/// Deflated Sharpe ratio of a return series.
+#[pyfunction]
+#[pyo3(signature = (returns, trials, trial_sharpe_variance, periods_per_year, config_json=""))]
+fn deflated_sharpe(
+    returns: ArrowArray,
+    trials: usize,
+    trial_sharpe_variance: f64,
+    periods_per_year: f64,
+    config_json: &str,
+) -> PyResult<String> {
+    let returns = array(returns);
+    let returns = values::<Float64Type>("returns", &returns)?;
+    api::deflated_sharpe(
+        returns,
+        trials,
+        trial_sharpe_variance,
+        periods_per_year,
+        config_json,
+    )
+    .map_err(value_error)
+}
+
+/// Monte Carlo resampling of per-trade returns on equity.
+#[pyfunction]
+#[pyo3(signature = (trade_returns, config_json=""))]
+fn monte_carlo(py: Python<'_>, trade_returns: ArrowArray, config_json: &str) -> PyResult<String> {
+    let returns = array(trade_returns);
+    let returns = values::<Float64Type>("trade_returns", &returns)?;
+    py.detach(|| api::monte_carlo(returns, config_json))
+        .map_err(value_error)
+}
+
+/// Year × month returns and weekday statistics of a close series (int64 epoch ms, float64).
+#[pyfunction]
+fn seasonals(ts_open_ms: ArrowArray, close: ArrowArray) -> PyResult<String> {
+    let (ts, close) = (array(ts_open_ms), array(close));
+    api::seasonals(
+        values::<Int64Type>("ts_open_ms", &ts)?,
+        values::<Float64Type>("close", &close)?,
+    )
+    .map_err(value_error)
+}
+
 #[pymodule]
 fn quantterminal_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(indicator_catalog, module)?)?;
@@ -166,5 +407,17 @@ fn quantterminal_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(cumulative_volume_delta, module)?)?;
     module.add_function(wrap_pyfunction!(validate_primitive_json, module)?)?;
     module.add_function(wrap_pyfunction!(canonical_ddl, module)?)?;
+    module.add_function(wrap_pyfunction!(strategy_samples, module)?)?;
+    module.add_function(wrap_pyfunction!(strategy_info, module)?)?;
+    module.add_function(wrap_pyfunction!(backtest_strategy, module)?)?;
+    module.add_function(wrap_pyfunction!(backtest_targets, module)?)?;
+    module.add_function(wrap_pyfunction!(backtest_ticks, module)?)?;
+    module.add_function(wrap_pyfunction!(validation_config, module)?)?;
+    module.add_function(wrap_pyfunction!(validate_strategy, module)?)?;
+    module.add_function(wrap_pyfunction!(walk_forward, module)?)?;
+    module.add_function(wrap_pyfunction!(probability_of_overfitting, module)?)?;
+    module.add_function(wrap_pyfunction!(deflated_sharpe, module)?)?;
+    module.add_function(wrap_pyfunction!(monte_carlo, module)?)?;
+    module.add_function(wrap_pyfunction!(seasonals, module)?)?;
     Ok(())
 }
