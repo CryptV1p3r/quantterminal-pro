@@ -1,0 +1,23 @@
+{
+  "name": "@quantterminal/quant-wasm",
+  "version": "0.1.0",
+  "description": "QuantTerminal Pro Rust core compiled to WebAssembly: indicators, volume profile, CVD and primitive validation",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "build": "bash ../../scripts/build-wasm.sh",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.2"
+  }
+}

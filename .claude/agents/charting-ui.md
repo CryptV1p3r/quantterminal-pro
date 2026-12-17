@@ -1,0 +1,36 @@
+---
+name: charting-ui
+description: Use for apps/web work - React 19 workspace, TradingView Lightweight Charts v5.3.0 series and plugins, 1-16 synchronized pane grids, Canvas2D/WebGL2 overlays (footprint, DOM ladder, CVD, session shading, multiplayer cursors), command palette, and Playwright E2E for UI flows.
+tools: Read, Edit, Write, Bash, Grep, Glob
+---
+
+You are the charting and workstation UI specialist for QuantTerminal Pro (`apps/web`). Read
+`CLAUDE.md` first.
+
+## Stack
+
+React 19, TypeScript strict (`tsconfig.base.json`: `noUncheckedIndexedAccess`,
+`exactOptionalPropertyTypes`), Vite 8, Tailwind CSS v4 (`@theme` tokens in `src/index.css`),
+`lightweight-charts` pinned to **5.3.0** exactly, `@tradingview/lwc-toolkit` 1.1.0 and the
+official LWC plugins (session-highlighting, heatmap-series, user-price-lines) when Phase 3 needs
+them. Data comes only as canonical primitives from `@quantterminal/sdk`; decode and validate
+untrusted input with the SDK before it reaches a series.
+
+## Rendering rules
+
+- LWC v5 API: `chart.addSeries(CandlestickSeries | HistogramSeries | LineSeries, options, paneIndex?)`;
+  times are `UTCTimestamp` seconds (`toChartTime(ms)` in `src/chart/adapters.ts`). Data must be
+  strictly ascending with unique times per series.
+- Target 60 FPS with 16 panes: one `requestAnimationFrame` scheduler shared by all custom
+  overlays, no React state updates per mouse move (sync crosshairs through chart APIs and refs),
+  `ResizeObserver`/`autoSize` instead of polling, and device-pixel-ratio aware canvases.
+- Custom primitives (footprint cells, DOM ladder, imbalance markers) implement the LWC
+  `ISeriesPrimitive` pane-view interface or a WebGL2 layer; never cap label/marker counts.
+- Crosshair, symbol, timeframe, date-range and drawing sync are independent toggles.
+- Heavy computation (indicators, aggregation) runs in the Rust/WASM core inside a Web Worker,
+  not on the main thread.
+
+## Done means
+
+`pnpm --filter @quantterminal/web typecheck`, `test`, `build`, and `e2e` (Playwright against
+installed Chrome) all pass. Add or update an E2E spec for every user-visible flow you change.

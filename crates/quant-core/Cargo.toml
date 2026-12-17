@@ -1,0 +1,39 @@
+[package]
+name = "quant-core"
+description = "QuantTerminal Pro computation core: canonical primitives, Arrow/Parquet columnar layer, indicators and quant validation (native + WASM)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+default = ["parquet"]
+# Parquet file I/O (native targets). Off for the browser build, where DuckDB-WASM owns Parquet.
+parquet = ["dep:parquet"]
+# wasm-bindgen exports for the browser / mobile build.
+wasm = ["dep:wasm-bindgen"]
+
+[dependencies]
+arrow-array = "60"
+arrow-buffer = "60"
+arrow-cast = "60"
+arrow-schema = "60"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+parquet = { version = "60", optional = true, default-features = false, features = ["arrow", "snap", "zstd"] }
+wasm-bindgen = { version = "0.2", optional = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+[[example]]
+name = "parquet_fixtures"
+required-features = ["parquet"]
+
+[lints]
+workspace = true

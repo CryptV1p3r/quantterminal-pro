@@ -1,0 +1,39 @@
+{
+  "primitive": "PortfolioPosition",
+  "valid": [
+    {
+      "name": "long crypto perp",
+      "value": {"position_id": "pos-1", "account_id": "acct-hl-agent", "venue": "hyperliquid", "asset_class": "CRYPTO", "symbol": "BTC-USDC", "net_qty": 0.75, "avg_entry": 96500.0, "mark_price": 97250.0, "unrealized_pnl": 562.5, "realized_pnl": 1210.4, "margin_used": 7293.75, "delta_exposure": 72937.5, "beta_benchmark": 1.0}
+    },
+    {
+      "name": "flat position keeps realized pnl",
+      "value": {"position_id": "pos-2", "account_id": "acct-ibkr", "venue": "ibkr", "asset_class": "EQUITY", "symbol": "NVDA", "net_qty": 0, "avg_entry": 0, "mark_price": 138.2, "unrealized_pnl": 0, "realized_pnl": -412.0, "margin_used": 0, "delta_exposure": 0, "beta_benchmark": 1.72}
+    },
+    {
+      "name": "short equity",
+      "value": {"position_id": "pos-3", "account_id": "acct-ibkr", "venue": "ibkr", "asset_class": "EQUITY", "symbol": "TSLA", "net_qty": -100, "avg_entry": 390.0, "mark_price": 380.0, "unrealized_pnl": 1000.0, "realized_pnl": 0, "margin_used": 19000.0, "delta_exposure": -38000.0, "beta_benchmark": 2.05}
+    }
+  ],
+  "invalid": [
+    {
+      "name": "negative margin",
+      "value": {"position_id": "pos-x", "account_id": "a", "venue": "ibkr", "asset_class": "EQUITY", "symbol": "SPY", "net_qty": 10, "avg_entry": 600, "mark_price": 601, "unrealized_pnl": 10, "realized_pnl": 0, "margin_used": -1, "delta_exposure": 6010, "beta_benchmark": 1},
+      "issues": [{"code": "NEGATIVE", "field": "margin_used"}]
+    },
+    {
+      "name": "flat position with unrealized pnl",
+      "value": {"position_id": "pos-y", "account_id": "a", "venue": "ibkr", "asset_class": "EQUITY", "symbol": "SPY", "net_qty": 0, "avg_entry": 600, "mark_price": 601, "unrealized_pnl": 10, "realized_pnl": 0, "margin_used": 0, "delta_exposure": 0, "beta_benchmark": 1},
+      "issues": [{"code": "FLAT_WITH_UNREALIZED_PNL", "field": "unrealized_pnl"}]
+    },
+    {
+      "name": "empty id and non-slug venue",
+      "value": {"position_id": "", "account_id": "a", "venue": "IBKR", "asset_class": "EQUITY", "symbol": "SPY", "net_qty": 1, "avg_entry": 600, "mark_price": 601, "unrealized_pnl": 1, "realized_pnl": 0, "margin_used": 0, "delta_exposure": 601, "beta_benchmark": 1},
+      "issues": [{"code": "EMPTY_STRING", "field": "position_id"}, {"code": "INVALID_VENUE", "field": "venue"}]
+    }
+  ],
+  "malformed": [
+    {"name": "lowercase asset class", "value": {"position_id": "p", "account_id": "a", "venue": "ibkr", "asset_class": "crypto", "symbol": "SPY", "net_qty": 1, "avg_entry": 1, "mark_price": 1, "unrealized_pnl": 0, "realized_pnl": 0, "margin_used": 0, "delta_exposure": 1, "beta_benchmark": 1}},
+    {"name": "quantity encoded as string", "value": {"position_id": "p", "account_id": "a", "venue": "ibkr", "asset_class": "EQUITY", "symbol": "SPY", "net_qty": "1", "avg_entry": 1, "mark_price": 1, "unrealized_pnl": 0, "realized_pnl": 0, "margin_used": 0, "delta_exposure": 1, "beta_benchmark": 1}},
+    {"name": "missing beta", "value": {"position_id": "p", "account_id": "a", "venue": "ibkr", "asset_class": "EQUITY", "symbol": "SPY", "net_qty": 1, "avg_entry": 1, "mark_price": 1, "unrealized_pnl": 0, "realized_pnl": 0, "margin_used": 0, "delta_exposure": 1}}
+  ]
+}

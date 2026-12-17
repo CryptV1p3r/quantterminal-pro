@@ -1,0 +1,18 @@
+{
+  "name": "quantterminal-pro",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local-first, execution-native quantitative trading workstation",
+  "type": "module",
+  "packageManager": "pnpm@10.28.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "typecheck": "pnpm -r --if-present typecheck",
+    "test": "pnpm -r --if-present test",
+    "build": "pnpm -r --if-present build",
+    "e2e": "pnpm -r --if-present e2e",
+    "verify": "bash scripts/verify.sh"
+  }
+}

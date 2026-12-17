@@ -1,0 +1,76 @@
+{
+  "primitive": "NormalizedBar",
+  "valid": [
+    {
+      "name": "crypto perp 1m bar with funding and open interest",
+      "value": {"symbol": "BTC-USDT-PERP", "venue": "binance", "asset_class": "CRYPTO", "timeframe": "1m", "ts_open": 1733702400000, "open": 97250.5, "high": 97310.0, "low": 97201.25, "close": 97288.0, "volume": 152.341, "quote_volume": 14817234.55, "trades_count": 4821, "funding_rate": 0.0001, "open_interest": 81234.5}
+    },
+    {
+      "name": "equity daily bar without optional fields",
+      "value": {"symbol": "AAPL", "venue": "nasdaq", "asset_class": "EQUITY", "timeframe": "1d", "ts_open": 1733702400000, "open": 242.91, "high": 247.24, "low": 241.75, "close": 246.75, "volume": 44649232, "quote_volume": 10978512000.5, "trades_count": 612345}
+    },
+    {
+      "name": "negative futures prices are legal (WTI 2020-04-20)",
+      "value": {"symbol": "CLK0", "venue": "nymex", "asset_class": "FUTURES", "timeframe": "1d", "ts_open": 1587340800000, "open": 17.73, "high": 17.85, "low": -40.32, "close": -37.63, "volume": 247947, "quote_volume": 1250000000, "trades_count": 98211, "open_interest": 108593}
+    },
+    {
+      "name": "flat no-trade minute",
+      "value": {"symbol": "EURUSD", "venue": "oanda", "asset_class": "FX", "timeframe": "1m", "ts_open": 0, "open": 1.0551, "high": 1.0551, "low": 1.0551, "close": 1.0551, "volume": 0, "quote_volume": 0, "trades_count": 0, "funding_rate": null}
+    }
+  ],
+  "invalid": [
+    {
+      "name": "high below the candle body",
+      "value": {"symbol": "ETH-USDT", "venue": "binance", "asset_class": "CRYPTO", "timeframe": "5m", "ts_open": 1733702400000, "open": 100.0, "high": 104.0, "low": 99.0, "close": 105.0, "volume": 10, "quote_volume": 1000, "trades_count": 12},
+      "issues": [{"code": "HIGH_BELOW_BODY", "field": "high"}]
+    },
+    {
+      "name": "low above the candle body",
+      "value": {"symbol": "ETH-USDT", "venue": "binance", "asset_class": "CRYPTO", "timeframe": "5m", "ts_open": 1733702400000, "open": 100.0, "high": 101.0, "low": 96.0, "close": 95.0, "volume": 10, "quote_volume": 1000, "trades_count": 12},
+      "issues": [{"code": "LOW_ABOVE_BODY", "field": "low"}]
+    },
+    {
+      "name": "negative volume and open interest",
+      "value": {"symbol": "ETH-USDT", "venue": "binance", "asset_class": "CRYPTO", "timeframe": "1h", "ts_open": 1733702400000, "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.5, "volume": -1, "quote_volume": 1000, "trades_count": 12, "open_interest": -5},
+      "issues": [{"code": "NEGATIVE", "field": "volume"}, {"code": "NEGATIVE", "field": "open_interest"}]
+    },
+    {
+      "name": "negative trade count",
+      "value": {"symbol": "ETH-USDT", "venue": "binance", "asset_class": "CRYPTO", "timeframe": "1h", "ts_open": 1733702400000, "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.5, "volume": 1, "quote_volume": 1000, "trades_count": -3},
+      "issues": [{"code": "NEGATIVE", "field": "trades_count"}]
+    },
+    {
+      "name": "unparseable timeframe",
+      "value": {"symbol": "ETH-USDT", "venue": "binance", "asset_class": "CRYPTO", "timeframe": "1min", "ts_open": 1733702400000, "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.5, "volume": 1, "quote_volume": 100, "trades_count": 1},
+      "issues": [{"code": "INVALID_TIMEFRAME", "field": "timeframe"}]
+    },
+    {
+      "name": "zero-length timeframe",
+      "value": {"symbol": "ETH-USDT", "venue": "binance", "asset_class": "CRYPTO", "timeframe": "0m", "ts_open": 1733702400000, "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.5, "volume": 1, "quote_volume": 100, "trades_count": 1},
+      "issues": [{"code": "INVALID_TIMEFRAME", "field": "timeframe"}]
+    },
+    {
+      "name": "empty symbol and non-slug venue",
+      "value": {"symbol": "", "venue": "Binance", "asset_class": "CRYPTO", "timeframe": "1m", "ts_open": 1733702400000, "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.5, "volume": 1, "quote_volume": 100, "trades_count": 1},
+      "issues": [{"code": "EMPTY_STRING", "field": "symbol"}, {"code": "INVALID_VENUE", "field": "venue"}]
+    },
+    {
+      "name": "whitespace inside symbol",
+      "value": {"symbol": "BTC USDT", "venue": "binance", "asset_class": "CRYPTO", "timeframe": "1m", "ts_open": 1733702400000, "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.5, "volume": 1, "quote_volume": 100, "trades_count": 1},
+      "issues": [{"code": "SYMBOL_WHITESPACE", "field": "symbol"}]
+    },
+    {
+      "name": "timestamp before the epoch",
+      "value": {"symbol": "BTC-USDT", "venue": "binance", "asset_class": "CRYPTO", "timeframe": "1m", "ts_open": -60000, "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.5, "volume": 1, "quote_volume": 100, "trades_count": 1},
+      "issues": [{"code": "NEGATIVE_TIMESTAMP", "field": "ts_open"}]
+    }
+  ],
+  "malformed": [
+    {"name": "missing close", "value": {"symbol": "BTC-USDT", "venue": "binance", "asset_class": "CRYPTO", "timeframe": "1m", "ts_open": 1733702400000, "open": 100.0, "high": 101.0, "low": 99.0, "volume": 1, "quote_volume": 100, "trades_count": 1}},
+    {"name": "unknown asset class", "value": {"symbol": "BTC-USDT", "venue": "binance", "asset_class": "STOCK", "timeframe": "1m", "ts_open": 1733702400000, "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.5, "volume": 1, "quote_volume": 100, "trades_count": 1}},
+    {"name": "unknown extra field", "value": {"symbol": "BTC-USDT", "venue": "binance", "asset_class": "CRYPTO", "timeframe": "1m", "ts_open": 1733702400000, "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.5, "volume": 1, "quote_volume": 100, "trades_count": 1, "vwap": 100.2}},
+    {"name": "fractional trade count", "value": {"symbol": "BTC-USDT", "venue": "binance", "asset_class": "CRYPTO", "timeframe": "1m", "ts_open": 1733702400000, "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.5, "volume": 1, "quote_volume": 100, "trades_count": 1.5}},
+    {"name": "fractional timestamp", "value": {"symbol": "BTC-USDT", "venue": "binance", "asset_class": "CRYPTO", "timeframe": "1m", "ts_open": 1733702400000.5, "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.5, "volume": 1, "quote_volume": 100, "trades_count": 1}},
+    {"name": "price encoded as string", "value": {"symbol": "BTC-USDT", "venue": "binance", "asset_class": "CRYPTO", "timeframe": "1m", "ts_open": 1733702400000, "open": "100.0", "high": 101.0, "low": 99.0, "close": 100.5, "volume": 1, "quote_volume": 100, "trades_count": 1}}
+  ]
+}

@@ -1,0 +1,758 @@
+{
+  "primitive": "BracketOrder",
+  "valid": [
+    {
+      "name": "long limit entry, two take-profit legs, trailing percent stop, brackets active",
+      "value": {
+        "order_id": "ord-0001",
+        "oco_group_id": "oco-0001",
+        "account_id": "acct-binance-main",
+        "venue": "binance",
+        "symbol": "BTC-USDT-PERP",
+        "side": "BUY",
+        "entry_type": "LIMIT",
+        "entry_price": 97000.0,
+        "qty": 0.5,
+        "take_profit_legs": [
+          {
+            "leg_id": "tp-1",
+            "target_price": 99000.0,
+            "qty_fraction": 0.5,
+            "status": "PENDING"
+          },
+          {
+            "leg_id": "tp-2",
+            "target_price": 101000.0,
+            "qty_fraction": 0.5,
+            "status": "PENDING"
+          }
+        ],
+        "stop_loss_leg": {
+          "stop_price": 96000.0,
+          "trigger_type": "MARKET",
+          "trailing_config": {
+            "trail_type": "PERCENT",
+            "trail_value": 1.5,
+            "activation_price": 99000.0
+          },
+          "status": "PENDING"
+        },
+        "state_machine_status": "BRACKETS_ACTIVE",
+        "created_at": 1733702400000
+      }
+    },
+    {
+      "name": "closed short on a DEX with gas estimate and parent",
+      "value": {
+        "order_id": "ord-0002",
+        "parent_id": "ord-parent-1",
+        "oco_group_id": "oco-0002",
+        "account_id": "acct-hl-agent",
+        "venue": "hyperliquid",
+        "symbol": "ETH-USDC",
+        "side": "SELL",
+        "entry_type": "STOP_LIMIT",
+        "entry_price": 3900.0,
+        "qty": 2,
+        "take_profit_legs": [
+          {
+            "leg_id": "tp-1",
+            "target_price": 3700.0,
+            "qty_fraction": 1.0,
+            "status": "FILLED"
+          }
+        ],
+        "stop_loss_leg": {
+          "stop_price": 3990.0,
+          "trigger_type": "LIMIT",
+          "status": "CANCELLED"
+        },
+        "state_machine_status": "CLOSED",
+        "gas_estimate": 0.0021,
+        "created_at": 1733702460000
+      }
+    },
+    {
+      "name": "idle market order, stop only, absolute trail without activation",
+      "value": {
+        "order_id": "ord-0003",
+        "oco_group_id": "oco-0003",
+        "account_id": "acct-tradovate",
+        "venue": "cme",
+        "symbol": "ESZ6",
+        "side": "BUY",
+        "entry_type": "MARKET",
+        "entry_price": 6050.0,
+        "qty": 1,
+        "take_profit_legs": [],
+        "stop_loss_leg": {
+          "stop_price": 6025.0,
+          "trigger_type": "MARKET",
+          "trailing_config": {
+            "trail_type": "ABSOLUTE",
+            "trail_value": 25.0
+          },
+          "status": "PENDING"
+        },
+        "state_machine_status": "IDLE",
+        "created_at": 1733702520000
+      }
+    },
+    {
+      "name": "break-even stop after fill; three legs whose fractions sum to one within float tolerance",
+      "value": {
+        "order_id": "ord-0004",
+        "oco_group_id": "oco-0004",
+        "account_id": "acct-1",
+        "venue": "bybit",
+        "symbol": "SOL-USDT",
+        "side": "BUY",
+        "entry_type": "LIMIT",
+        "entry_price": 230.0,
+        "qty": 10,
+        "take_profit_legs": [
+          {
+            "leg_id": "a",
+            "target_price": 240.0,
+            "qty_fraction": 0.1,
+            "status": "FILLED"
+          },
+          {
+            "leg_id": "b",
+            "target_price": 250.0,
+            "qty_fraction": 0.2,
+            "status": "TRIGGERED"
+          },
+          {
+            "leg_id": "c",
+            "target_price": 260.0,
+            "qty_fraction": 0.7,
+            "status": "PENDING"
+          }
+        ],
+        "stop_loss_leg": {
+          "stop_price": 230.0,
+          "trigger_type": "MARKET",
+          "status": "PENDING"
+        },
+        "state_machine_status": "ENTRY_FILLED",
+        "parent_id": null,
+        "created_at": 1733702580000
+      }
+    },
+    {
+      "name": "active long whose stop has trailed above entry",
+      "value": {
+        "order_id": "ord-0005",
+        "oco_group_id": "oco-0005",
+        "account_id": "acct-1",
+        "venue": "binance",
+        "symbol": "BTC-USDT-PERP",
+        "side": "BUY",
+        "entry_type": "LIMIT",
+        "entry_price": 97000.0,
+        "qty": 0.1,
+        "take_profit_legs": [
+          {
+            "leg_id": "tp-1",
+            "target_price": 105000.0,
+            "qty_fraction": 1.0,
+            "status": "PENDING"
+          }
+        ],
+        "stop_loss_leg": {
+          "stop_price": 98500.0,
+          "trigger_type": "MARKET",
+          "trailing_config": {
+            "trail_type": "ABSOLUTE",
+            "trail_value": 1500.0,
+            "activation_price": 97000.0
+          },
+          "status": "PENDING"
+        },
+        "state_machine_status": "BRACKETS_ACTIVE",
+        "created_at": 1733702640000
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "pre-fill long with target below entry and stop above entry",
+      "value": {
+        "order_id": "ord-1",
+        "oco_group_id": "oco-1",
+        "account_id": "a",
+        "venue": "binance",
+        "symbol": "BTC-USDT",
+        "side": "BUY",
+        "entry_type": "LIMIT",
+        "entry_price": 100.0,
+        "qty": 1,
+        "take_profit_legs": [
+          {
+            "leg_id": "tp",
+            "target_price": 95.0,
+            "qty_fraction": 1.0,
+            "status": "PENDING"
+          }
+        ],
+        "stop_loss_leg": {
+          "stop_price": 105.0,
+          "trigger_type": "MARKET",
+          "status": "PENDING"
+        },
+        "state_machine_status": "ENTRY_SUBMITTED",
+        "created_at": 1
+      },
+      "issues": [
+        {
+          "code": "TARGET_WRONG_SIDE",
+          "field": "take_profit_legs[0].target_price"
+        },
+        {
+          "code": "STOP_WRONG_SIDE",
+          "field": "stop_loss_leg.stop_price"
+        }
+      ]
+    },
+    {
+      "name": "idle short with stop exactly at entry",
+      "value": {
+        "order_id": "ord-2",
+        "oco_group_id": "oco-2",
+        "account_id": "a",
+        "venue": "binance",
+        "symbol": "BTC-USDT",
+        "side": "SELL",
+        "entry_type": "LIMIT",
+        "entry_price": 100.0,
+        "qty": 1,
+        "take_profit_legs": [
+          {
+            "leg_id": "tp",
+            "target_price": 90.0,
+            "qty_fraction": 1.0,
+            "status": "PENDING"
+          }
+        ],
+        "stop_loss_leg": {
+          "stop_price": 100.0,
+          "trigger_type": "MARKET",
+          "status": "PENDING"
+        },
+        "state_machine_status": "IDLE",
+        "created_at": 1
+      },
+      "issues": [
+        {
+          "code": "STOP_WRONG_SIDE",
+          "field": "stop_loss_leg.stop_price"
+        }
+      ]
+    },
+    {
+      "name": "take-profit fractions sum above one",
+      "value": {
+        "order_id": "ord-3",
+        "oco_group_id": "oco-3",
+        "account_id": "a",
+        "venue": "binance",
+        "symbol": "BTC-USDT",
+        "side": "BUY",
+        "entry_type": "LIMIT",
+        "entry_price": 100.0,
+        "qty": 1,
+        "take_profit_legs": [
+          {
+            "leg_id": "tp-1",
+            "target_price": 110.0,
+            "qty_fraction": 0.7,
+            "status": "PENDING"
+          },
+          {
+            "leg_id": "tp-2",
+            "target_price": 120.0,
+            "qty_fraction": 0.6,
+            "status": "PENDING"
+          }
+        ],
+        "stop_loss_leg": {
+          "stop_price": 90.0,
+          "trigger_type": "MARKET",
+          "status": "PENDING"
+        },
+        "state_machine_status": "BRACKETS_ACTIVE",
+        "created_at": 1
+      },
+      "issues": [
+        {
+          "code": "FRACTIONS_EXCEED_ONE",
+          "field": "take_profit_legs"
+        }
+      ]
+    },
+    {
+      "name": "zero take-profit fraction",
+      "value": {
+        "order_id": "ord-4",
+        "oco_group_id": "oco-4",
+        "account_id": "a",
+        "venue": "binance",
+        "symbol": "BTC-USDT",
+        "side": "BUY",
+        "entry_type": "LIMIT",
+        "entry_price": 100.0,
+        "qty": 1,
+        "take_profit_legs": [
+          {
+            "leg_id": "tp-1",
+            "target_price": 110.0,
+            "qty_fraction": 0.0,
+            "status": "PENDING"
+          }
+        ],
+        "stop_loss_leg": {
+          "stop_price": 90.0,
+          "trigger_type": "MARKET",
+          "status": "PENDING"
+        },
+        "state_machine_status": "BRACKETS_ACTIVE",
+        "created_at": 1
+      },
+      "issues": [
+        {
+          "code": "FRACTION_OUT_OF_RANGE",
+          "field": "take_profit_legs[0].qty_fraction"
+        }
+      ]
+    },
+    {
+      "name": "duplicate take-profit leg ids",
+      "value": {
+        "order_id": "ord-5",
+        "oco_group_id": "oco-5",
+        "account_id": "a",
+        "venue": "binance",
+        "symbol": "BTC-USDT",
+        "side": "BUY",
+        "entry_type": "LIMIT",
+        "entry_price": 100.0,
+        "qty": 1,
+        "take_profit_legs": [
+          {
+            "leg_id": "tp",
+            "target_price": 110.0,
+            "qty_fraction": 0.5,
+            "status": "PENDING"
+          },
+          {
+            "leg_id": "tp",
+            "target_price": 120.0,
+            "qty_fraction": 0.5,
+            "status": "PENDING"
+          }
+        ],
+        "stop_loss_leg": {
+          "stop_price": 90.0,
+          "trigger_type": "MARKET",
+          "status": "PENDING"
+        },
+        "state_machine_status": "BRACKETS_ACTIVE",
+        "created_at": 1
+      },
+      "issues": [
+        {
+          "code": "DUPLICATE_LEG_ID",
+          "field": "take_profit_legs[1].leg_id"
+        }
+      ]
+    },
+    {
+      "name": "order is its own parent",
+      "value": {
+        "order_id": "ord-6",
+        "parent_id": "ord-6",
+        "oco_group_id": "oco-6",
+        "account_id": "a",
+        "venue": "binance",
+        "symbol": "BTC-USDT",
+        "side": "BUY",
+        "entry_type": "LIMIT",
+        "entry_price": 100.0,
+        "qty": 1,
+        "take_profit_legs": [],
+        "stop_loss_leg": {
+          "stop_price": 90.0,
+          "trigger_type": "MARKET",
+          "status": "PENDING"
+        },
+        "state_machine_status": "BRACKETS_ACTIVE",
+        "created_at": 1
+      },
+      "issues": [
+        {
+          "code": "SELF_PARENT",
+          "field": "parent_id"
+        }
+      ]
+    },
+    {
+      "name": "zero quantity and negative gas",
+      "value": {
+        "order_id": "ord-7",
+        "oco_group_id": "oco-7",
+        "account_id": "a",
+        "venue": "hyperliquid",
+        "symbol": "BTC-USDC",
+        "side": "BUY",
+        "entry_type": "MARKET",
+        "entry_price": 100.0,
+        "qty": 0,
+        "take_profit_legs": [],
+        "stop_loss_leg": {
+          "stop_price": 90.0,
+          "trigger_type": "MARKET",
+          "status": "PENDING"
+        },
+        "state_machine_status": "IDLE",
+        "gas_estimate": -1,
+        "created_at": 1
+      },
+      "issues": [
+        {
+          "code": "NOT_POSITIVE",
+          "field": "qty"
+        },
+        {
+          "code": "NEGATIVE",
+          "field": "gas_estimate"
+        }
+      ]
+    },
+    {
+      "name": "percent trail of 150",
+      "value": {
+        "order_id": "ord-8",
+        "oco_group_id": "oco-8",
+        "account_id": "a",
+        "venue": "binance",
+        "symbol": "BTC-USDT",
+        "side": "BUY",
+        "entry_type": "LIMIT",
+        "entry_price": 100.0,
+        "qty": 1,
+        "take_profit_legs": [],
+        "stop_loss_leg": {
+          "stop_price": 90.0,
+          "trigger_type": "MARKET",
+          "trailing_config": {
+            "trail_type": "PERCENT",
+            "trail_value": 150
+          },
+          "status": "PENDING"
+        },
+        "state_machine_status": "BRACKETS_ACTIVE",
+        "created_at": 1
+      },
+      "issues": [
+        {
+          "code": "TRAIL_PERCENT_OUT_OF_RANGE",
+          "field": "stop_loss_leg.trailing_config.trail_value"
+        }
+      ]
+    },
+    {
+      "name": "zero trail distance",
+      "value": {
+        "order_id": "ord-9",
+        "oco_group_id": "oco-9",
+        "account_id": "a",
+        "venue": "binance",
+        "symbol": "BTC-USDT",
+        "side": "SELL",
+        "entry_type": "LIMIT",
+        "entry_price": 100.0,
+        "qty": 1,
+        "take_profit_legs": [],
+        "stop_loss_leg": {
+          "stop_price": 110.0,
+          "trigger_type": "MARKET",
+          "trailing_config": {
+            "trail_type": "PERCENT",
+            "trail_value": 0
+          },
+          "status": "PENDING"
+        },
+        "state_machine_status": "BRACKETS_ACTIVE",
+        "created_at": 1
+      },
+      "issues": [
+        {
+          "code": "NOT_POSITIVE",
+          "field": "stop_loss_leg.trailing_config.trail_value"
+        }
+      ]
+    },
+    {
+      "name": "trail activation below a long entry",
+      "value": {
+        "order_id": "ord-10",
+        "oco_group_id": "oco-10",
+        "account_id": "a",
+        "venue": "binance",
+        "symbol": "BTC-USDT",
+        "side": "BUY",
+        "entry_type": "LIMIT",
+        "entry_price": 100.0,
+        "qty": 1,
+        "take_profit_legs": [],
+        "stop_loss_leg": {
+          "stop_price": 90.0,
+          "trigger_type": "MARKET",
+          "trailing_config": {
+            "trail_type": "ABSOLUTE",
+            "trail_value": 2,
+            "activation_price": 95.0
+          },
+          "status": "PENDING"
+        },
+        "state_machine_status": "BRACKETS_ACTIVE",
+        "created_at": 1
+      },
+      "issues": [
+        {
+          "code": "ACTIVATION_WRONG_SIDE",
+          "field": "stop_loss_leg.trailing_config.activation_price"
+        }
+      ]
+    },
+    {
+      "name": "idle order with a filled take-profit",
+      "value": {
+        "order_id": "ord-11",
+        "oco_group_id": "oco-11",
+        "account_id": "a",
+        "venue": "binance",
+        "symbol": "BTC-USDT",
+        "side": "BUY",
+        "entry_type": "LIMIT",
+        "entry_price": 100.0,
+        "qty": 1,
+        "take_profit_legs": [
+          {
+            "leg_id": "tp",
+            "target_price": 110.0,
+            "qty_fraction": 1.0,
+            "status": "FILLED"
+          }
+        ],
+        "stop_loss_leg": {
+          "stop_price": 90.0,
+          "trigger_type": "MARKET",
+          "status": "PENDING"
+        },
+        "state_machine_status": "IDLE",
+        "created_at": 1
+      },
+      "issues": [
+        {
+          "code": "LEG_STATUS_INCONSISTENT",
+          "field": "take_profit_legs[0].status"
+        }
+      ]
+    },
+    {
+      "name": "closed order with a live stop",
+      "value": {
+        "order_id": "ord-12",
+        "oco_group_id": "oco-12",
+        "account_id": "a",
+        "venue": "binance",
+        "symbol": "BTC-USDT",
+        "side": "BUY",
+        "entry_type": "LIMIT",
+        "entry_price": 100.0,
+        "qty": 1,
+        "take_profit_legs": [
+          {
+            "leg_id": "tp",
+            "target_price": 110.0,
+            "qty_fraction": 1.0,
+            "status": "FILLED"
+          }
+        ],
+        "stop_loss_leg": {
+          "stop_price": 90.0,
+          "trigger_type": "MARKET",
+          "status": "PENDING"
+        },
+        "state_machine_status": "CLOSED",
+        "created_at": 1
+      },
+      "issues": [
+        {
+          "code": "LEG_STATUS_INCONSISTENT",
+          "field": "stop_loss_leg.status"
+        }
+      ]
+    },
+    {
+      "name": "rejected order with a filled take-profit",
+      "value": {
+        "order_id": "ord-13",
+        "oco_group_id": "oco-13",
+        "account_id": "a",
+        "venue": "binance",
+        "symbol": "BTC-USDT",
+        "side": "SELL",
+        "entry_type": "LIMIT",
+        "entry_price": 100.0,
+        "qty": 1,
+        "take_profit_legs": [
+          {
+            "leg_id": "tp",
+            "target_price": 90.0,
+            "qty_fraction": 1.0,
+            "status": "FILLED"
+          }
+        ],
+        "stop_loss_leg": {
+          "stop_price": 110.0,
+          "trigger_type": "MARKET",
+          "status": "CANCELLED"
+        },
+        "state_machine_status": "REJECTED",
+        "created_at": 1
+      },
+      "issues": [
+        {
+          "code": "LEG_STATUS_INCONSISTENT",
+          "field": "take_profit_legs[0].status"
+        }
+      ]
+    }
+  ],
+  "malformed": [
+    {
+      "name": "unknown entry type",
+      "value": {
+        "order_id": "o",
+        "oco_group_id": "g",
+        "account_id": "a",
+        "venue": "binance",
+        "symbol": "BTC-USDT",
+        "side": "BUY",
+        "entry_type": "STOP",
+        "entry_price": 100.0,
+        "qty": 1,
+        "take_profit_legs": [],
+        "stop_loss_leg": {
+          "stop_price": 90.0,
+          "trigger_type": "MARKET",
+          "status": "PENDING"
+        },
+        "state_machine_status": "IDLE",
+        "created_at": 1
+      }
+    },
+    {
+      "name": "take-profit legs not an array",
+      "value": {
+        "order_id": "o",
+        "oco_group_id": "g",
+        "account_id": "a",
+        "venue": "binance",
+        "symbol": "BTC-USDT",
+        "side": "BUY",
+        "entry_type": "LIMIT",
+        "entry_price": 100.0,
+        "qty": 1,
+        "take_profit_legs": {
+          "leg_id": "tp",
+          "target_price": 110.0,
+          "qty_fraction": 1.0,
+          "status": "PENDING"
+        },
+        "stop_loss_leg": {
+          "stop_price": 90.0,
+          "trigger_type": "MARKET",
+          "status": "PENDING"
+        },
+        "state_machine_status": "IDLE",
+        "created_at": 1
+      }
+    },
+    {
+      "name": "stop leg missing status",
+      "value": {
+        "order_id": "o",
+        "oco_group_id": "g",
+        "account_id": "a",
+        "venue": "binance",
+        "symbol": "BTC-USDT",
+        "side": "BUY",
+        "entry_type": "LIMIT",
+        "entry_price": 100.0,
+        "qty": 1,
+        "take_profit_legs": [],
+        "stop_loss_leg": {
+          "stop_price": 90.0,
+          "trigger_type": "MARKET"
+        },
+        "state_machine_status": "IDLE",
+        "created_at": 1
+      }
+    },
+    {
+      "name": "unknown leg status",
+      "value": {
+        "order_id": "o",
+        "oco_group_id": "g",
+        "account_id": "a",
+        "venue": "binance",
+        "symbol": "BTC-USDT",
+        "side": "BUY",
+        "entry_type": "LIMIT",
+        "entry_price": 100.0,
+        "qty": 1,
+        "take_profit_legs": [
+          {
+            "leg_id": "tp",
+            "target_price": 110.0,
+            "qty_fraction": 1.0,
+            "status": "OPEN"
+          }
+        ],
+        "stop_loss_leg": {
+          "stop_price": 90.0,
+          "trigger_type": "MARKET",
+          "status": "PENDING"
+        },
+        "state_machine_status": "IDLE",
+        "created_at": 1
+      }
+    },
+    {
+      "name": "unknown state machine status",
+      "value": {
+        "order_id": "o",
+        "oco_group_id": "g",
+        "account_id": "a",
+        "venue": "binance",
+        "symbol": "BTC-USDT",
+        "side": "BUY",
+        "entry_type": "LIMIT",
+        "entry_price": 100.0,
+        "qty": 1,
+        "take_profit_legs": [],
+        "stop_loss_leg": {
+          "stop_price": 90.0,
+          "trigger_type": "MARKET",
+          "status": "PENDING"
+        },
+        "state_machine_status": "WORKING",
+        "created_at": 1
+      }
+    }
+  ]
+}

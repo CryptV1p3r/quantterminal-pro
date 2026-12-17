@@ -1,0 +1,25 @@
+[project]
+name = "quantterminal-core"
+version = "0.1.0"
+description = "QuantTerminal Pro Rust core for Python: the indicator catalog and engine, volume profile and CVD on Arrow arrays"
+requires-python = ">=3.12"
+dependencies = ["pyarrow>=18"]
+
+[build-system]
+requires = ["maturin>=1.16,<2"]
+build-backend = "maturin"
+
+[tool.maturin]
+module-name = "quantterminal_core"
+profile = "release"
+
+[tool.uv]
+# Rebuild the extension whenever the Rust sources change (uv otherwise reuses the built wheel).
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "Cargo.toml" },
+    { file = "src/**/*.rs" },
+    { file = "../quant-core/Cargo.toml" },
+    { file = "../quant-core/src/**/*.rs" },
+    { file = "../../Cargo.lock" },
+]

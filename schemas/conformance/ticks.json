@@ -1,0 +1,42 @@
+{
+  "primitive": "NormalizedTick",
+  "valid": [
+    {
+      "name": "crypto aggressive buy with nanosecond string timestamp",
+      "value": {"symbol": "BTC-USDT-PERP", "venue": "binance", "ts_ns": "1733702400123456789", "price": 97251.0, "size": 0.015, "aggressor_side": "BUY", "trade_id": "4382910021"}
+    },
+    {
+      "name": "futures aggressive sell with level-2 delta",
+      "value": {"symbol": "ESZ6", "venue": "cme", "ts_ns": "1733702400987654321", "price": 6051.25, "size": 3, "aggressor_side": "SELL", "trade_id": "cme-77120931", "level2_delta": {"bid_depth_change": -12, "ask_depth_change": 3}}
+    },
+    {
+      "name": "timestamp given as a JSON integer",
+      "value": {"symbol": "ETH-USDC", "venue": "hyperliquid", "ts_ns": 1733702400, "price": 3901.4, "size": 1.25, "aggressor_side": "SELL", "trade_id": "0x9f1c", "level2_delta": null}
+    }
+  ],
+  "invalid": [
+    {
+      "name": "zero size",
+      "value": {"symbol": "BTC-USDT", "venue": "binance", "ts_ns": "1733702400123456789", "price": 97251.0, "size": 0, "aggressor_side": "BUY", "trade_id": "1"},
+      "issues": [{"code": "NOT_POSITIVE", "field": "size"}]
+    },
+    {
+      "name": "negative size and empty trade id",
+      "value": {"symbol": "BTC-USDT", "venue": "binance", "ts_ns": "1733702400123456789", "price": 97251.0, "size": -1, "aggressor_side": "SELL", "trade_id": ""},
+      "issues": [{"code": "NOT_POSITIVE", "field": "size"}, {"code": "EMPTY_STRING", "field": "trade_id"}]
+    },
+    {
+      "name": "timestamp before the epoch",
+      "value": {"symbol": "BTC-USDT", "venue": "binance", "ts_ns": "-1", "price": 97251.0, "size": 1, "aggressor_side": "BUY", "trade_id": "2"},
+      "issues": [{"code": "NEGATIVE_TIMESTAMP", "field": "ts_ns"}]
+    }
+  ],
+  "malformed": [
+    {"name": "lowercase aggressor side", "value": {"symbol": "BTC-USDT", "venue": "binance", "ts_ns": "1733702400123456789", "price": 1.0, "size": 1, "aggressor_side": "buy", "trade_id": "1"}},
+    {"name": "fractional nanosecond string", "value": {"symbol": "BTC-USDT", "venue": "binance", "ts_ns": "12.5", "price": 1.0, "size": 1, "aggressor_side": "BUY", "trade_id": "1"}},
+    {"name": "non-numeric nanosecond string", "value": {"symbol": "BTC-USDT", "venue": "binance", "ts_ns": "abc", "price": 1.0, "size": 1, "aggressor_side": "BUY", "trade_id": "1"}},
+    {"name": "nanosecond timestamp overflows int64", "value": {"symbol": "BTC-USDT", "venue": "binance", "ts_ns": "9223372036854775808", "price": 1.0, "size": 1, "aggressor_side": "BUY", "trade_id": "1"}},
+    {"name": "level-2 delta missing ask side", "value": {"symbol": "BTC-USDT", "venue": "binance", "ts_ns": "1", "price": 1.0, "size": 1, "aggressor_side": "BUY", "trade_id": "1", "level2_delta": {"bid_depth_change": 1}}},
+    {"name": "level-2 delta with unknown key", "value": {"symbol": "BTC-USDT", "venue": "binance", "ts_ns": "1", "price": 1.0, "size": 1, "aggressor_side": "BUY", "trade_id": "1", "level2_delta": {"bid_depth_change": 1, "ask_depth_change": 2, "mid": 3}}}
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "name": "@quantterminal/quant-node",
+  "version": "0.1.0",
+  "description": "QuantTerminal Pro Rust core as a native Node.js addon (napi-rs): the same indicators, volume profile, CVD and validation as the browser build",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "bash ../../scripts/build-node.sh",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@quantterminal/quant-wasm": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.2"
+  }
+}
