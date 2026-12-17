@@ -10,7 +10,9 @@
 # interchange round trips), wasm-bindgen build, napi-rs addon build, tsc --noEmit, vitest (incl.
 # WASM and native-addon parity with the references and with each other, and the TypeScript
 # lake), pinned DuckDB-WASM extensions, vite build, Playwright E2E (incl. the browser lake: OPFS
-# persistence, offline extensions, CSV/Parquet/Arrow downloads and imports).
+# persistence, offline extensions, CSV/Parquet/Arrow downloads and imports), and the Phase 2
+# OMS: pytest over the bracket engine, every venue adapter, the API and the Python <-> TypeScript
+# dYdX daemon integration, plus the daemon's tsc and vitest (in the pnpm -r steps).
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -57,6 +59,10 @@ uv run mypy
 
 step "Python: pytest"
 uv run pytest packages/sdk-python
+
+# The OMS suite includes the cross-language tests against the TypeScript dYdX daemon.
+step "OMS: pytest (engine, venues, API, server, daemon integration)"
+uv run pytest services/oms-engine
 
 step "WASM: build JS bindings for packages/quant-wasm"
 bash scripts/build-wasm.sh

@@ -1,0 +1,590 @@
+"""``quantterminal-oms``: runs the OMS API with the venues of a TOML configuration file.
+
+    quantterminal-oms --config ~/.quantterminal/oms.toml          # serve
+    quantterminal-oms --config ~/.quantterminal/oms.toml --check  # validate and list venues
+
+Example configuration (every table under ``[venues]`` is one venue; its key is the venue name
+brackets use)::
+
+    [server]
+    host = "127.0.0.1"
+    port = 8710
+    database = "~/.quantterminal/oms.sqlite"
+    # token_env = "QT_OMS_TOKEN"          # required when host is not a loopback address
+    vault = "~/.quantterminal/oms-vault.sqlite"
+    vault_key_file = "~/.quantterminal/oms-vault.key"
+
+    [venues.paper]
+    kind = "paper"
+    taker_fee = 0.0005
+    instruments = { "BTC-USDT" = { tick_size = 0.1, lot_size = 0.001, min_qty = 0.001 } }
+
+    [venues.hyperliquid]
+    kind = "hyperliquid"                  # trades with agent keys approved by the wallet
+    network = "testnet"
+
+    [venues.binance]
+    kind = "ccxt"
+    exchange = "binanceusdm"
+    market_type = "swap"
+    account_id = "main"
+    api_key_env = "QT_BINANCE_KEY"        # a trade-only key without withdrawal permission
+    secret_env = "QT_BINANCE_SECRET"
+    sandbox = true
+
+    [venues.ibkr]
+    kind = "ibkr"
+    host = "127.0.0.1"
+    port = 7497
+    client_id = 17
+    account_id = "DU1234567"
+
+    [venues.ibkr.contracts.ES]
+    secType = "FUT"
+    symbol = "ES"
+    lastTradeDateOrContractMonth = "202703"
+    exchange = "CME"
+    currency = "USD"
+
+    [venues.tradovate]
+    kind = "tradovate"
+    environment = "demo"
+    account = "DEMO123"
+    name_env = "QT_TRADOVATE_NAME"
+    password_env = "QT_TRADOVATE_PASSWORD"
+    app_id = "QuantTerminal"
+    app_version = "0.1.0"
+    cid_env = "QT_TRADOVATE_CID"
+    sec_env = "QT_TRADOVATE_SEC"
+    device_id = "quantterminal-desk-1"
+
+    [venues.dydx]
+    kind = "remote"                       # the execution daemon (services/oms-engine/daemon)
+    url = "ws://127.0.0.1:8765"
+    token_file = "~/.quantterminal/daemon.token"
+
+**Secrets never go in the file.** A secret field ``x`` is given as ``x_env`` (the name of an
+environment variable) or ``x_file`` (a file only its owner can read); a literal value is refused.
+Master wallet keys are never configured at all: DEX venues trade with delegated keys only
+(Hyperliquid agent keys in the vault, dYdX permissioned keys inside the daemon).
+"""
+
+from __future__ import annotations
+
+import argparse
+import ipaddress
+import logging
+import os
+import stat
+import sys
+import tomllib
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from .domain import InstrumentSpec, VenueCapabilities
+from .engine import Engine, now_ms
+from .keys import KeyVault, Secret, install_redaction
+from .store import Store
+from .venues.base import Venue
+
+log = logging.getLogger("quantterminal_oms.server")
+
+DEFAULT_CONFIG = "~/.quantterminal/oms.toml"
+DEFAULT_PORT = 8710
+SECRET_FIELDS = {
+    "ccxt": ("api_key", "secret", "password"),
+    "tradovate": ("name", "password", "cid", "sec"),
+    "remote": ("token",),
+}
+
+
+class ConfigError(Exception):
+    """The configuration file is missing something or holds something it must not."""
+
+
+@dataclass
+class ServerSettings:
+    host: str = "127.0.0.1"
+    port: int = DEFAULT_PORT
+    database: Path = field(default_factory=lambda: Path("~/.quantterminal/oms.sqlite"))
+    token: Secret | None = None
+    vault: Path = field(default_factory=lambda: Path("~/.quantterminal/oms-vault.sqlite"))
+    vault_key_file: Path = field(default_factory=lambda: Path("~/.quantterminal/oms-vault.key"))
+
+
+@dataclass
+class Built:
+    settings: ServerSettings
+    engine: Engine
+    venues: dict[str, Venue]
+    vault: KeyVault | None
+    hyperliquid: Any | None
+    """``HyperliquidAgents`` when a Hyperliquid venue is configured."""
+
+
+# -- reading the file ------------------------------------------------------------------------------
+
+
+def load(path: str | Path) -> dict[str, Any]:
+    file = Path(path).expanduser()
+    try:
+        with file.open("rb") as handle:
+            return tomllib.load(handle)
+    except FileNotFoundError:
+        raise ConfigError(f"no configuration file at {file}") from None
+    except tomllib.TOMLDecodeError as error:
+        raise ConfigError(f"{file}: {error}") from None
+
+
+def _table(raw: Mapping[str, Any], key: str, where: str) -> dict[str, Any]:
+    value = raw.get(key, {})
+    if not isinstance(value, dict):
+        raise ConfigError(f"{where}.{key} must be a table")
+    return value
+
+
+def _str(raw: Mapping[str, Any], key: str, where: str, default: str | None = None) -> str:
+    value = raw.get(key, default)
+    if not isinstance(value, str) or not value:
+        raise ConfigError(f"{where}.{key} must be a non-empty string")
+    return value
+
+
+def _int(raw: Mapping[str, Any], key: str, where: str, default: int | None = None) -> int:
+    value = raw.get(key, default)
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ConfigError(f"{where}.{key} must be an integer")
+    return value
+
+
+def _float(raw: Mapping[str, Any], key: str, where: str, default: float) -> float:
+    value = raw.get(key, default)
+    if not isinstance(value, int | float) or isinstance(value, bool):
+        raise ConfigError(f"{where}.{key} must be a number")
+    return float(value)
+
+
+def _bool(raw: Mapping[str, Any], key: str, where: str, default: bool) -> bool:
+    value = raw.get(key, default)
+    if not isinstance(value, bool):
+        raise ConfigError(f"{where}.{key} must be true or false")
+    return value
+
+
+def _path(raw: Mapping[str, Any], key: str, where: str, default: Path) -> Path:
+    value = raw.get(key)
+    return (Path(_str(raw, key, where)) if value is not None else default).expanduser()
+
+
+def read_secret(
+    raw: Mapping[str, Any],
+    key: str,
+    where: str,
+    *,
+    environ: Mapping[str, str] = os.environ,
+    required: bool = True,
+) -> Secret | None:
+    """The secret ``key`` of a table, from ``<key>_env`` or ``<key>_file``; never a literal."""
+    if key in raw:
+        raise ConfigError(
+            f"{where}.{key}: secrets are not kept in the configuration file;"
+            f" use {key}_env (an environment variable) or {key}_file (a mode 600 file)"
+        )
+    env_name = raw.get(f"{key}_env")
+    file_name = raw.get(f"{key}_file")
+    if env_name is not None and file_name is not None:
+        raise ConfigError(f"{where}: give {key}_env or {key}_file, not both")
+    if env_name is not None:
+        if not isinstance(env_name, str) or not env_name:
+            raise ConfigError(f"{where}.{key}_env must name an environment variable")
+        value = environ.get(env_name, "")
+        if not value:
+            raise ConfigError(f"{where}: environment variable {env_name} is not set")
+        return Secret(value)
+    if file_name is not None:
+        if not isinstance(file_name, str) or not file_name:
+            raise ConfigError(f"{where}.{key}_file must be a path")
+        file = Path(file_name).expanduser()
+        try:
+            mode = stat.S_IMODE(file.stat().st_mode)
+        except FileNotFoundError:
+            raise ConfigError(f"{where}: {file} does not exist") from None
+        if mode & 0o077:
+            raise ConfigError(f"{file} is readable by other users (mode {mode:o}); chmod 600 it")
+        value = file.read_text(encoding="utf-8").strip()
+        if not value:
+            raise ConfigError(f"{where}: {file} is empty")
+        return Secret(value)
+    if required:
+        raise ConfigError(f"{where}: set {key}_env or {key}_file")
+    return None
+
+
+def settings_of(raw: Mapping[str, Any], environ: Mapping[str, str] = os.environ) -> ServerSettings:
+    server = _table(raw, "server", "")
+    where = "server"
+    settings = ServerSettings(
+        host=_str(server, "host", where, "127.0.0.1"),
+        port=_int(server, "port", where, DEFAULT_PORT),
+        database=_path(server, "database", where, ServerSettings().database),
+        token=read_secret(server, "token", where, environ=environ, required=False),
+        vault=_path(server, "vault", where, ServerSettings().vault),
+        vault_key_file=_path(server, "vault_key_file", where, ServerSettings().vault_key_file),
+    )
+    if not 0 <= settings.port <= 65_535:
+        raise ConfigError("server.port must be between 0 and 65535")
+    if settings.token is None and not _is_loopback(settings.host):
+        raise ConfigError(
+            f"server.host {settings.host} is reachable from other machines: set server.token_env"
+            " or server.token_file so clients must present a bearer token"
+        )
+    return settings
+
+
+def _is_loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+# -- building venues -------------------------------------------------------------------------------
+
+
+@dataclass
+class _Context:
+    clock: Callable[[], int]
+    environ: Mapping[str, str]
+    vault: Callable[[], KeyVault]
+
+
+def _paper(name: str, raw: Mapping[str, Any], ctx: _Context) -> Venue:
+    from .venues.paper import PaperConfig, PaperVenue
+
+    where = f"venues.{name}"
+    instruments_raw = _table(raw, "instruments", where)
+    if not instruments_raw:
+        raise ConfigError(f"{where}.instruments must list at least one symbol")
+    instruments: dict[str, InstrumentSpec] = {}
+    for symbol, spec in instruments_raw.items():
+        if not isinstance(spec, dict):
+            raise ConfigError(f"{where}.instruments.{symbol} must be a table")
+        try:
+            instruments[symbol] = InstrumentSpec(
+                symbol=symbol,
+                tick_size=_float(spec, "tick_size", f"{where}.instruments.{symbol}", 0.0),
+                lot_size=_float(spec, "lot_size", f"{where}.instruments.{symbol}", 0.0),
+                min_qty=_float(spec, "min_qty", f"{where}.instruments.{symbol}", 0.0),
+            )
+        except ValueError as error:
+            raise ConfigError(f"{where}.instruments.{symbol}: {error}") from None
+    defaults = PaperConfig()
+    asset_class = _str(raw, "asset_class", where, defaults.asset_class)
+    if asset_class not in ("CRYPTO", "EQUITY", "FX", "FUTURES", "OPTIONS"):
+        raise ConfigError(f"{where}.asset_class must be CRYPTO, EQUITY, FX, FUTURES or OPTIONS")
+    config = PaperConfig(
+        maker_fee=_float(raw, "maker_fee", where, defaults.maker_fee),
+        taker_fee=_float(raw, "taker_fee", where, defaults.taker_fee),
+        latency_ms=_int(raw, "latency_ms", where, defaults.latency_ms),
+        depth_overflow_bps=_float(raw, "depth_overflow_bps", where, defaults.depth_overflow_bps),
+        no_book_slippage_bps=_float(
+            raw, "no_book_slippage_bps", where, defaults.no_book_slippage_bps
+        ),
+        leverage=_float(raw, "leverage", where, defaults.leverage),
+        spot=_bool(raw, "spot", where, defaults.spot),
+        asset_class=asset_class,  # type: ignore[arg-type]
+    )
+    state = raw.get("state")
+    return PaperVenue(
+        instruments,
+        name=name,
+        config=config,
+        clock=ctx.clock,
+        state_path=None if state is None else Path(_str(raw, "state", where)).expanduser(),
+    )
+
+
+def _hyperliquid(name: str, raw: Mapping[str, Any], ctx: _Context) -> Venue:
+    from .venues.hyperliquid import VENUE, HyperliquidVenue
+
+    where = f"venues.{name}"
+    if name != VENUE:
+        raise ConfigError(f"{where}: the Hyperliquid venue must be named {VENUE!r}")
+    network = _network(raw, where)
+    return HyperliquidVenue(
+        ctx.vault(),
+        clock=ctx.clock,
+        network=network,
+        slippage=_float(raw, "slippage", where, 0.05),
+    )
+
+
+def _network(raw: Mapping[str, Any], where: str) -> str:
+    network = _str(raw, "network", where, "testnet")
+    if network not in ("mainnet", "testnet"):
+        raise ConfigError(f"{where}.network must be mainnet or testnet")
+    return network
+
+
+def _ccxt(name: str, raw: Mapping[str, Any], ctx: _Context) -> Venue:
+    import ccxt.pro as ccxtpro
+
+    from .venues.ccxt_venue import CcxtVenue
+
+    where = f"venues.{name}"
+    exchange_id = _str(raw, "exchange", where)
+    exchange_class = getattr(ccxtpro, exchange_id, None)
+    if exchange_class is None or exchange_id not in ccxtpro.exchanges:
+        raise ConfigError(f"{where}.exchange: CCXT Pro has no exchange {exchange_id!r}")
+    market_type = _str(raw, "market_type", where, "swap")
+    if market_type not in ("spot", "swap"):
+        raise ConfigError(f"{where}.market_type must be spot or swap")
+    options: dict[str, Any] = {
+        "enableRateLimit": True,
+        "options": {"defaultType": market_type},
+    }
+    for key, ccxt_key in (("api_key", "apiKey"), ("secret", "secret"), ("password", "password")):
+        value = read_secret(raw, key, where, environ=ctx.environ, required=key != "password")
+        if value is not None:
+            options[ccxt_key] = value.reveal()
+    exchange = exchange_class(options)
+    if _bool(raw, "sandbox", where, False):
+        exchange.set_sandbox_mode(True)
+    asset_class = _str(raw, "asset_class", where, "CRYPTO")
+    return CcxtVenue(
+        exchange,
+        name=name,
+        account_id=_str(raw, "account_id", where),
+        market_type=market_type,  # type: ignore[arg-type]
+        clock=ctx.clock,
+        asset_class=asset_class,  # type: ignore[arg-type]
+        amend_stops=_bool(raw, "amend_stops", where, False),
+    )
+
+
+def _ibkr(name: str, raw: Mapping[str, Any], ctx: _Context) -> Venue:
+    from ib_async import IB, Contract
+
+    from .venues.ibkr import IbkrVenue
+
+    where = f"venues.{name}"
+    contracts_raw = _table(raw, "contracts", where)
+    if not contracts_raw:
+        raise ConfigError(f"{where}.contracts must map at least one symbol to a contract")
+    contracts: dict[str, Contract] = {}
+    for symbol, fields in contracts_raw.items():
+        if not isinstance(fields, dict):
+            raise ConfigError(f"{where}.contracts.{symbol} must be a table of contract fields")
+        try:
+            contracts[symbol] = Contract.create(**fields)
+        except TypeError as error:
+            raise ConfigError(f"{where}.contracts.{symbol}: {error}") from None
+    host = _str(raw, "host", where, "127.0.0.1")
+    port = _int(raw, "port", where, 7497)
+    client_id = _int(raw, "client_id", where)
+    account_id = _str(raw, "account_id", where)
+    ib = IB()
+
+    async def connect() -> Any:
+        return await ib.connectAsync(host, port, clientId=client_id, account=account_id)
+
+    return IbkrVenue(
+        ib,
+        account_id=account_id,
+        contracts=contracts,
+        clock=ctx.clock,
+        name=name,
+        connect=connect,
+        reserves_balance=_bool(raw, "reserves_balance", where, False),
+        outside_rth=_bool(raw, "outside_rth", where, False),
+    )
+
+
+def _tradovate(name: str, raw: Mapping[str, Any], ctx: _Context) -> Venue:
+    from .venues.tradovate import TradovateCredentials, TradovateVenue
+
+    where = f"venues.{name}"
+
+    def secret(key: str) -> Secret:
+        value = read_secret(raw, key, where, environ=ctx.environ)
+        assert value is not None
+        return value
+
+    environment = _str(raw, "environment", where, "demo")
+    if environment not in ("demo", "live"):
+        raise ConfigError(f"{where}.environment must be demo or live")
+    credentials = TradovateCredentials(
+        name=secret("name").reveal(),
+        password=secret("password"),
+        app_id=_str(raw, "app_id", where),
+        app_version=_str(raw, "app_version", where),
+        cid=secret("cid").reveal(),
+        sec=secret("sec"),
+        device_id=_str(raw, "device_id", where),
+    )
+    return TradovateVenue(
+        credentials,
+        account=_str(raw, "account", where),
+        clock=ctx.clock,
+        environment=environment,  # type: ignore[arg-type]
+        name=name,
+        fee_per_contract=_float(raw, "fee_per_contract", where, 0.0),
+    )
+
+
+def _remote(name: str, raw: Mapping[str, Any], ctx: _Context) -> Venue:
+    from .venues.remote import DYDX_CAPABILITIES, RemoteVenue
+
+    where = f"venues.{name}"
+    url = _str(raw, "url", where, "ws://127.0.0.1:8765")
+    if not url.startswith(("ws://", "wss://")):
+        raise ConfigError(f"{where}.url must be a ws:// or wss:// address")
+    token = read_secret(raw, "token", where, environ=ctx.environ)
+    assert token is not None
+    capabilities = DYDX_CAPABILITIES
+    if "capabilities" in raw:
+        try:
+            capabilities = VenueCapabilities.model_validate(_table(raw, "capabilities", where))
+        except ValueError as error:
+            raise ConfigError(f"{where}.capabilities: {error}") from None
+    return RemoteVenue(url, token, name=name, capabilities=capabilities)
+
+
+BUILDERS: dict[str, Callable[[str, Mapping[str, Any], _Context], Venue]] = {
+    "paper": _paper,
+    "hyperliquid": _hyperliquid,
+    "ccxt": _ccxt,
+    "ibkr": _ibkr,
+    "tradovate": _tradovate,
+    "remote": _remote,
+}
+
+
+def build(
+    raw: Mapping[str, Any],
+    *,
+    environ: Mapping[str, str] = os.environ,
+    clock: Callable[[], int] = now_ms,
+) -> Built:
+    """Venues, vault and engine of a parsed configuration. Nothing connects until the engine
+    starts."""
+    settings = settings_of(raw, environ)
+    venues_raw = _table(raw, "venues", "")
+    if not venues_raw:
+        raise ConfigError("configure at least one venue under [venues.<name>]")
+    vault: list[KeyVault] = []
+
+    def open_vault() -> KeyVault:
+        if not vault:
+            settings.vault.parent.mkdir(parents=True, exist_ok=True)
+            vault.append(KeyVault.open(settings.vault, settings.vault_key_file))
+        return vault[0]
+
+    ctx = _Context(clock=clock, environ=environ, vault=open_vault)
+    venues: dict[str, Venue] = {}
+    hyperliquid: Any | None = None
+    for name, table in venues_raw.items():
+        if not isinstance(table, dict):
+            raise ConfigError(f"venues.{name} must be a table")
+        kind = _str(table, "kind", f"venues.{name}")
+        builder = BUILDERS.get(kind)
+        if builder is None:
+            raise ConfigError(f"venues.{name}.kind must be one of {', '.join(sorted(BUILDERS))}")
+        venues[name] = builder(name, table, ctx)
+        if kind == "hyperliquid":
+            from .venues.hyperliquid import HyperliquidAgents
+
+            hyperliquid = HyperliquidAgents(
+                open_vault(), clock=clock, network=_network(table, f"venues.{name}")
+            )
+    settings.database.parent.mkdir(parents=True, exist_ok=True)
+    engine = Engine(Store(settings.database), venues, clock=clock)
+    return Built(settings, engine, venues, vault[0] if vault else None, hyperliquid)
+
+
+def describe(built: Built) -> list[str]:
+    lines = [
+        f"listening on http://{built.settings.host}:{built.settings.port}"
+        f" ({'bearer token' if built.settings.token else 'loopback clients only'})",
+        f"state: {built.settings.database}",
+    ]
+    for name, venue in built.venues.items():
+        caps = venue.capabilities
+        features = [
+            flag
+            for flag, on in (
+                ("native stops", caps.native_stop),
+                ("amend", caps.amend),
+                ("reduce-only", caps.reduce_only),
+                ("server-side stops", caps.reserves_balance),
+            )
+            if on
+        ]
+        lines.append(f"venue {name}: {type(venue).__name__} ({', '.join(features) or 'basic'})")
+    return lines
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="quantterminal-oms", description="QuantTerminal Pro execution OMS"
+    )
+    parser.add_argument("--config", default=os.environ.get("QT_OMS_CONFIG", DEFAULT_CONFIG))
+    parser.add_argument("--host", help="overrides server.host")
+    parser.add_argument("--port", type=int, help="overrides server.port")
+    parser.add_argument(
+        "--check", action="store_true", help="validate the configuration and list the venues"
+    )
+    parser.add_argument("--log-level", default="info")
+    args = parser.parse_args(argv)
+
+    logging.basicConfig(
+        level=args.log_level.upper(), format="%(asctime)s %(levelname)s %(name)s %(message)s"
+    )
+    install_redaction(logging.getLogger())
+    try:
+        raw = load(args.config)
+        if args.host is not None or args.port is not None:
+            server = dict(_table(raw, "server", ""))
+            if args.host is not None:
+                server["host"] = args.host
+            if args.port is not None:
+                server["port"] = args.port
+            raw = {**raw, "server": server}
+        built = build(raw)
+    except ConfigError as error:
+        print(f"quantterminal-oms: {error}", file=sys.stderr)
+        return 2
+    for line in describe(built):
+        print(line, file=sys.stderr)
+    if args.check:
+        built.engine.store.close()
+        if built.vault is not None:
+            built.vault.close()
+        return 0
+
+    import uvicorn
+
+    from .api import create_app
+
+    app = create_app(
+        built.engine,
+        token=None if built.settings.token is None else built.settings.token.reveal(),
+        vault=built.vault,
+        hyperliquid=built.hyperliquid,
+    )
+    uvicorn.run(
+        app,
+        host=built.settings.host,
+        port=built.settings.port,
+        log_level=args.log_level.lower(),
+        access_log=False,
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
