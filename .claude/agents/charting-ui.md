@@ -40,6 +40,12 @@ untrusted input with the SDK before it reaches a series.
   quant-wasm). The OMS token stays in React state, never in storage.
 - `src/market`: treemap layout, lake snapshot, fundamentals statements, calendar markers, panels
   over `MarketStore` from `@quantterminal/sdk`.
+- `src/orderflow`: footprint custom series (`ICustomSeriesPaneView`), zones/profile overlay
+  (`PluginBase`), CVD pane, canvas DOM ladder; pure helpers in `model.ts` (unit tested).
+- `src/sessions`: setup model (local storage, no secrets), per-pane scene and analytics with
+  caching (`compute.ts`), the `SessionLayer` primitive, alert tracking (first look = history).
+- `src/screener`: NL screener panel, background alerts (`useScreenerAlerts`, English only, never
+  SQL), OMS alert client (token in React state only).
 
 ## Done means
 

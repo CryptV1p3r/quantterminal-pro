@@ -9,6 +9,9 @@
  * - `DataLake`: validated storage over DuckDB with filtered reads, Parquet/CSV/Arrow export and
  *   import, and ingest subscriptions. Engines: `@quantterminal/sdk/node` (native DuckDB) and
  *   `@quantterminal/sdk/duckdb-wasm` (browser, OPFS).
+ * - `MarketStore`, `OrderFlowStore`: market reference tables and order flow tables (book updates,
+ *   footprint cells) in the same lake.
+ * - Sessions (`SESSION_TEMPLATES`, `sessionWindows`) and the screener runner (`runScreen`).
  */
 
 export * from './primitives.ts';
@@ -21,3 +24,6 @@ export * from './lake/formats.ts';
 export * from './lake/arrow.ts';
 export * from './lake/lake.ts';
 export * from './market/market.ts';
+export * from './orderflow/orderflow.ts';
+export * from './screener/screener.ts';
+export * from './sessions/sessions.ts';

@@ -80,6 +80,14 @@ brackets use)::
     spread_bps = 2.0
     slippage_bps = 1.0
 
+    [alerts]                              # screener alerts: English screens re-run on the lake
+    lake = "~/.quantterminal/lake.duckdb" # opened read-only for each scan
+    default_interval_s = 60
+    min_interval_s = 5
+    max_alerts = 200
+    # webhook_url_env = "QT_ALERT_WEBHOOK_URL"        # https (or http to loopback); a secret
+    # webhook_secret_env = "QT_ALERT_WEBHOOK_SECRET"  # HMAC-SHA256 signing key (optional)
+
 **Secrets never go in the file.** A secret field ``x`` is given as ``x_env`` (the name of an
 environment variable) or ``x_file`` (a file only its owner can read); a literal value is refused.
 Master wallet keys are never configured at all: DEX venues trade with delegated keys only
@@ -96,11 +104,13 @@ import re
 import stat
 import sys
 import tomllib
+import urllib.parse
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .alerts import AlertSettings, ScreenerAlerts
 from .domain import InstrumentSpec, VenueCapabilities
 from .engine import Engine, now_ms
 from .graduation import GraduationLock, GraduationSettings
@@ -165,6 +175,8 @@ class Built:
     hyperliquid: Any | None
     """``HyperliquidAgents`` when a Hyperliquid venue is configured."""
     graduation: GraduationLock
+    alerts: ScreenerAlerts | None = None
+    """Screener alerts, when the configuration has an ``[alerts]`` lake."""
 
 
 # -- reading the file ------------------------------------------------------------------------------
@@ -268,6 +280,61 @@ def graduation_of(raw: Mapping[str, Any]) -> GraduationSettings:
         allow_inline_bars=_bool(table, "allow_inline_bars", where, True),
         lake=_path(table, "lake", where, Path()) if "lake" in table else None,
         require_strategy_accounts=frozenset(accounts),
+    )
+
+
+def alerts_of(
+    raw: Mapping[str, Any], environ: Mapping[str, str] = os.environ
+) -> AlertSettings | None:
+    """The ``[alerts]`` table (``None`` without one)."""
+    if "alerts" not in raw:
+        return None
+    table = _table(raw, "alerts", "")
+    where = "alerts"
+    known = {
+        "lake",
+        "default_interval_s",
+        "min_interval_s",
+        "max_alerts",
+        "webhook_timeout_s",
+        "keep_events",
+        *(f"webhook_{k}{s}" for k in ("url", "secret") for s in ("", "_env", "_file")),
+    }
+    unknown = sorted(set(table) - known)
+    if unknown:
+        raise ConfigError(f"{where} has unknown keys: {', '.join(unknown)}")
+    if "lake" not in table:
+        raise ConfigError(f"{where}.lake must name the DuckDB lake the alerts scan")
+    minimum = _float(table, "min_interval_s", where, 5.0)
+    if minimum < 1.0:
+        raise ConfigError(f"{where}.min_interval_s must be at least 1")
+    default = _float(table, "default_interval_s", where, 60.0)
+    if default < minimum:
+        raise ConfigError(f"{where}.default_interval_s must be at least min_interval_s")
+    max_alerts = _int(table, "max_alerts", where, 200)
+    keep = _int(table, "keep_events", where, 10_000)
+    timeout = _float(table, "webhook_timeout_s", where, 10.0)
+    if max_alerts < 1 or keep < 1 or timeout <= 0:
+        raise ConfigError(f"{where}: max_alerts, keep_events and webhook_timeout_s must be > 0")
+    url = read_secret(table, "webhook_url", where, environ=environ, required=False)
+    signing = read_secret(table, "webhook_secret", where, environ=environ, required=False)
+    if url is not None:
+        parsed = urllib.parse.urlsplit(url.reveal())
+        plain_http = parsed.scheme == "http" and _is_loopback(parsed.hostname or "")
+        if not (parsed.scheme == "https" or plain_http) or not parsed.hostname:
+            # Never echo the URL: it usually carries the receiver's token.
+            raise ConfigError(f"{where}: the webhook URL must be https (or http to loopback)")
+    elif signing is not None:
+        raise ConfigError(f"{where}: webhook_secret is set but there is no webhook_url")
+    return AlertSettings(
+        lake=_path(table, "lake", where, Path()),
+        default_interval_s=default,
+        min_interval_s=minimum,
+        max_alerts=max_alerts,
+        webhook_url=url,
+        webhook_secret=signing,
+        webhook_timeout_s=timeout,
+        keep_events=keep,
     )
 
 
@@ -596,10 +663,18 @@ def build(
                 open_vault(), clock=clock, network=_network(table, f"venues.{name}")
             )
     graduation_settings = graduation_of(raw)
+    alert_settings = alerts_of(raw, environ)
     settings.database.parent.mkdir(parents=True, exist_ok=True)
     graduation = GraduationLock(settings.database, graduation_settings)
     engine = Engine(Store(settings.database), venues, clock=clock, graduation=graduation)
-    return Built(settings, engine, venues, vault[0] if vault else None, hyperliquid, graduation)
+    alerts = (
+        None
+        if alert_settings is None
+        else ScreenerAlerts(settings.database, alert_settings, clock=clock)
+    )
+    return Built(
+        settings, engine, venues, vault[0] if vault else None, hyperliquid, graduation, alerts
+    )
 
 
 def describe(built: Built) -> list[str]:
@@ -634,6 +709,15 @@ def describe(built: Built) -> list[str]:
         f" {gates['monte_carlo']['paths']} paths); bars from"
         f" {g.lake or 'requests only'}{'' if g.allow_inline_bars or g.lake is None else ' only'}"
     )
+    if built.alerts is None:
+        lines.append("screener alerts: off (no [alerts] lake)")
+    else:
+        a = built.alerts.settings
+        lines.append(
+            f"screener alerts: {len(built.alerts.alerts())} on {a.lake}, every"
+            f" {a.default_interval_s:g} s by default (min {a.min_interval_s:g} s), webhook"
+            f" {'signed' if a.webhook_secret else 'unsigned' if a.webhook_url else 'off'}"
+        )
     return lines
 
 
@@ -671,6 +755,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(line, file=sys.stderr)
     if args.check:
         built.engine.store.close()
+        if built.alerts is not None:
+            built.alerts.close()
         if built.vault is not None:
             built.vault.close()
         return 0
@@ -685,6 +771,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         vault=built.vault,
         hyperliquid=built.hyperliquid,
         cors_origins=built.settings.cors_origins,
+        alerts=built.alerts,
     )
     uvicorn.run(
         app,

@@ -1,4 +1,4 @@
-import { computeIndicator, indicatorCatalog, loadQuantCore, type IndicatorSpec } from '@quantterminal/quant-wasm';
+import { computeIndicator, indicatorCatalog, loadQuantCore, sessionAnalytics, type IndicatorSpec } from '@quantterminal/quant-wasm';
 import {
   EXPORT_FORMATS,
   FILE_SUFFIXES,
@@ -9,7 +9,7 @@ import {
   type MacroEvent,
   type NormalizedBar,
 } from '@quantterminal/sdk';
-import { useCallback, useEffect, useMemo, useReducer, useState, type ChangeEvent } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type ChangeEvent } from 'react';
 
 import { ChartPane, type ChartIndicator, type ChartMarker, type ChartPriceLine, type NewDrawing } from './chart/ChartPane.tsx';
 import type { BrowserLake } from './data/browserLake.ts';
@@ -22,11 +22,19 @@ import { CalendarPanel } from './market/CalendarPanel.tsx';
 import { FundamentalsPanel } from './market/FundamentalsPanel.tsx';
 import { HeatmapPanel } from './market/HeatmapPanel.tsx';
 import { SeasonalsPanel } from './market/SeasonalsPanel.tsx';
+import { OrderFlowPanel } from './orderflow/OrderFlowPanel.tsx';
 import { CommandPalette } from './palette/CommandPalette.tsx';
 import type { Command } from './palette/commands.ts';
 import { tradesByBar, type RecordedTrade, type ReplaySnapshot } from './replay/engine.ts';
 import { ReplayPanel } from './replay/ReplayPanel.tsx';
+import { eventText, type LocalAlertEvent } from './screener/alerts.ts';
+import type { OmsConnection } from './screener/omsAlerts.ts';
+import { ScreenerPanel } from './screener/ScreenerPanel.tsx';
+import { useScreenerAlerts } from './screener/useScreenerAlerts.ts';
 import { useReplay } from './replay/useReplay.ts';
+import { AlertTracker, NO_PANE_SESSIONS, paneSessions, type FiredAlert, type PaneSessions } from './sessions/compute.ts';
+import { STORAGE_KEY as SESSIONS_KEY, allTemplates, readSetup, type SessionSetup } from './sessions/model.ts';
+import { SessionsPanel } from './sessions/SessionsPanel.tsx';
 import { StrategyTester } from './tester/StrategyTester.tsx';
 import { SeriesCatalog } from './workspace/catalog.ts';
 import { ChartGrid } from './workspace/ChartGrid.tsx';
@@ -118,6 +126,9 @@ const PANELS = [
   { id: 'seasonals', label: 'Seasonals' },
   { id: 'fundamentals', label: 'Fundamentals' },
   { id: 'calendar', label: 'Calendar' },
+  { id: 'orderflow', label: 'Order flow' },
+  { id: 'sessions', label: 'Sessions' },
+  { id: 'screener', label: 'Screener' },
 ] as const;
 type PanelId = (typeof PANELS)[number]['id'];
 
@@ -164,6 +175,15 @@ const mergeMarkers = (...lists: readonly (readonly ChartMarker[])[]): readonly C
 const isTyping = (target: EventTarget | null) =>
   target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
 
+/** The saved session setup; storage may be unavailable (private mode, sandboxed frames). */
+function loadSessionSetup(): SessionSetup {
+  try {
+    return readSetup(window.localStorage.getItem(SESSIONS_KEY));
+  } catch {
+    return readSetup(null);
+  }
+}
+
 /** Safe file name for a series export, e.g. `ESZ6_cme_1m.csv.gz`. */
 function exportName(series: BarSeries, sdkFileName: string): string {
   const bar = series.bars[0] as NormalizedBar;
@@ -197,6 +217,20 @@ export function App() {
   const [marketVersion, setMarketVersion] = useState(0);
   const [calendarShown, setCalendarShown] = useState(false);
   const [calendarEvents, setCalendarEvents] = useState<MacroEvent[]>([]);
+  const [sessionSetup, setSessionSetup] = useState<SessionSetup>(loadSessionSetup);
+  const [firedAlerts, setFiredAlerts] = useState<FiredAlert[]>([]);
+  const [alertToast, setAlertToast] = useState<{ text: string; panel: PanelId; key: string } | null>(null);
+  const [screenerOms, setScreenerOms] = useState<OmsConnection>({ url: 'http://127.0.0.1:8710', token: '' });
+  const alertTracker = useRef(new AlertTracker());
+  const trackedSetup = useRef(sessionSetup);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SESSIONS_KEY, JSON.stringify(sessionSetup));
+    } catch {
+      // Storage unavailable: the setup lasts for this page only.
+    }
+  }, [sessionSetup]);
 
   useEffect(() => {
     let live = true;
@@ -239,6 +273,14 @@ export function App() {
   }, [openedLake]);
   const onMarketWritten = useCallback(() => {
     setMarketVersion((v) => v + 1);
+    if (openedLake !== null && lakePersistent) void openedLake.checkpoint();
+  }, [openedLake, lakePersistent]);
+  const onScreenerEvent = useCallback(
+    (event: LocalAlertEvent) => setAlertToast({ text: eventText(event), panel: 'screener', key: `screener:${event.seq}` }),
+    [],
+  );
+  const screenerAlerts = useScreenerAlerts(openedLake?.engine ?? null, core.status === 'ready', onScreenerEvent);
+  const onLakeWritten = useCallback(() => {
     if (openedLake !== null && lakePersistent) void openedLake.checkpoint();
   }, [openedLake, lakePersistent]);
   const calendarMarkers = useMemo(() => (calendarShown ? eventMarkers(calendarEvents) : NO_MARKERS), [calendarShown, calendarEvents]);
@@ -290,6 +332,49 @@ export function App() {
           },
     [replay.snapshot, indicatorSpecs, panes, replayPane],
   );
+
+  // Bars each pane draws (a replaying pane shows the replayed bars) and their identity.
+  const paneBars = useMemo(
+    () => panes.map((_, i) => (i === replayPane && replayView !== null ? replayView.bars : (resolved[i]?.bars ?? null))),
+    [panes, resolved, replayPane, replayView],
+  );
+  const paneKeys = useMemo(
+    () => panes.map((_, i) => (i === replayPane && replayView !== null ? `${resolved[i]?.key ?? ''} replay` : (resolved[i]?.key ?? null))),
+    [panes, resolved, replayPane, replayView],
+  );
+  const coreReady = core.status === 'ready';
+  const sessionsByPane = useMemo(
+    (): PaneSessions[] => paneBars.map((bars) => (bars === null ? NO_PANE_SESSIONS : paneSessions(bars, sessionSetup, coreReady ? sessionAnalytics : null))),
+    [paneBars, sessionSetup, coreReady],
+  );
+  // Session alerts fire when a pane's data advances (replay, appended bars) past a new event.
+  useEffect(() => {
+    if (trackedSetup.current !== sessionSetup) {
+      trackedSetup.current = sessionSetup;
+      alertTracker.current.reset();
+    }
+    const now = Date.now();
+    const fresh: FiredAlert[] = [];
+    const live: [string, string][] = [];
+    panes.forEach((pane, i) => {
+      const key = paneKeys[i];
+      if (key === null || key === undefined) return;
+      live.push([pane.id, key]);
+      fresh.push(...alertTracker.current.update(pane.id, key, sessionsByPane[i]?.alerts ?? [], now));
+    });
+    alertTracker.current.retain(live);
+    if (fresh.length > 0) {
+      const newestFirst = [...fresh].reverse();
+      setFiredAlerts((list) => [...newestFirst, ...list].slice(0, 200));
+      const newest = newestFirst[0];
+      if (newest !== undefined) setAlertToast({ text: newest.text, panel: 'sessions', key: `${newest.pane}:${newest.key}` });
+    }
+  }, [panes, paneKeys, sessionsByPane, sessionSetup]);
+  useEffect(() => {
+    if (alertToast === null) return;
+    const timer = window.setTimeout(() => setAlertToast(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [alertToast]);
 
   const loadTrades = useCallback(
     async (bars: readonly NormalizedBar[], start: number): Promise<ReadonlyMap<number, readonly RecordedTrade[]>> => {
@@ -400,6 +485,17 @@ export function App() {
         run: () => dispatch({ type: 'add-indicator', pane, id: spec.id }),
       });
     }
+    for (const t of allTemplates(sessionSetup)) {
+      const on = sessionSetup.shaded.includes(t.id);
+      list.push({
+        id: `session/${t.id}`,
+        group: 'Session',
+        title: `${on ? 'Hide' : 'Shade'} ${t.name}`,
+        keywords: 'session background highlight vwap',
+        hint: on ? 'shaded' : '',
+        run: () => setSessionSetup((s) => ({ ...s, shaded: on ? s.shaded.filter((x) => x !== t.id) : [...s.shaded, t.id] })),
+      });
+    }
     for (const p of PANELS) {
       list.push({ id: `panel/${p.id}`, group: 'Panel', title: p.label, keywords: 'open show', run: () => setPanel(p.id) });
     }
@@ -410,7 +506,7 @@ export function App() {
       run: () => dispatch({ type: 'indicators', pane, ids: [] }),
     });
     return list;
-  }, [workspace.active, workspace.layoutId, workspace.sync, activePane, seriesCatalog, indicatorSpecs]);
+  }, [workspace.active, workspace.layoutId, workspace.sync, activePane, seriesCatalog, indicatorSpecs, sessionSetup]);
 
   const seasonalBars = useMemo(() => {
     const instrument = activePane?.instrument ?? null;
@@ -613,6 +709,20 @@ export function App() {
             {indicatorError}
           </span>
         )}
+        {alertToast !== null && (
+          <button
+            type="button"
+            data-testid="alert-toast"
+            data-panel={alertToast.panel}
+            className="ml-auto rounded border border-accent bg-accent/15 px-2 py-0.5 text-accent"
+            onClick={() => {
+              setAlertToast(null);
+              setPanel(alertToast.panel);
+            }}
+          >
+            ● {alertToast.text}
+          </button>
+        )}
       </header>
       <Toolbar
         layoutId={workspace.layoutId}
@@ -663,6 +773,7 @@ export function App() {
                 return <div className="flex h-full items-center justify-center text-xs text-ink-muted">No bars for this pane</div>;
               }
               const replaying = i === replayPane ? replayView : null;
+              const sessions = sessionsByPane[i] ?? NO_PANE_SESSIONS;
               return (
                 <ChartPane
                   paneId={pane.id}
@@ -673,7 +784,10 @@ export function App() {
                   markers={mergeMarkers(
                     replaying === null ? (testerMarkers.paneId === pane.id ? testerMarkers.markers : NO_MARKERS) : replaying.markers,
                     calendarMarkers,
+                    sessions.markers,
                   )}
+                  sessionScene={sessions.scene}
+                  overlayLines={sessions.lines}
                   {...(replaying === null ? {} : { priceLines: replaying.priceLines })}
                   drawings={drawingsForPane(workspace, pane)}
                   selectedDrawing={workspace.selectedDrawing}
@@ -692,7 +806,10 @@ export function App() {
         )}
       </main>
       {panel !== null && (
-        <section data-testid="dock" className="h-[46vh] min-h-48 shrink-0 overflow-auto border-t border-panel-edge bg-panel-raised">
+        <section
+          data-testid="dock"
+          className={`${panel === 'orderflow' ? 'h-[64vh] overflow-hidden' : panel === 'sessions' ? 'h-[40vh] overflow-hidden' : panel === 'screener' ? 'h-[58vh] overflow-hidden' : 'h-[46vh] overflow-auto'} min-h-48 shrink-0 border-t border-panel-edge bg-panel-raised`}
+        >
           {panel === 'tester' && (
             <StrategyTester
               target={activePane === undefined || active === undefined ? null : { paneId: activePane.id, key: active.key, bars: active.bars }}
@@ -726,6 +843,28 @@ export function App() {
               onWritten={onMarketWritten}
             />
           )}
+          {panel === 'sessions' && (
+            <SessionsPanel
+              setup={sessionSetup}
+              onSetup={setSessionSetup}
+              active={activePane === undefined || active === undefined ? null : (sessionsByPane[workspace.active] ?? null)}
+              activeLabel={active?.key ?? null}
+              fired={firedAlerts}
+              onClearFired={() => setFiredAlerts([])}
+            />
+          )}
+          {panel === 'screener' && (
+            <ScreenerPanel
+              lake={openedLake}
+              coreReady={core.status === 'ready'}
+              alerts={screenerAlerts}
+              oms={screenerOms}
+              onOms={setScreenerOms}
+              instruments={seriesCatalog.instruments}
+              onSelect={(instrument) => dispatch({ type: 'series', pane: workspace.active, instrument })}
+            />
+          )}
+          {panel === 'orderflow' && <OrderFlowPanel lake={openedLake} coreReady={core.status === 'ready'} onWritten={onLakeWritten} />}
           {panel === 'calendar' && (
             <CalendarPanel
               store={market}

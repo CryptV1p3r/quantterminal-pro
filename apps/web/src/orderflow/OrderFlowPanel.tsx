@@ -1,0 +1,318 @@
+import {
+  absorption,
+  bookSnapshots,
+  classifyTrades,
+  deltaBars,
+  footprint,
+  icebergs,
+  prevailingQuotes,
+  tradeProfile,
+  type FootprintConfig,
+} from '@quantterminal/quant-wasm';
+import { OrderFlowStore, type BookColumns, type DataLake, type TradeColumns } from '@quantterminal/sdk';
+import { useCallback, useEffect, useMemo, useState, type ChangeEvent } from 'react';
+
+import { DomLadder } from './DomLadder.tsx';
+import { FootprintChart } from './FootprintChart.tsx';
+import { inferTickSize, parseBookFile, parseTicksJson, snapshotTimes } from './model.ts';
+
+interface Props {
+  lake: DataLake | null;
+  coreReady: boolean;
+  /** After a write: make it durable. */
+  onWritten: () => void;
+}
+
+interface Market {
+  symbol: string;
+  venue: string;
+  trades: number;
+  book: number;
+}
+
+interface Tape {
+  key: string;
+  trades: TradeColumns;
+  book: BookColumns;
+}
+
+const TIMEFRAMES = [
+  ['15s', 15_000],
+  ['30s', 30_000],
+  ['1m', 60_000],
+  ['5m', 300_000],
+  ['15m', 900_000],
+] as const;
+const TICK_IMPORT = '.csv,.csv.gz,.parquet,.arrow,.arrows,.ipc,.feather,.json';
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/**
+ * The order flow workspace: footprint candles with imbalances and stacked zones, CVD, the
+ * composite profile and the DOM ladder, computed by the Rust core over ticks and level-2 book
+ * updates stored in the browser lake. Aggressor sides come from the feed, or from the Lee-Ready
+ * rule against the replayed book.
+ */
+export function OrderFlowPanel({ lake, coreReady, onWritten }: Props) {
+  const [store, setStore] = useState<OrderFlowStore | null>(null);
+  const [markets, setMarkets] = useState<Market[]>([]);
+  const [market, setMarket] = useState<string>('');
+  const [tape, setTape] = useState<Tape | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [timeframeMs, setTimeframeMs] = useState(60_000);
+  const [rowTicks, setRowTicks] = useState(1);
+  const [imbalance, setImbalance] = useState<FootprintConfig['imbalance']>('diagonal');
+  const [ratio, setRatio] = useState(3);
+  const [minVolume, setMinVolume] = useState(0);
+  const [stacked, setStacked] = useState(3);
+  const [sides, setSides] = useState<'feed' | 'lee-ready'>('feed');
+  const [showZones, setShowZones] = useState(true);
+  const [showProfile, setShowProfile] = useState(true);
+  const [timeMs, setTimeMs] = useState(0);
+  const [version, setVersion] = useState(0);
+
+  useEffect(() => {
+    if (lake === null) return undefined;
+    let live = true;
+    OrderFlowStore.open(lake.engine)
+      .then((s) => live && setStore(s))
+      .catch((e: unknown) => live && setError(message(e)));
+    return () => {
+      live = false;
+    };
+  }, [lake]);
+
+  useEffect(() => {
+    if (store === null) return undefined;
+    let live = true;
+    (async () => {
+      const ticks = await store.engine.query('SELECT symbol, venue, count(*) AS n FROM normalized_ticks GROUP BY ALL ORDER BY n DESC, symbol');
+      const books = await store.engine.query('SELECT symbol, venue, count(*) AS n FROM book_updates GROUP BY ALL');
+      const bookCount = new Map(books.map((r) => [`${String(r.symbol)}@${String(r.venue)}`, Number(r.n)]));
+      const list = ticks.map((r) => ({
+        symbol: String(r.symbol),
+        venue: String(r.venue),
+        trades: Number(r.n),
+        book: bookCount.get(`${String(r.symbol)}@${String(r.venue)}`) ?? 0,
+      }));
+      if (!live) return;
+      setMarkets(list);
+      setMarket((current) => (list.some((m) => `${m.symbol}@${m.venue}` === current) ? current : list[0] ? `${list[0].symbol}@${list[0].venue}` : ''));
+    })().catch((e: unknown) => live && setError(message(e)));
+    return () => {
+      live = false;
+    };
+  }, [store, version]);
+
+  useEffect(() => {
+    if (store === null || market === '') return undefined;
+    let live = true;
+    const [symbol = '', venue = ''] = market.split('@');
+    Promise.all([store.trades(symbol, venue), store.book(symbol, venue)])
+      .then(([trades, book]) => {
+        if (!live) return;
+        setTape({ key: `${market}#${version}`, trades, book });
+        setTimeMs(trades.tsMs[trades.tsMs.length - 1] ?? 0);
+      })
+      .catch((e: unknown) => live && setError(message(e)));
+    return () => {
+      live = false;
+    };
+  }, [store, market, version]);
+
+  const tickSize = useMemo(() => {
+    if (tape === null) return null;
+    const sample = new Float64Array(Math.min(tape.trades.price.length, 20_000) + Math.min(tape.book.price.length, 20_000));
+    sample.set(tape.trades.price.subarray(0, 20_000));
+    sample.set(tape.book.price.subarray(0, 20_000), Math.min(tape.trades.price.length, 20_000));
+    return inferTickSize(sample);
+  }, [tape]);
+
+  /** Trades with the chosen aggressor sides, and how often Lee-Ready agrees with the feed. */
+  const classified = useMemo(() => {
+    if (tape === null || tickSize === null || !coreReady) return null;
+    if (sides === 'feed' || tape.book.tsMs.length === 0) return { trades: tape.trades, agreement: null };
+    const quotes = prevailingQuotes(tape.book, tickSize, tape.trades.tsMs);
+    const result = classifyTrades(tape.trades.price, {
+      bid: quotes.bid.map((b) => b ?? Number.NaN),
+      ask: quotes.ask.map((a) => a ?? Number.NaN),
+    });
+    const side = Float64Array.from(result.side);
+    let agree = 0;
+    for (let i = 0; i < side.length; i++) if (side[i] === tape.trades.side[i]) agree++;
+    return { trades: { ...tape.trades, side }, agreement: side.length > 0 ? agree / side.length : null };
+  }, [tape, tickSize, sides, coreReady]);
+
+  const analysis = useMemo(() => {
+    if (classified === null || tickSize === null || tape === null || tape.trades.tsMs.length === 0) return null;
+    const trades = classified.trades;
+    const started = performance.now();
+    try {
+      const fp = footprint(trades, tickSize, {
+        timeframe_ms: timeframeMs,
+        row_ticks: rowTicks,
+        imbalance,
+        imbalance_ratio: ratio,
+        min_imbalance_volume: minVolume,
+        stacked_rows: stacked,
+      });
+      const delta = deltaBars(trades, timeframeMs);
+      const profile = tradeProfile(trades, tickSize, rowTicks, 0.7);
+      const start = trades.tsMs[0] ?? 0;
+      const end = trades.tsMs[trades.tsMs.length - 1] ?? start;
+      const hasBook = tape.book.tsMs.length > 0;
+      const snapshots = hasBook ? bookSnapshots(tape.book, tickSize, snapshotTimes(Math.min(start, tape.book.tsMs[0] ?? start), end, 250), 40) : [];
+      const ice = hasBook ? icebergs(tape.book, trades, tickSize) : [];
+      const absorbed = absorption(trades, tickSize);
+      return { fp, delta, profile, snapshots, ice, absorbed, start, end, ms: performance.now() - started, error: null };
+    } catch (e) {
+      return { error: message(e) };
+    }
+  }, [classified, tickSize, tape, timeframeMs, rowTicks, imbalance, ratio, minVolume, stacked]);
+
+  const onTime = useCallback((ms: number) => setTimeMs(ms), []);
+
+  async function importTicks(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (file === undefined || lake === null) return;
+    setError(null);
+    try {
+      const count = /\.json$/i.test(file.name)
+        ? await lake.ingest('NormalizedTick', parseTicksJson(file.name, await file.text()))
+        : await lake.importFile('NormalizedTick', new Uint8Array(await file.arrayBuffer()), { fileName: file.name });
+      setNote(`Imported ${count} ticks from ${file.name}`);
+      onWritten();
+      setVersion((v) => v + 1);
+    } catch (e) {
+      setError(message(e));
+    }
+  }
+
+  async function importBook(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (file === undefined || store === null) return;
+    setError(null);
+    try {
+      const count = await store.ingestBook(parseBookFile(file.name, await file.text()));
+      setNote(`Imported ${count} book updates from ${file.name}`);
+      onWritten();
+      setVersion((v) => v + 1);
+    } catch (e) {
+      setError(message(e));
+    }
+  }
+
+  const selected = markets.find((m) => `${m.symbol}@${m.venue}` === market);
+  const ok = analysis !== null && analysis.error === null ? analysis : null;
+  return (
+    <div data-testid="orderflow-panel" className="flex h-full min-h-0 flex-col gap-2 p-3 text-xs">
+      <div className="flex flex-wrap items-center gap-2">
+        <label className={`rounded border border-panel-edge px-2 py-0.5 ${lake === null ? 'opacity-50' : 'cursor-pointer hover:bg-panel-edge'}`}>
+          Import ticks
+          <input data-testid="orderflow-ticks-input" type="file" accept={TICK_IMPORT} className="hidden" disabled={lake === null} onChange={importTicks} />
+        </label>
+        <label className={`rounded border border-panel-edge px-2 py-0.5 ${store === null ? 'opacity-50' : 'cursor-pointer hover:bg-panel-edge'}`}>
+          Import book updates
+          <input data-testid="orderflow-book-input" type="file" accept=".csv,.json" className="hidden" disabled={store === null} onChange={importBook} />
+        </label>
+        <select data-testid="orderflow-market" aria-label="Market" className="rounded border border-panel-edge bg-panel px-1 py-0.5" value={market} onChange={(e) => setMarket(e.target.value)}>
+          {markets.length === 0 && <option value="">No ticks in the lake</option>}
+          {markets.map((m) => (
+            <option key={`${m.symbol}@${m.venue}`} value={`${m.symbol}@${m.venue}`}>
+              {m.symbol}@{m.venue} ({m.trades} trades, {m.book} book rows)
+            </option>
+          ))}
+        </select>
+        <select data-testid="orderflow-timeframe" aria-label="Footprint timeframe" className="rounded border border-panel-edge bg-panel px-1 py-0.5" value={timeframeMs} onChange={(e) => setTimeframeMs(Number(e.target.value))}>
+          {TIMEFRAMES.map(([label, ms]) => (
+            <option key={ms} value={ms}>
+              {label}
+            </option>
+          ))}
+        </select>
+        <label className="flex items-center gap-1 text-ink-muted">
+          rows of
+          <input data-testid="orderflow-row-ticks" type="number" min={1} max={1000} className="w-12 rounded border border-panel-edge bg-panel px-1 py-0.5 text-ink" value={rowTicks} onChange={(e) => setRowTicks(Math.max(1, Math.round(Number(e.target.value) || 1)))} />
+          ticks{tickSize !== null && ` (${tickSize})`}
+        </label>
+        <select data-testid="orderflow-imbalance" aria-label="Imbalance" className="rounded border border-panel-edge bg-panel px-1 py-0.5" value={imbalance} onChange={(e) => setImbalance(e.target.value as FootprintConfig['imbalance'])}>
+          <option value="diagonal">Diagonal imbalance</option>
+          <option value="horizontal">Horizontal imbalance</option>
+        </select>
+        <label className="flex items-center gap-1 text-ink-muted">
+          ratio
+          <input data-testid="orderflow-ratio" type="number" min={1} step={0.5} className="w-12 rounded border border-panel-edge bg-panel px-1 py-0.5 text-ink" value={ratio} onChange={(e) => setRatio(Math.max(1, Number(e.target.value) || 1))} />
+        </label>
+        <label className="flex items-center gap-1 text-ink-muted">
+          min vol
+          <input data-testid="orderflow-min-volume" type="number" min={0} className="w-14 rounded border border-panel-edge bg-panel px-1 py-0.5 text-ink" value={minVolume} onChange={(e) => setMinVolume(Math.max(0, Number(e.target.value) || 0))} />
+        </label>
+        <label className="flex items-center gap-1 text-ink-muted">
+          stacked
+          <input data-testid="orderflow-stacked" type="number" min={2} max={20} className="w-12 rounded border border-panel-edge bg-panel px-1 py-0.5 text-ink" value={stacked} onChange={(e) => setStacked(Math.max(2, Math.round(Number(e.target.value) || 2)))} />
+        </label>
+        <select data-testid="orderflow-sides" aria-label="Aggressor sides" className="rounded border border-panel-edge bg-panel px-1 py-0.5" value={sides} onChange={(e) => setSides(e.target.value as 'feed' | 'lee-ready')}>
+          <option value="feed">Aggressor from feed</option>
+          <option value="lee-ready" disabled={selected === undefined || selected.book === 0}>
+            Aggressor by Lee-Ready (book)
+          </option>
+        </select>
+        <label className="flex items-center gap-1 text-ink-muted">
+          <input type="checkbox" checked={showZones} onChange={(e) => setShowZones(e.target.checked)} /> zones
+        </label>
+        <label className="flex items-center gap-1 text-ink-muted">
+          <input type="checkbox" checked={showProfile} onChange={(e) => setShowProfile(e.target.checked)} /> profile
+        </label>
+        {ok !== null && (
+          <span data-testid="orderflow-summary" className="text-ink-muted">
+            {classified?.trades.tsMs.length} trades → {ok.fp.bars.length} bars, {ok.fp.zones.length} stacked zones, {ok.ice.length} icebergs, {ok.absorbed.length} absorptions in{' '}
+            {ok.ms.toFixed(1)} ms
+            {classified?.agreement != null && ` · Lee-Ready agrees with the feed on ${(classified.agreement * 100).toFixed(1)}%`}
+          </span>
+        )}
+        {note !== null && (
+          <span data-testid="orderflow-note" className="text-ink-muted">
+            {note}
+          </span>
+        )}
+        {(error ?? analysis?.error ?? null) !== null && (
+          <span data-testid="orderflow-error" className="text-down">
+            {error ?? analysis?.error}
+          </span>
+        )}
+      </div>
+      <div className="flex min-h-0 flex-1 gap-2">
+        <div className="min-w-0 flex-1">
+          {ok === null ? (
+            <div className="flex h-full items-center justify-center text-ink-muted">
+              Import ticks (NormalizedTick: CSV, Parquet, Arrow or JSON) and, for the DOM ladder, level-2 book updates.
+            </div>
+          ) : (
+            <FootprintChart footprint={ok.fp} delta={ok.delta} profile={ok.profile} showZones={showZones} showProfile={showProfile} onPickTime={onTime} cursorMs={timeMs} />
+          )}
+        </div>
+        {ok !== null && tickSize !== null && classified !== null && (
+          <div data-testid="dom-panel" className="w-[360px] shrink-0">
+            {ok.snapshots.length === 0 ? (
+              <div className="flex h-full items-center justify-center text-center text-ink-muted">Import book updates for this market to see the DOM ladder.</div>
+            ) : (
+              <DomLadder
+                snapshots={ok.snapshots}
+                trades={classified.trades}
+                icebergs={ok.ice}
+                absorptions={ok.absorbed}
+                tickSize={tickSize}
+                timeMs={Math.min(Math.max(timeMs, ok.start), ok.end)}
+                startMs={ok.start}
+                endMs={ok.end}
+                onTime={onTime}
+              />
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

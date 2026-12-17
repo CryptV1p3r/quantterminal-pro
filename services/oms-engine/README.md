@@ -1,4 +1,4 @@
-# services/oms-engine: execution OMS (Phase 2, graduation lock Phase 3)
+# services/oms-engine: execution OMS (Phase 2, graduation lock Phase 3, screener alerts Phase 4)
 
 Disconnect-safe, server-side OCO/OTO bracket orders over a SQLite WAL state machine, with venue
 adapters for paper trading, Hyperliquid, CCXT Pro exchanges, Interactive Brokers, Tradovate and
@@ -92,6 +92,20 @@ and `DELETE /v1/strategies/graduations/{hash}` revokes. Accounts listed in
 in `server.cors_origins` (exact `scheme://host[:port]`; `*` is refused); the bearer token is still
 required, and the workstation keeps it in memory only.
 
+## Screener alerts (Phase 4)
+
+With an `[alerts]` table naming a lake, the OMS turns plain-English screens into continuous
+background alerts. A client sends the English query and the compiler's timeframe options, never
+SQL: the server compiles the text itself (the Rust core through PyO3) on every scan, opens the
+lake read-only, and compares the matches with the previous scan. `trigger = "enter"` reports
+symbols that entered the result (the first scan reports all of them), `"every"` each scan with
+matches. A failing scan reports its error once and the next good scan a recovery. Events go to
+`/v1/alerts/events`, to the WebSocket stream as `{"type": "alert"}`, and optionally to a webhook:
+the URL comes from `webhook_url_env` / `webhook_url_file` (https, or http to a loopback host) and
+is never logged or echoed; with `webhook_secret_*` each POST carries
+`X-QuantTerminal-Signature: sha256=<HMAC of "<timestamp>.<body>">` and
+`X-QuantTerminal-Timestamp`. Deliveries retry on network errors, 429 and 5xx.
+
 ## API
 
 | Method | Path | |
@@ -111,7 +125,12 @@ required, and the workstation keeps it in memory only.
 | POST | `/v1/venues/{venue}/market/{symbol}/book`, `/trade` | Market data for paper venues (replay) |
 | POST | `/v1/dex/hyperliquid/agents`, `/agents/{address}/approve` | Create an agent key, submit the wallet's approval |
 | GET / POST | `/v1/dex/keys`, `/v1/dex/keys/{venue}/{account}/{address}/revoke` | Delegated keys |
-| WS | `/v1/stream` | Bracket updates |
+| POST | `/v1/screener/compile` | Compile an English screen (plan, explain, SQL); 422 carries the error span |
+| POST / GET | `/v1/alerts` | Create a screener alert (`query`, `timeframe`, `intraday_timeframe`, `trigger`, `interval_s`, `webhook`); list |
+| GET | `/v1/alerts/events` | Events of every alert (`after`, `limit`) |
+| GET / PATCH / DELETE | `/v1/alerts/{id}` | One alert with its plan and last matches; change; delete |
+| POST | `/v1/alerts/{id}/run`; GET `/v1/alerts/{id}/events` | Scan now; events of one alert |
+| WS | `/v1/stream` | Bracket updates and alert events |
 
 ## Tests
 

@@ -10,6 +10,7 @@ use napi_derive::napi;
 use quant_core::api::{self, Mode};
 use quant_core::backtest::TickInput;
 use quant_core::indicators::{self, BarInput};
+use quant_core::orderflow::{Trades, book::BookUpdates};
 use quant_core::primitives::PrimitiveKind;
 use quant_core::schema;
 use quant_core::validation::validate_json;
@@ -314,4 +315,223 @@ pub fn monte_carlo(trade_returns: Float64ArraySlice, config_json: String) -> Res
 pub fn seasonals(ts_open_ms: Float64ArraySlice, close: Float64ArraySlice) -> Result<String> {
     let ts = epoch_ms(&ts_open_ms)?;
     api::seasonals(&ts, &close).map_err(reason)
+}
+
+fn trades<'a>(ts: &'a [f64], price: &'a [f64], size: &'a [f64], side: &'a [f64]) -> Trades<'a> {
+    Trades {
+        ts_ms: ts,
+        price,
+        size,
+        side,
+    }
+}
+
+fn book<'a>(
+    ts: &'a [f64],
+    side: &'a [f64],
+    price: &'a [f64],
+    size: &'a [f64],
+    snapshot: &'a [f64],
+) -> BookUpdates<'a> {
+    BookUpdates {
+        ts_ms: ts,
+        side,
+        price,
+        size,
+        snapshot,
+    }
+}
+
+fn whole(name: &str, value: f64) -> Result<i64> {
+    if value.is_finite() && value.fract() == 0.0 && value.abs() <= 9_007_199_254_740_992.0 {
+        Ok(value as i64)
+    } else {
+        Err(reason(format!(
+            "{name} must be a whole number, got {value}"
+        )))
+    }
+}
+
+/// Signs trades (Lee-Ready quote rule, tick test fallback): `{side, rule}`.
+#[napi]
+pub fn classify_trades(
+    price: Float64ArraySlice,
+    bid: Float64ArraySlice,
+    ask: Float64ArraySlice,
+) -> Result<String> {
+    api::classify_trades(&price, &bid, &ask).map_err(reason)
+}
+
+/// Best bid and ask prevailing just before each trade: `{bid, ask}`.
+#[napi]
+pub fn prevailing_quotes(
+    book_ts: Float64ArraySlice,
+    book_side: Float64ArraySlice,
+    book_price: Float64ArraySlice,
+    book_size: Float64ArraySlice,
+    book_snapshot: Float64ArraySlice,
+    tick_size: f64,
+    trade_ts: Float64ArraySlice,
+) -> Result<String> {
+    let updates = book(
+        &book_ts,
+        &book_side,
+        &book_price,
+        &book_size,
+        &book_snapshot,
+    );
+    api::prevailing_quotes(updates, tick_size, &trade_ts).map_err(reason)
+}
+
+/// The best `depth` levels of the book at each time in `at_ms`.
+#[napi]
+#[allow(clippy::too_many_arguments)]
+pub fn book_snapshots(
+    book_ts: Float64ArraySlice,
+    book_side: Float64ArraySlice,
+    book_price: Float64ArraySlice,
+    book_size: Float64ArraySlice,
+    book_snapshot: Float64ArraySlice,
+    tick_size: f64,
+    at_ms: Float64ArraySlice,
+    depth: u32,
+) -> Result<String> {
+    let updates = book(
+        &book_ts,
+        &book_side,
+        &book_price,
+        &book_size,
+        &book_snapshot,
+    );
+    api::book_snapshots(updates, tick_size, &at_ms, depth as usize).map_err(reason)
+}
+
+/// Footprint bars with imbalances and stacked imbalance zones.
+#[napi]
+pub fn footprint(
+    ts: Float64ArraySlice,
+    price: Float64ArraySlice,
+    size: Float64ArraySlice,
+    side: Float64ArraySlice,
+    tick_size: f64,
+    config_json: String,
+) -> Result<String> {
+    api::footprint(&trades(&ts, &price, &size, &side), tick_size, &config_json).map_err(reason)
+}
+
+/// Volume profile of trades on the tick grid, split by aggressor.
+#[napi]
+pub fn trade_profile(
+    ts: Float64ArraySlice,
+    price: Float64ArraySlice,
+    size: Float64ArraySlice,
+    side: Float64ArraySlice,
+    tick_size: f64,
+    row_ticks: f64,
+    value_area: f64,
+) -> Result<String> {
+    let row_ticks = whole("row_ticks", row_ticks)?;
+    api::trade_profile(
+        &trades(&ts, &price, &size, &side),
+        tick_size,
+        row_ticks,
+        value_area,
+    )
+    .map_err(reason)
+}
+
+/// Cumulative volume delta candles.
+#[napi]
+pub fn delta_bars(
+    ts: Float64ArraySlice,
+    price: Float64ArraySlice,
+    size: Float64ArraySlice,
+    side: Float64ArraySlice,
+    timeframe_ms: f64,
+    reset_ms: Float64ArraySlice,
+) -> Result<String> {
+    let timeframe = whole("timeframe_ms", timeframe_ms)?;
+    api::delta_bars(&trades(&ts, &price, &size, &side), timeframe, &reset_ms).map_err(reason)
+}
+
+/// Iceberg orders from book updates and trades.
+#[napi]
+#[allow(clippy::too_many_arguments)]
+pub fn icebergs(
+    book_ts: Float64ArraySlice,
+    book_side: Float64ArraySlice,
+    book_price: Float64ArraySlice,
+    book_size: Float64ArraySlice,
+    book_snapshot: Float64ArraySlice,
+    ts: Float64ArraySlice,
+    price: Float64ArraySlice,
+    size: Float64ArraySlice,
+    side: Float64ArraySlice,
+    tick_size: f64,
+    config_json: String,
+) -> Result<String> {
+    let updates = book(
+        &book_ts,
+        &book_side,
+        &book_price,
+        &book_size,
+        &book_snapshot,
+    );
+    api::icebergs(
+        updates,
+        &trades(&ts, &price, &size, &side),
+        tick_size,
+        &config_json,
+    )
+    .map_err(reason)
+}
+
+/// Absorption events in trades.
+#[napi]
+pub fn absorption(
+    ts: Float64ArraySlice,
+    price: Float64ArraySlice,
+    size: Float64ArraySlice,
+    side: Float64ArraySlice,
+    tick_size: f64,
+    config_json: String,
+) -> Result<String> {
+    api::absorption(&trades(&ts, &price, &size, &side), tick_size, &config_json).map_err(reason)
+}
+
+/// Default footprint, DOM and session settings.
+#[napi]
+pub fn orderflow_defaults() -> String {
+    api::orderflow_defaults()
+}
+
+/// Session VWAP, bands, initial balance, profiles and events.
+#[napi]
+#[allow(clippy::too_many_arguments)]
+pub fn session_analytics(
+    ts_open_ms: Float64ArraySlice,
+    high: Float64ArraySlice,
+    low: Float64ArraySlice,
+    close: Float64ArraySlice,
+    volume: Float64ArraySlice,
+    windows_json: String,
+    config_json: String,
+) -> Result<String> {
+    let ts = epoch_ms(&ts_open_ms)?;
+    api::session_analytics(
+        &ts,
+        &high,
+        &low,
+        &close,
+        &volume,
+        &windows_json,
+        &config_json,
+    )
+    .map_err(reason)
+}
+
+/// Compiles an English screener query to a DuckDB plan.
+#[napi]
+pub fn screener_compile(query: String, options_json: String) -> Result<String> {
+    api::screener_compile(&query, &options_json).map_err(reason)
 }

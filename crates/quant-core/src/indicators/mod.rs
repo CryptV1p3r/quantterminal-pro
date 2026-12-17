@@ -43,7 +43,7 @@ use std::borrow::Cow;
 pub use momentum::*;
 pub use overlap::*;
 pub use price::*;
-pub use profile::{VolumeProfile, cumulative_volume_delta, volume_profile};
+pub use profile::{VolumeProfile, cumulative_volume_delta, value_area_rows, volume_profile};
 pub use registry::{BarInput, IndicatorOutput, IndicatorSpec, catalog, compute};
 pub use statistic::*;
 pub use trend::*;

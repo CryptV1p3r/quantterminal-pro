@@ -114,3 +114,54 @@ def monte_carlo(trade_returns: pa.Array, config_json: str = "") -> str:
 
 def seasonals(ts_open_ms: pa.Array, close: pa.Array) -> str:
     """Year x month return matrix and weekday statistics as JSON."""
+
+# -- order flow, sessions and the screener ----------------------------------------------------
+# Trades are [ts_ms, price, size, side] and book updates [ts_ms, side, price, size, snapshot],
+# float64 arrays (side +1 buy / bid, -1 sell / ask; snapshot 0 or 1).
+
+def classify_trades(
+    price: pa.Array, bid: pa.Array | None = None, ask: pa.Array | None = None
+) -> str:
+    """Lee-Ready trade signs `{side, rule}` as JSON (tick test only without quotes)."""
+
+def prevailing_quotes(book: list[pa.Array], tick_size: float, trade_ts_ms: pa.Array) -> str:
+    """Best bid and ask just before each trade time, `{bid, ask}` as JSON."""
+
+def book_snapshots(book: list[pa.Array], tick_size: float, at_ms: pa.Array, depth: int) -> str:
+    """The best `depth` levels at each time, as JSON."""
+
+def footprint(trades: list[pa.Array], tick_size: float, config_json: str = "") -> str:
+    """Footprint bars with imbalances and stacked imbalance zones, as JSON."""
+
+def trade_profile(
+    trades: list[pa.Array], tick_size: float, row_ticks: int = 1, value_area: float = 0.7
+) -> str:
+    """Volume profile of trades with the bid/ask split, as JSON."""
+
+def delta_bars(trades: list[pa.Array], timeframe_ms: int, reset_ms: pa.Array | None = None) -> str:
+    """Cumulative volume delta candles, as JSON."""
+
+def icebergs(
+    book: list[pa.Array], trades: list[pa.Array], tick_size: float, config_json: str = ""
+) -> str:
+    """Iceberg orders, as JSON."""
+
+def absorption(trades: list[pa.Array], tick_size: float, config_json: str = "") -> str:
+    """Absorption events, as JSON."""
+
+def orderflow_defaults() -> str:
+    """Default footprint, DOM and session settings, as JSON."""
+
+def session_analytics(
+    ts_open_ms: pa.Array,
+    high: pa.Array,
+    low: pa.Array,
+    close: pa.Array,
+    volume: pa.Array,
+    windows_json: str,
+    config_json: str = "",
+) -> str:
+    """Session VWAP and bands, initial balance, profiles and events, as JSON."""
+
+def screener_compile(query: str, options_json: str = "") -> str:
+    """Compiles an English screener query to a DuckDB SQL plan, as JSON."""

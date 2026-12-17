@@ -4,6 +4,10 @@ Every route needs ``Authorization: Bearer <token>`` when the server has a token;
 server only answers loopback clients, so a local workstation runs with no setup and nothing is
 exposed on the network by accident. The stream also accepts the token as ``?token=``, since
 browsers cannot set headers on WebSocket requests.
+
+The stream carries ``{"type": "bracket"}`` updates and, when screener alerts are configured,
+``{"type": "alert"}`` events. Alerts take English queries only: the OMS compiles them itself and
+never runs SQL from a client (see :mod:`quantterminal_oms.alerts`).
 """
 
 from __future__ import annotations
@@ -22,8 +26,17 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from quantterminal import BracketOrder, PortfolioPosition
+from quantterminal.screener import ScreenerError
 
 from . import __version__
+from .alerts import (
+    Alert,
+    AlertError,
+    AlertEvent,
+    ScreenerAlerts,
+    UnknownAlertError,
+    compile_alert_query,
+)
 from .domain import (
     BracketPolicy,
     CancelRequested,
@@ -196,6 +209,55 @@ class AgentIn(_Body):
     name: str = Field(default="quantterminal", pattern=r"^[A-Za-z0-9_-]{1,16}$")
 
 
+class ScreenIn(_Body):
+    """An English screen and the compiler's timeframe options."""
+
+    query: str = Field(min_length=1, max_length=1_000)
+    timeframe: str | None = Field(default=None, max_length=8)
+    intraday_timeframe: str | None = Field(default=None, max_length=8)
+
+    def options(self) -> dict[str, str]:
+        return {
+            k: v
+            for k, v in (
+                ("timeframe", self.timeframe),
+                ("intraday_timeframe", self.intraday_timeframe),
+            )
+            if v is not None
+        }
+
+
+class AlertIn(ScreenIn):
+    """A screener alert: the server compiles ``query`` and re-runs it every ``interval_s``."""
+
+    name: str | None = Field(default=None, max_length=200)
+    trigger: Literal["enter", "every"] = "enter"
+    interval_s: float | None = Field(default=None, gt=0)
+    webhook: bool = False
+    enabled: bool = True
+
+
+class AlertPatch(_Body):
+    """Fields to change; ``timeframe`` / ``intraday_timeframe`` set to ``null`` drop them."""
+
+    name: str | None = Field(default=None, max_length=200)
+    query: str | None = Field(default=None, min_length=1, max_length=1_000)
+    timeframe: str | None = Field(default=None, max_length=8)
+    intraday_timeframe: str | None = Field(default=None, max_length=8)
+    trigger: Literal["enter", "every"] | None = None
+    interval_s: float | None = Field(default=None, gt=0)
+    webhook: bool | None = None
+    enabled: bool | None = None
+
+
+class AlertView(Alert):
+    """An alert with what the compiler makes of its query today."""
+
+    plan: dict[str, Any] | None = None
+    matched: list[tuple[str, str]] | None = None
+    """``(symbol, venue)`` of the last result (single-alert responses)."""
+
+
 class SignatureIn(_Body):
     r: str
     s: str
@@ -306,20 +368,26 @@ def create_app(
     vault: KeyVault | None = None,
     hyperliquid: HyperliquidAgents | None = None,
     cors_origins: Sequence[str] = (),
+    alerts: ScreenerAlerts | None = None,
 ) -> FastAPI:
     """The API over ``engine``. With ``manage_engine`` the app starts and stops the engine.
     ``vault`` and ``hyperliquid`` enable the delegated-key routes. ``cors_origins`` lists the
     browser origins (the web workstation's Strategy Tester and trading panels) allowed to call
-    it; they still need the bearer token, or a loopback address without one."""
+    it; they still need the bearer token, or a loopback address without one. ``alerts``
+    enables the screener alert routes; the app starts and stops their background scans."""
     allowed = _authorizer(token)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         if manage_engine:
             await engine.start()
+        if alerts is not None:
+            await alerts.start()
         try:
             yield
         finally:
+            if alerts is not None:
+                await alerts.stop()
             if manage_engine:
                 await engine.stop()
 
@@ -368,6 +436,19 @@ def create_app(
     @app.exception_handler(VenueConfigError)
     async def _venue_config(_: Request, error: VenueConfigError) -> JSONResponse:
         return JSONResponse({"detail": str(error)}, status_code=400)
+
+    @app.exception_handler(ScreenerError)
+    async def _screener(_: Request, error: ScreenerError) -> JSONResponse:
+        detail = {"message": error.args[0], "start": error.start, "end": error.end}
+        return JSONResponse({"detail": detail}, status_code=422)
+
+    @app.exception_handler(AlertError)
+    async def _alert(_: Request, error: AlertError) -> JSONResponse:
+        return JSONResponse({"detail": str(error)}, status_code=422)
+
+    @app.exception_handler(UnknownAlertError)
+    async def _unknown_alert(_: Request, error: UnknownAlertError) -> JSONResponse:
+        return JSONResponse({"detail": f"unknown alert {error.args[0]}"}, status_code=404)
 
     @router.get("/health")
     async def health() -> dict[str, Any]:
@@ -636,6 +717,107 @@ def create_app(
         vault.set_status(venue, account_id, address, "REVOKED")
         return KeyView.of(vault.get(venue, account_id, address))
 
+    @router.post("/v1/screener/compile")
+    async def compile_screen(body: ScreenIn) -> dict[str, Any]:
+        """What the server's compiler makes of an English screen (nothing runs)."""
+        plan = compile_alert_query(body.query, body.options())
+        keys = ("explain", "columns", "timeframe", "sql", "tables", "universe")
+        return {k: plan[k] for k in keys if k in plan}
+
+    def screener_alerts() -> ScreenerAlerts:
+        if alerts is None:
+            raise HTTPException(
+                status.HTTP_404_NOT_FOUND, "screener alerts need an [alerts] lake on this server"
+            )
+        return alerts
+
+    def view(alert: Alert, *, detail: bool) -> AlertView:
+        store = screener_alerts()
+        if not detail:
+            return AlertView.model_validate(alert.model_dump())
+        return AlertView.model_validate(
+            {
+                **alert.model_dump(),
+                "plan": store.plan(alert),
+                "matched": store.matches(alert.alert_id),
+            }
+        )
+
+    @router.post("/v1/alerts", status_code=201)
+    async def create_alert(body: AlertIn) -> AlertView:
+        """Compiles the English screen on the server and scans it in the background."""
+        alert = screener_alerts().create(
+            body.query,
+            name=body.name,
+            options=body.options(),
+            trigger=body.trigger,
+            interval_s=body.interval_s,
+            webhook=body.webhook,
+            enabled=body.enabled,
+        )
+        return view(alert, detail=True)
+
+    @router.get("/v1/alerts")
+    async def list_alerts() -> list[AlertView]:
+        return [view(a, detail=False) for a in screener_alerts().alerts()]
+
+    @router.get("/v1/alerts/events")
+    async def alert_events(
+        after: Annotated[int | None, Query(ge=0)] = None,
+        limit: Annotated[int, Query(ge=1, le=1_000)] = 100,
+    ) -> list[AlertEvent]:
+        """Events of every alert: after ``after`` oldest first, or the latest newest first."""
+        return screener_alerts().events(after=after, limit=limit)
+
+    @router.get("/v1/alerts/{alert_id}")
+    async def get_alert(alert_id: str) -> AlertView:
+        return view(screener_alerts().get(alert_id), detail=True)
+
+    @router.patch("/v1/alerts/{alert_id}")
+    async def patch_alert(alert_id: str, body: AlertPatch) -> AlertView:
+        store = screener_alerts()
+        current = store.get(alert_id)
+        given = body.model_fields_set
+        changes: dict[str, Any] = {
+            k: getattr(body, k)
+            for k in ("name", "query", "trigger", "interval_s", "webhook", "enabled")
+            if k in given and getattr(body, k) is not None
+        }
+        if given & {"timeframe", "intraday_timeframe"}:
+            options = dict(current.options)
+            for key in ("timeframe", "intraday_timeframe"):
+                if key in given:
+                    value = getattr(body, key)
+                    if value is None:
+                        options.pop(key, None)
+                    else:
+                        options[key] = value
+            changes["options"] = options
+        return view(store.update(alert_id, changes), detail=True)
+
+    @router.delete("/v1/alerts/{alert_id}", status_code=204)
+    async def delete_alert(alert_id: str) -> None:
+        screener_alerts().delete(alert_id)
+
+    @router.post("/v1/alerts/{alert_id}/run")
+    async def run_alert(alert_id: str) -> dict[str, Any]:
+        """Scans the alert now; returns it with the event the scan raised, if any."""
+        alert, event = await screener_alerts().run(alert_id)
+        return {
+            "alert": view(alert, detail=True).model_dump(mode="json"),
+            "event": None if event is None else event.model_dump(mode="json"),
+        }
+
+    @router.get("/v1/alerts/{alert_id}/events")
+    async def events_of(
+        alert_id: str,
+        after: Annotated[int | None, Query(ge=0)] = None,
+        limit: Annotated[int, Query(ge=1, le=1_000)] = 100,
+    ) -> list[AlertEvent]:
+        store = screener_alerts()
+        store.get(alert_id)
+        return store.events(alert_id, after=after, limit=limit)
+
     app.include_router(router)
 
     @app.websocket("/v1/stream")
@@ -649,21 +831,27 @@ def create_app(
             await socket.close(code=4401)
             return
         await socket.accept()
-        queue: asyncio.Queue[ManagedBracket] = asyncio.Queue(maxsize=10_000)
+        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=10_000)
 
-        def push(b: ManagedBracket) -> None:
+        def put(message: dict[str, Any]) -> None:
             if queue.full():
                 queue.get_nowait()  # a slow client loses the oldest update, never the newest
-            queue.put_nowait(b)
+            queue.put_nowait(message)
+
+        def push(b: ManagedBracket) -> None:
+            put({"type": "bracket", "data": _json(BracketView.of(b))})
+
+        def push_alert(event: AlertEvent) -> None:
+            put({"type": "alert", "data": event.model_dump(mode="json")})
 
         unsubscribe = engine.listen(push)
+        unsubscribe_alerts = alerts.listen(push_alert) if alerts is not None else None
 
         async def pump() -> None:
             for b in engine.active():
                 await socket.send_json({"type": "bracket", "data": _json(BracketView.of(b))})
             while True:
-                b = await queue.get()
-                await socket.send_json({"type": "bracket", "data": _json(BracketView.of(b))})
+                await socket.send_json(await queue.get())
 
         sender = asyncio.create_task(pump())
         try:
@@ -672,6 +860,8 @@ def create_app(
                 continue
         finally:
             unsubscribe()
+            if unsubscribe_alerts is not None:
+                unsubscribe_alerts()
             sender.cancel()
             await asyncio.gather(sender, return_exceptions=True)
 

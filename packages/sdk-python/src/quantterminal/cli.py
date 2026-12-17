@@ -12,6 +12,7 @@
     quantterminal market LAKE crypto [--from-file coins_markets.json]
     quantterminal market LAKE calendar [--start DATE] [--end DATE]
     (each market command takes --export FILE.parquet to write the table for the web workstation)
+    quantterminal screen LAKE "QUERY" [--timeframe 1d] [--intraday-timeframe 1m] [--explain]
 
 ``KIND`` is a type name (``NormalizedBar``) or a table name (``normalized_bars``). ``--start`` and
 ``--end`` take epoch milliseconds or an ISO-8601 date or time (UTC unless it carries an offset).
@@ -32,7 +33,7 @@ from typing import Any
 
 import duckdb
 
-from . import market
+from . import market, screener
 from .interchange import FORMATS, ExportFormat, check_format
 from .lake import DataLake, Filters, OnConflict
 from .primitives import PrimitiveKind
@@ -126,6 +127,12 @@ def _parser() -> argparse.ArgumentParser:
     )
     data.add_argument("--end", type=_date, default=None, help="calendar end (default: today+60d)")
     data.add_argument("--export", type=Path, help="also write the table to this Parquet file")
+    screen = commands.add_parser("screen", help="run a plain-English screen over the lake")
+    screen.add_argument("lake", type=Path, help="DuckDB lake file")
+    screen.add_argument("query", help='e.g. "coins with RSI < 30 and positive funding"')
+    screen.add_argument("--timeframe", default="1d", help="bars to judge (default: 1d)")
+    screen.add_argument("--intraday-timeframe", default="1m", help="pre-market bars (1m)")
+    screen.add_argument("--explain", action="store_true", help="include the SQL and definitions")
     return parser
 
 
@@ -269,11 +276,32 @@ def _import(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
+def _screen(args: argparse.Namespace) -> dict[str, Any]:
+    options = {"timeframe": args.timeframe, "intraday_timeframe": args.intraday_timeframe}
+    with DataLake(args.lake, read_only=args.lake.exists()) as lake:
+        result = screener.run(lake, args.query, options=options)
+    summary: dict[str, Any] = {
+        "command": "screen",
+        "query": args.query,
+        "rows": result.table.num_rows,
+        "elapsed_ms": round(result.elapsed_ms, 3),
+        "columns": result.plan["columns"],
+        "matches": result.table.to_pylist(),
+    }
+    if args.explain:
+        summary["explain"] = result.plan["explain"]
+        summary["sql"] = result.plan["sql"]
+        summary["params"] = result.params
+    return summary
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
         if args.command == "market":
             summary = _market(args)
+        elif args.command == "screen":
+            summary = _screen(args)
         else:
             summary = _export(args) if args.command == "export" else _import(args)
     except (ValueError, TypeError, KeyError, OSError, duckdb.Error) as error:

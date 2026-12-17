@@ -18,6 +18,7 @@ use pyo3::prelude::*;
 use quant_core::api::{self, Mode};
 use quant_core::backtest::TickInput;
 use quant_core::indicators::{self, BarInput};
+use quant_core::orderflow::{Trades, book::BookUpdates};
 use quant_core::primitives::PrimitiveKind;
 use quant_core::schema;
 use quant_core::validation::validate_json;
@@ -399,6 +400,227 @@ fn seasonals(ts_open_ms: ArrowArray, close: ArrowArray) -> PyResult<String> {
     .map_err(value_error)
 }
 
+/// Trade columns: `[ts_ms, price, size, side]` as float64 arrays (`side` is +1 buy, -1 sell).
+struct Tape {
+    columns: Vec<ArrayRef>,
+}
+
+impl Tape {
+    fn new(columns: Vec<ArrowArray>) -> PyResult<Self> {
+        if columns.len() != 4 {
+            return Err(value_error(format!(
+                "trades: expected [ts_ms, price, size, side], got {} arrays",
+                columns.len()
+            )));
+        }
+        Ok(Self {
+            columns: columns.into_iter().map(array).collect(),
+        })
+    }
+
+    fn trades(&self) -> PyResult<Trades<'_>> {
+        Ok(Trades {
+            ts_ms: values::<Float64Type>("trade ts_ms", &self.columns[0])?,
+            price: values::<Float64Type>("trade price", &self.columns[1])?,
+            size: values::<Float64Type>("trade size", &self.columns[2])?,
+            side: values::<Float64Type>("trade side", &self.columns[3])?,
+        })
+    }
+}
+
+/// Book update columns: `[ts_ms, side, price, size, snapshot]` as float64 arrays.
+struct Book {
+    columns: Vec<ArrayRef>,
+}
+
+impl Book {
+    fn new(columns: Vec<ArrowArray>) -> PyResult<Self> {
+        if columns.len() != 5 {
+            return Err(value_error(format!(
+                "book: expected [ts_ms, side, price, size, snapshot], got {} arrays",
+                columns.len()
+            )));
+        }
+        Ok(Self {
+            columns: columns.into_iter().map(array).collect(),
+        })
+    }
+
+    fn updates(&self) -> PyResult<BookUpdates<'_>> {
+        Ok(BookUpdates {
+            ts_ms: values::<Float64Type>("book ts_ms", &self.columns[0])?,
+            side: values::<Float64Type>("book side", &self.columns[1])?,
+            price: values::<Float64Type>("book price", &self.columns[2])?,
+            size: values::<Float64Type>("book size", &self.columns[3])?,
+            snapshot: values::<Float64Type>("book snapshot", &self.columns[4])?,
+        })
+    }
+}
+
+fn floats(name: &str, data: Option<ArrowArray>) -> PyResult<Vec<f64>> {
+    match data {
+        Some(d) => Ok(values::<Float64Type>(name, &array(d))?.to_vec()),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// Signs trades by the Lee-Ready quote rule, falling back to the tick test:
+/// `{side, rule}` as JSON.
+#[pyfunction]
+#[pyo3(signature = (price, bid=None, ask=None))]
+fn classify_trades(
+    price: ArrowArray,
+    bid: Option<ArrowArray>,
+    ask: Option<ArrowArray>,
+) -> PyResult<String> {
+    let price = array(price);
+    let (bid, ask) = (floats("bid", bid)?, floats("ask", ask)?);
+    api::classify_trades(values::<Float64Type>("price", &price)?, &bid, &ask).map_err(value_error)
+}
+
+/// Best bid and ask prevailing just before each trade time: `{bid, ask}` as JSON.
+#[pyfunction]
+fn prevailing_quotes(
+    book: Vec<ArrowArray>,
+    tick_size: f64,
+    trade_ts_ms: ArrowArray,
+) -> PyResult<String> {
+    let book = Book::new(book)?;
+    let ts = array(trade_ts_ms);
+    api::prevailing_quotes(
+        book.updates()?,
+        tick_size,
+        values::<Float64Type>("trade_ts_ms", &ts)?,
+    )
+    .map_err(value_error)
+}
+
+/// The best `depth` levels of the book at each requested time, as JSON.
+#[pyfunction]
+fn book_snapshots(
+    py: Python<'_>,
+    book: Vec<ArrowArray>,
+    tick_size: f64,
+    at_ms: ArrowArray,
+    depth: usize,
+) -> PyResult<String> {
+    let book = Book::new(book)?;
+    let at = array(at_ms);
+    let (updates, at) = (book.updates()?, values::<Float64Type>("at_ms", &at)?);
+    py.detach(|| api::book_snapshots(updates, tick_size, at, depth))
+        .map_err(value_error)
+}
+
+/// Footprint bars with imbalances and stacked imbalance zones, as JSON.
+#[pyfunction]
+#[pyo3(signature = (trades, tick_size, config_json=""))]
+fn footprint(
+    py: Python<'_>,
+    trades: Vec<ArrowArray>,
+    tick_size: f64,
+    config_json: &str,
+) -> PyResult<String> {
+    let tape = Tape::new(trades)?;
+    let trades = tape.trades()?;
+    py.detach(|| api::footprint(&trades, tick_size, config_json))
+        .map_err(value_error)
+}
+
+/// Volume profile of trades on the tick grid, split by aggressor, as JSON.
+#[pyfunction]
+#[pyo3(signature = (trades, tick_size, row_ticks=1, value_area=0.7))]
+fn trade_profile(
+    trades: Vec<ArrowArray>,
+    tick_size: f64,
+    row_ticks: i64,
+    value_area: f64,
+) -> PyResult<String> {
+    let tape = Tape::new(trades)?;
+    api::trade_profile(&tape.trades()?, tick_size, row_ticks, value_area).map_err(value_error)
+}
+
+/// Cumulative volume delta candles, as JSON.
+#[pyfunction]
+#[pyo3(signature = (trades, timeframe_ms, reset_ms=None))]
+fn delta_bars(
+    trades: Vec<ArrowArray>,
+    timeframe_ms: i64,
+    reset_ms: Option<ArrowArray>,
+) -> PyResult<String> {
+    let tape = Tape::new(trades)?;
+    let resets = floats("reset_ms", reset_ms)?;
+    api::delta_bars(&tape.trades()?, timeframe_ms, &resets).map_err(value_error)
+}
+
+/// Iceberg orders found by replaying book updates and trades, as JSON.
+#[pyfunction]
+#[pyo3(signature = (book, trades, tick_size, config_json=""))]
+fn icebergs(
+    py: Python<'_>,
+    book: Vec<ArrowArray>,
+    trades: Vec<ArrowArray>,
+    tick_size: f64,
+    config_json: &str,
+) -> PyResult<String> {
+    let (book, tape) = (Book::new(book)?, Tape::new(trades)?);
+    let (updates, trades) = (book.updates()?, tape.trades()?);
+    py.detach(|| api::icebergs(updates, &trades, tick_size, config_json))
+        .map_err(value_error)
+}
+
+/// Absorption events in trades, as JSON.
+#[pyfunction]
+#[pyo3(signature = (trades, tick_size, config_json=""))]
+fn absorption(trades: Vec<ArrowArray>, tick_size: f64, config_json: &str) -> PyResult<String> {
+    let tape = Tape::new(trades)?;
+    api::absorption(&tape.trades()?, tick_size, config_json).map_err(value_error)
+}
+
+/// Default footprint, DOM and session settings, as JSON.
+#[pyfunction]
+fn orderflow_defaults() -> String {
+    api::orderflow_defaults()
+}
+
+/// Session VWAP, bands, initial balance, profiles and events, as JSON.
+#[pyfunction]
+#[pyo3(signature = (ts_open_ms, high, low, close, volume, windows_json, config_json=""))]
+#[allow(clippy::too_many_arguments)]
+fn session_analytics(
+    ts_open_ms: ArrowArray,
+    high: ArrowArray,
+    low: ArrowArray,
+    close: ArrowArray,
+    volume: ArrowArray,
+    windows_json: &str,
+    config_json: &str,
+) -> PyResult<String> {
+    let (ts, high, low, close, volume) = (
+        array(ts_open_ms),
+        array(high),
+        array(low),
+        array(close),
+        array(volume),
+    );
+    api::session_analytics(
+        values::<Int64Type>("ts_open_ms", &ts)?,
+        values::<Float64Type>("high", &high)?,
+        values::<Float64Type>("low", &low)?,
+        values::<Float64Type>("close", &close)?,
+        values::<Float64Type>("volume", &volume)?,
+        windows_json,
+        config_json,
+    )
+    .map_err(value_error)
+}
+
+/// Compiles an English screener query to a DuckDB plan, as JSON.
+#[pyfunction]
+#[pyo3(signature = (query, options_json=""))]
+fn screener_compile(query: &str, options_json: &str) -> PyResult<String> {
+    api::screener_compile(query, options_json).map_err(value_error)
+}
+
 #[pymodule]
 fn quantterminal_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(indicator_catalog, module)?)?;
@@ -419,5 +641,16 @@ fn quantterminal_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(deflated_sharpe, module)?)?;
     module.add_function(wrap_pyfunction!(monte_carlo, module)?)?;
     module.add_function(wrap_pyfunction!(seasonals, module)?)?;
+    module.add_function(wrap_pyfunction!(classify_trades, module)?)?;
+    module.add_function(wrap_pyfunction!(prevailing_quotes, module)?)?;
+    module.add_function(wrap_pyfunction!(book_snapshots, module)?)?;
+    module.add_function(wrap_pyfunction!(footprint, module)?)?;
+    module.add_function(wrap_pyfunction!(trade_profile, module)?)?;
+    module.add_function(wrap_pyfunction!(delta_bars, module)?)?;
+    module.add_function(wrap_pyfunction!(icebergs, module)?)?;
+    module.add_function(wrap_pyfunction!(absorption, module)?)?;
+    module.add_function(wrap_pyfunction!(orderflow_defaults, module)?)?;
+    module.add_function(wrap_pyfunction!(session_analytics, module)?)?;
+    module.add_function(wrap_pyfunction!(screener_compile, module)?)?;
     Ok(())
 }

@@ -114,4 +114,18 @@ quantterminal market lake.duckdb crypto --from-file coins.json
 quantterminal market lake.duckdb calendar --start 2026-01-01 --end 2026-12-31 --export calendar.parquet
 ```
 
+## Order flow, sessions and the screener
+
+`quantterminal.orderflow` stores level-2 book updates and footprint cells
+(`schemas/duckdb/003_orderflow.sql`) and runs the core's order flow over stored ticks: Lee-Ready
+classification, book snapshots, footprints with imbalances and stacked zones, delta bars,
+icebergs and absorption. `quantterminal.sessions` expands session templates (built-in or your
+own, in any IANA zone) to UTC windows for the core's session VWAP, bands, initial balance and
+profiles. `quantterminal.screener` compiles plain English to one parameterized DuckDB query:
+
+```bash
+quantterminal screen lake.duckdb "coins with volume spike > 3x 30-day average, RSI < 30, and positive funding"
+quantterminal screen lake.duckdb "US small-caps gapping up > 2% with pre-market volume > 500k" --explain
+```
+
 Run the tests from the repository root with `uv run pytest packages/sdk-python`.

@@ -5,7 +5,8 @@
 #   QT_SKIP_E2E=1 bash scripts/verify.sh   # skip Playwright (no Chrome available)
 #
 # Gates: rustfmt, clippy (-D warnings), cargo check --release, cargo test, wasm32 build check,
-# indicator and quant-check reference fixtures reproducible from TA-Lib / NumPy / SciPy, ruff, mypy --strict, pytest (incl. the
+# indicator, quant-check and order flow reference fixtures reproducible from TA-Lib / NumPy /
+# SciPy / plain Python, ruff, mypy --strict, pytest (incl. the
 # PyO3 indicator engine against the references, Rust<->DuckDB Parquet and TypeScript<->Python
 # interchange round trips), wasm-bindgen build, napi-rs addon build, tsc --noEmit, vitest (incl.
 # WASM and native-addon parity with the references and with each other, and the TypeScript
@@ -42,7 +43,8 @@ cargo check -p quant-core --target wasm32-unknown-unknown --no-default-features 
 step "Reference fixtures: regenerate and require no diff"
 uv run --quiet scripts/reference/indicator_fixtures.py
 uv run --quiet scripts/reference/quant_fixtures.py
-git diff --exit-code -- fixtures/indicators fixtures/quant
+uv run --quiet scripts/reference/orderflow_fixtures.py
+git diff --exit-code -- fixtures/indicators fixtures/quant fixtures/orderflow
 
 step "Python: sync"
 uv sync --frozen

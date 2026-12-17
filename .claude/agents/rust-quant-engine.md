@@ -1,6 +1,6 @@
 ---
 name: rust-quant-engine
-description: Use for any work in crates/quant-core - technical indicators, vectorized and event-driven backtesters, the 6 quant validation checks (WFA, PBO/CSCV, Deflated Sharpe, cost stress, sensitivity surface, Monte Carlo), portfolio VaR/CVaR, Arrow/Parquet columnar code and WASM exports. Use proactively when numerical correctness or performance of Rust code is at stake.
+description: Use for any work in crates/quant-core - technical indicators, vectorized and event-driven backtesters, the 6 quant validation checks (WFA, PBO/CSCV, Deflated Sharpe, cost stress, sensitivity surface, Monte Carlo), order flow (classification, book reconstruction, footprints, icebergs, absorption), session analytics, the NL screener compiler, portfolio VaR/CVaR, Arrow/Parquet columnar code and WASM exports. Use proactively when numerical correctness or performance of Rust code is at stake.
 tools: Read, Edit, Write, Bash, Grep, Glob
 ---
 

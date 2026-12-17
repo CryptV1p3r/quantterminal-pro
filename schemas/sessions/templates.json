@@ -1,0 +1,13 @@
+{
+  "description": "Built-in session templates. A template opens at `start` local time in `time_zone` on each ISO weekday in `weekdays` (1 = Monday) and closes at `end` local time `days` days later. Both SDKs carry these exact templates and their tests compare them with this file. Local times that do not exist (spring forward) move forward by the gap; repeated local times (fall back) take the first occurrence.",
+  "templates": [
+    {"id": "asian_range", "name": "Asian Range", "time_zone": "America/New_York", "start": "20:00", "end": "00:00", "days": 1, "weekdays": [1, 2, 3, 4, 7], "color": "#f59e0b"},
+    {"id": "london", "name": "London", "time_zone": "Europe/London", "start": "08:00", "end": "16:30", "days": 0, "weekdays": [1, 2, 3, 4, 5], "color": "#3b82f6"},
+    {"id": "london_ny_overlap", "name": "London/NY Overlap", "time_zone": "America/New_York", "start": "08:00", "end": "12:00", "days": 0, "weekdays": [1, 2, 3, 4, 5], "color": "#a855f7"},
+    {"id": "us_premarket", "name": "US Pre-Market", "time_zone": "America/New_York", "start": "04:00", "end": "09:30", "days": 0, "weekdays": [1, 2, 3, 4, 5], "color": "#64748b"},
+    {"id": "us_regular", "name": "US Regular Hours", "time_zone": "America/New_York", "start": "09:30", "end": "16:00", "days": 0, "weekdays": [1, 2, 3, 4, 5], "color": "#22c55e"},
+    {"id": "cme_overnight", "name": "CME Overnight", "time_zone": "America/Chicago", "start": "17:00", "end": "08:30", "days": 1, "weekdays": [1, 2, 3, 4, 7], "color": "#06b6d4"},
+    {"id": "tokyo", "name": "Tokyo", "time_zone": "Asia/Tokyo", "start": "09:00", "end": "15:00", "days": 0, "weekdays": [1, 2, 3, 4, 5], "color": "#ef4444"},
+    {"id": "weekend_crypto", "name": "Weekend Crypto", "time_zone": "UTC", "start": "00:00", "end": "00:00", "days": 2, "weekdays": [6], "color": "#eab308"}
+  ]
+}

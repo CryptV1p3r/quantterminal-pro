@@ -109,6 +109,9 @@ importers:
       '@duckdb/node-api':
         specifier: 2.0.1-r.1
         version: 2.0.1-r.1
+      '@quantterminal/quant-node':
+        specifier: workspace:*
+        version: link:../quant-node
       '@types/node':
         specifier: ^26.6.11
         version: 26.6.11
