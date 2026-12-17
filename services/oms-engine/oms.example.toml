@@ -74,3 +74,29 @@ live_actions = false                  # smart alerts send armed brackets to simu
 # vapid_key_file = "~/.quantterminal/vapid.pem"  # quantterminal-oms --vapid-keygen PATH
 # subject = "mailto:ops@example.com"  # a contact the push services can reach (RFC 8292)
 # ttl_s = 86400
+
+# Phase 6: each table is on by default; `enabled = false` turns one off. The ledger, audit badges
+# and track records are signed with server.attestation_key_file (default: oms-attest.pem beside
+# the database, created mode 600; clients only ever see its public key).
+[collab]                              # multiplayer chart rooms, workspaces, WebRTC signaling
+workspace_max_age_s = 86400           # offline paper orders older than this expire on reconnect
+
+[social]                              # accountability ledger of VerifiedSignal calls
+max_fill_age_s = 60                   # a call must be published within this of its entry fill
+lake = "~/.quantterminal/lake.duckdb" # recent bars for the pump-and-dump screen (optional)
+market_timeframe = "1h"
+
+[marketplace]                         # sandboxed creator modules with six-check audit badges
+audit_symbol = "BTC-USDT"             # default audit series in the [graduation] lake
+audit_venue = "binance"
+audit_timeframe = "1d"
+min_paper_trades = 5                  # paper record before a strategy is promoted to live
+min_paper_days = 14
+max_paper_drawdown = 0.25
+dispute_window_days = 30
+
+[copy]                                # copy trading of marketplace strategies
+mark_every_s = 1.0                    # how often copies are marked for drawdown breakers
+
+[track_records]                       # read-only verification of live accounts
+flex_attempts = 10

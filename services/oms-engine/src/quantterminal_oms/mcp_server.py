@@ -358,7 +358,9 @@ def build_server(
 
 
 def main(argv: list[str] | None = None) -> int:
-    """``quantterminal-oms-mcp``: serve the OMS tools over stdio."""
+    """``quantterminal-oms-mcp``: serve the OMS tools over stdio, or over streamable HTTP on a
+    loopback port with ``--http PORT`` (paper venues only there: ``--allow-live`` needs stdio,
+    where only the MCP client that started the server can call it)."""
     parser = argparse.ArgumentParser(
         prog="quantterminal-oms-mcp", description="QuantTerminal Pro OMS tools for MCP clients"
     )
@@ -368,12 +370,24 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="let tools place or arm brackets on venues that are not simulated",
     )
+    parser.add_argument(
+        "--http",
+        type=int,
+        metavar="PORT",
+        help="serve streamable HTTP on 127.0.0.1:PORT/mcp instead of stdio",
+    )
     args = parser.parse_args(argv)
+    if args.http is not None and args.allow_live:
+        parser.error("--allow-live is only available over stdio")
     try:
         token = read_token()
     except (OSError, ValueError) as error:
         parser.error(str(error))
-    build_server(args.url, token, allow_live=args.allow_live).run("stdio")
+    server = build_server(args.url, token, allow_live=args.allow_live)
+    if args.http is None:
+        server.run("stdio")
+    else:
+        server.run("streamable-http", host="127.0.0.1", port=args.http)
     return 0
 
 

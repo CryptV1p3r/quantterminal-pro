@@ -31,7 +31,7 @@ from typing import Any, Literal
 import pyarrow as pa
 from pydantic import BaseModel, ConfigDict
 
-from quantterminal import quant
+from quantterminal import quant, sandbox
 
 YEAR_MS = 365.25 * 86_400_000
 DAY_MS = 86_400_000
@@ -88,6 +88,8 @@ class GraduationRecord(BaseModel):
     data: DataProvenance | None
     spec: dict[str, Any] | None
     report: dict[str, Any] | None
+    module_hash: str | None = None
+    """Set for a marketplace strategy module (its SHA-256 is the strategy hash)."""
 
     def summary(self) -> dict[str, Any]:
         """The record without the specification and report."""
@@ -331,6 +333,62 @@ class GraduationLock:
             ),
             spec=json.loads(info["canonical"]),
             report=report,
+        )
+        return self._save(record)
+
+    async def graduate_module(
+        self,
+        module: bytes,
+        bars: pa.Table,
+        *,
+        symbol: str | None,
+        venue: str | None,
+        timeframe: str | None,
+        now: int,
+    ) -> GraduationRecord:
+        """Validates a marketplace strategy module in the WebAssembly sandbox (the same six
+        checks, gates and costs as a specification) and records the outcome."""
+        try:
+            info = sandbox.inspect(module)
+        except ValueError as e:
+            raise GraduationInputError(str(e)) from e
+        if info["manifest"]["kind"] != "strategy":
+            raise GraduationInputError("only strategy modules graduate")
+        if bars.num_rows < self.settings.min_bars:
+            raise GraduationInputError(
+                f"{bars.num_rows} bars; graduation needs at least {self.settings.min_bars}"
+            )
+        ts = _epoch_ms(bars)
+        ppy = periods_per_year(ts)
+        config = self.validation_config(ppy, venue)
+        try:
+            report = await asyncio.to_thread(sandbox.validate, module, bars, config)
+        except ValueError as e:
+            raise GraduationInputError(str(e)) from e
+        if report["strategy_hash"] != info["module_hash"]:
+            raise RuntimeError("the validation report names another module")
+        max_age = self.settings.max_age_days
+        record = GraduationRecord(
+            strategy_hash=info["module_hash"],
+            strategy_name=str(report["strategy_name"]),
+            status="PASSED" if report["passed"] else "FAILED",
+            failed=list(report["failed"]),
+            created_at=now,
+            expires_at=None if max_age is None else now + int(max_age * DAY_MS),
+            data=DataProvenance(
+                source="lake",
+                symbol=symbol,
+                venue=venue,
+                timeframe=timeframe,
+                bars=bars.num_rows,
+                first_ts=ts[0],
+                last_ts=ts[-1],
+                periods_per_year=ppy,
+                sha256=fingerprint(bars),
+            ),
+            spec=None,
+            report=report,
+            module_hash=info["module_hash"],
         )
         return self._save(record)
 
