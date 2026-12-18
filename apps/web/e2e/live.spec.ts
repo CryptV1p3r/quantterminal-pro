@@ -227,3 +227,39 @@ test('live Binance feed: backfill, ticking candles, bar closes, lake persistence
   await expect(page.getByTestId('status')).toContainText('BTCUSDT@binance 1m');
   replay.stop();
 });
+
+test('the live controls and badge follow the active chart', async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize({ width: 1600, height: 1000 });
+  const replay = new Replay();
+  await replay.install(page);
+  // Hyperliquid answers nothing here: a chart on it can connect but never goes live.
+  await page.route('https://api.hyperliquid.xyz/**', (route: Route) => route.fulfill({ status: 503, headers: CORS, body: '{}' }));
+  await page.routeWebSocket(/^wss:\/\/api\.hyperliquid\.xyz/, (ws) => {
+    void ws.close({ code: 1013, reason: 'try again later' }).catch(() => undefined);
+  });
+  await page.goto('/');
+  await expect(page.getByTestId('lake-status')).toContainText('Lake:', { timeout: 60_000 });
+
+  const badge = page.getByTestId('live-badge');
+  const venue = page.getByTestId('live-venue');
+  const symbol = page.getByTestId('live-symbol');
+  await page.getByTestId('live-toggle').click();
+  await expect(badge).toHaveAttribute('data-state', 'live', { timeout: 30_000 });
+  await expect(venue).toHaveValue('binance');
+
+  // Picking Hyperliquid moves the active chart there; that venue cannot connect, so the badge leaves Live.
+  await venue.selectOption('hyperliquid');
+  await expect(symbol).toHaveValue('BTC');
+  await expect(badge).toHaveAttribute('data-state', /^(connecting|reconnecting)$/, { timeout: 15_000 });
+
+  // The chart's own symbol picker goes back to Binance, which still streams: the live controls
+  // follow the chart (they once kept saying Hyperliquid, and the badge stayed yellow).
+  await page.getByTestId('symbol-select').selectOption('BTCUSDT@binance');
+  await expect(venue).toHaveValue('binance');
+  await expect(symbol).toHaveValue('BTCUSDT');
+  await expect(page.getByTestId('live-timeframe')).toHaveValue('1m');
+  await expect(badge).toHaveAttribute('data-state', 'live', { timeout: 20_000 });
+  await expect(page.getByTestId('live-latency')).toHaveText(/^\d+ ms$/);
+  replay.stop();
+});

@@ -43,6 +43,7 @@ import type { BarSource } from './risk/portfolio.ts';
 import { ScreenerPanel } from './screener/ScreenerPanel.tsx';
 import { useScreenerAlerts } from './screener/useScreenerAlerts.ts';
 import { useReplay } from './replay/useReplay.ts';
+import type { LiveChart } from './live/controls.ts';
 import { LiveBar } from './live/LiveBar.tsx';
 import { liveMarketOf, loadSettings, saveSettings, type LiveSettings } from './live/markets.ts';
 import { useLiveFeed } from './live/useLiveFeed.ts';
@@ -325,6 +326,9 @@ export function App() {
   // Live series: every visible pane on a live venue, plus the order flow market's book.
   const shownPanes = useMemo(() => visiblePanes(workspace), [workspace.panes, workspace.layoutId]);
   const activeLiveMarket = liveMarketOf(shownPanes[workspace.active]?.instrument);
+  // What the live controls describe: the active chart's market in the timeframe the feed streams for it.
+  const activeLiveChart: LiveChart | null =
+    activeLiveMarket === null ? null : { ...activeLiveMarket, timeframe: shownPanes[workspace.active]?.timeframe ?? liveSettings.timeframe };
   // The active live market keeps a rolling tape (trades, best bid/ask); its depth streams while the order flow panel is open.
   const tapeMarket = liveSettings.enabled && activeLiveMarket !== null ? `${activeLiveMarket.symbol}@${activeLiveMarket.venue}` : null;
   const recordBook = tapeMarket !== null && panel === 'orderflow';
@@ -715,6 +719,7 @@ export function App() {
           onSettings={setLiveSettings}
           onShow={(venue, symbol, timeframe) => dispatch({ type: 'series', pane: workspace.active, instrument: `${symbol}@${venue}`, timeframe })}
           status={feed.status}
+          chart={activeLiveChart}
           online={feed.online}
           error={feed.error}
           tap={feed.tap}
