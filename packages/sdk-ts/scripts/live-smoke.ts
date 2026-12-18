@@ -5,7 +5,11 @@
  *   pnpm --filter @quantterminal/sdk live:smoke [--venue binance|hyperliquid|both]
  *       [--symbol BTCUSDT] [--coin BTC] [--timeframe 1m] [--seconds 70] [--record DIR]
  *
- * Checks, per venue: the initial REST page (1,000 bars on Binance), backward paging, trades,
+ * `--coin xyz:SP500` (or `xyz:XYZ100`) streams a builder-dex perp, here Trade[XYZ]'s S&P 500
+ * (or Nasdaq-100) perp.
+ *
+ * Checks, per venue: the market list (`fetchLiveMarkets`, listing the streamed symbol), the
+ * initial REST page (1,000 bars on Binance), backward paging, trades,
  * a ticking forming bar, a book, a measured latency, and the keepalive (Binance: at least one
  * protocol ping answered with an echoing pong, the server pings every 20 s; Hyperliquid: the
  * application ping's round trip, sent every 50 s). `--record DIR` writes every frame as
@@ -22,6 +26,7 @@ import type { SocketFactory } from '../src/live/connection.ts';
 import { LiveHub, liveKey, type LiveVenueStatus } from '../src/live/hub.ts';
 import { nodeFetch, nodeSocketFactory } from '../src/live/node.ts';
 import type { LiveVenue } from '../src/live/types.ts';
+import { fetchLiveMarkets } from '../src/live/universe.ts';
 
 interface Options {
   venues: LiveVenue[];
@@ -73,6 +78,10 @@ async function main(): Promise<number> {
   const proxy = process.env['HTTPS_PROXY'] ?? process.env['https_proxy'];
   const agent = proxy === undefined || proxy === '' ? undefined : new HttpsProxyAgent(proxy);
   const tallies: Record<LiveVenue, VenueTally> = { binance: tally(), hyperliquid: tally() };
+  const listed: Record<LiveVenue, { count: number; has: boolean; error: string | null }> = {
+    binance: { count: 0, has: false, error: null },
+    hyperliquid: { count: 0, has: false, error: null },
+  };
   const recorded: Record<LiveVenue, string[]> = { binance: [], hyperliquid: [] };
   const restLog: Record<LiveVenue, unknown[]> = { binance: [], hyperliquid: [] };
   const venueOfUrl = (url: string): LiveVenue => (url.includes('hyperliquid') ? 'hyperliquid' : 'binance');
@@ -140,6 +149,14 @@ async function main(): Promise<number> {
     },
   );
 
+  for (const venue of options.venues) {
+    try {
+      const markets = await fetchLiveMarkets(venue, { fetch: fetcher });
+      listed[venue] = { count: markets.length, has: markets.some((m) => m.symbol === symbolOf(venue)), error: null };
+    } catch (error) {
+      listed[venue].error = (error as Error).message;
+    }
+  }
   hub.setWants(options.venues.map((venue) => ({ venue, symbol: symbolOf(venue), timeframes: [options.timeframe], book: true })));
   const started = Date.now();
   const tick = setInterval(() => {
@@ -169,7 +186,7 @@ async function main(): Promise<number> {
   if (options.record !== null) {
     mkdirSync(options.record, { recursive: true });
     for (const venue of options.venues) {
-      const name = `${venue}-${symbolOf(venue).toLowerCase()}-recorded`;
+      const name = `${venue}-${symbolOf(venue).toLowerCase().replace(':', '-')}-recorded`;
       writeFileSync(join(options.record, `${name}.jsonl`), recorded[venue].join('\n') + '\n');
       writeFileSync(join(options.record, `${name}-rest.json`), JSON.stringify(restLog[venue], null, 1) + '\n');
     }
@@ -182,6 +199,8 @@ async function main(): Promise<number> {
     const add = (check: string, ok: boolean, detail: string | number): void => {
       checks.push({ venue, check, ok, detail: String(detail) });
     };
+    const l = listed[venue];
+    add('market list names the symbol', l.error === null && l.has, l.error ?? `${l.count} markets, ${symbolOf(venue)} ${l.has ? 'listed' : 'missing'}`);
     add('initial backfill', venue === 'binance' ? t.initialBars === 1000 : t.initialBars > 0, t.initialBars);
     add('older page', t.olderBars > 0, t.olderBars);
     add('trades', t.trades > 0, t.trades);

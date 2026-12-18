@@ -1,4 +1,4 @@
-/** Market lists: Binance exchange information and 24 h tickers, Hyperliquid perps, checked against the Decimal reading in `fixtures/live/markets.json`. */
+/** Market lists: Binance exchange information and 24 h tickers, Hyperliquid perps on every perp dex, checked against the Decimal reading in `fixtures/live/markets.json`. */
 
 import { describe, expect, it } from 'vitest';
 import { HttpError, RateLimitedError, type FetchLike } from '../src/live/backfill.ts';
@@ -11,6 +11,7 @@ import {
   parseBinanceExchangeInfo,
   parseBinanceTickers24h,
   parseHyperliquidMarkets,
+  parseHyperliquidSpotTokens,
   type LiveMarketInfo,
 } from '../src/live/universe.ts';
 import { fixtureJson } from './live-helpers.ts';
@@ -19,6 +20,7 @@ interface TruthRow {
   symbol: string;
   base: string;
   quote: string;
+  dex?: string | null;
   price: number;
   change_pct: number | null;
   quote_volume: number;
@@ -29,7 +31,7 @@ interface TruthRow {
 }
 interface Markets {
   binance: { exchange_info: { symbols: { symbol: string; status: string; isSpotTradingAllowed: boolean }[] }; tickers_24h: { symbol: string }[] };
-  hyperliquid: { meta_and_asset_ctxs: unknown };
+  hyperliquid: { all_perp_metas: unknown[]; spot_meta_and_asset_ctxs: unknown };
   truth: { binance: TruthRow[]; hyperliquid: TruthRow[] };
 }
 
@@ -48,7 +50,7 @@ function matches(markets: LiveMarketInfo[], truth: TruthRow[]): void {
   expect(markets.map((m) => m.symbol)).toEqual(truth.map((t) => t.symbol));
   markets.forEach((m, i) => {
     const t = truth[i] as TruthRow;
-    expect([m.base, m.quote]).toEqual([t.base, t.quote]);
+    expect([m.base, m.quote, m.dex]).toEqual([t.base, t.quote, t.dex ?? null]);
     close(m.price, t.price);
     close(m.changePct, t.change_pct);
     close(m.quoteVolume, t.quote_volume);
@@ -104,31 +106,71 @@ describe('Binance spot markets', () => {
 });
 
 describe('Hyperliquid perps', () => {
-  it('lists every listed coin with mark, 24 h change, volume, funding and open interest', () => {
-    matches(parseHyperliquidMarkets(M.hyperliquid.meta_and_asset_ctxs), M.truth.hyperliquid);
+  const tokens = () => parseHyperliquidSpotTokens(M.hyperliquid.spot_meta_and_asset_ctxs);
+  const markets = () => parseHyperliquidMarkets(M.hyperliquid.all_perp_metas, tokens());
+
+  it('lists every listed coin of every perp dex with mark, 24 h change, volume, funding and open interest', () => {
+    matches(markets(), M.truth.hyperliquid);
+  });
+
+  it('lists the S&P 500 and Nasdaq-100 perps of the xyz builder dex under their full names', () => {
+    const byName = new Map(markets().map((m) => [m.symbol, m]));
+    for (const name of ['xyz:SP500', 'xyz:XYZ100']) {
+      expect(byName.get(name)).toMatchObject({ venue: 'hyperliquid', dex: 'xyz', base: name.slice(4), quote: 'USDC' });
+    }
+    expect(byName.get('BTC')?.dex).toBeNull();
   });
 
   it('leaves delisted coins out and keeps a coin without a previous day price', () => {
-    const markets = parseHyperliquidMarkets(M.hyperliquid.meta_and_asset_ctxs);
-    expect(markets.some((m) => m.symbol === 'LUNA')).toBe(false);
-    expect(markets.find((m) => m.symbol === 'NEW')?.changePct).toBeNull();
-    expect(markets.find((m) => m.symbol === 'kPEPE')?.quote).toBe('USDC');
+    const list = markets();
+    for (const gone of ['LUNA', 'xyz:OLD']) expect(list.some((m) => m.symbol === gone)).toBe(false);
+    expect(list.find((m) => m.symbol === 'NEW')?.changePct).toBeNull();
+    expect(list.find((m) => m.symbol === 'kPEPE')?.quote).toBe('USDC');
   });
 
-  it('rejects contexts that do not line up with the universe', () => {
-    const [meta, ctxs] = M.hyperliquid.meta_and_asset_ctxs as [unknown, unknown[]];
-    expect(() => parseHyperliquidMarkets([meta, ctxs.slice(1)])).toThrow(/asset contexts/);
-    expect(() => parseHyperliquidMarkets({})).toThrow(LiveParseError);
+  it('prices collateral tokens through their USDC pair, and has no dollar volume without one', () => {
+    const t = tokens();
+    expect(t.get(0)).toEqual({ name: 'USDC', usd: 1 });
+    expect(t.get(2)).toEqual({ name: 'USDH', usd: 0.9996 });
+    // HFUN has no mid price: the mark stands in. ABCD trades against USDH only.
+    expect(t.get(3)).toEqual({ name: 'HFUN', usd: 21.5 });
+    expect(t.get(7)).toEqual({ name: 'ABCD', usd: null });
+    const list = markets();
+    expect(list.find((m) => m.symbol === 'flx:OIL')?.quote).toBe('USDH');
+    const test = list.find((m) => m.symbol === 'abc:TEST');
+    expect([test?.volumeUsd, test?.openInterestUsd]).toEqual([null, null]);
+    expect(list.at(-1)?.symbol).toBe('abc:TEST');
   });
 
-  it('posts metaAndAssetCtxs to the info endpoint', async () => {
+  it('rejects dexes that do not line up', () => {
+    const dexes = M.hyperliquid.all_perp_metas as [Record<string, unknown>, unknown[]][];
+    const [meta, ctxs] = dexes[0] as [Record<string, unknown>, unknown[]];
+    const xyz = dexes[1] as [Record<string, unknown>, unknown[]];
+    const t = tokens();
+    expect(() => parseHyperliquidMarkets([[meta, ctxs.slice(1)]], t)).toThrow(/asset contexts/);
+    expect(() => parseHyperliquidMarkets({}, t)).toThrow(LiveParseError);
+    expect(() => parseHyperliquidMarkets([], t)).toThrow(LiveParseError);
+    // The first dex has no prefix, a builder dex one prefix, and no dex appears twice.
+    expect(() => parseHyperliquidMarkets([xyz], t)).toThrow(/dex prefixes/);
+    expect(() => parseHyperliquidMarkets([dexes[0], [meta, ctxs]], t)).toThrow(/dex prefixes/);
+    expect(() => parseHyperliquidMarkets([dexes[0], xyz, xyz], t)).toThrow(/dex prefixes/);
+    const mixed = { ...xyz[0], universe: [...(xyz[0].universe as unknown[]).slice(0, 1), { name: 'flx:OIL', maxLeverage: 10 }] };
+    expect(() => parseHyperliquidMarkets([dexes[0], [mixed, xyz[1].slice(0, 2)]], t)).toThrow(/dex prefixes/);
+    expect(() => parseHyperliquidMarkets([dexes[0], [{ ...xyz[0], collateralToken: 99 }, xyz[1]]], t)).toThrow(/spot token 99/);
+    expect(() => parseHyperliquidSpotTokens([{ tokens: [], universe: [{ name: '@1', tokens: [1, 0] }] }, []])).toThrow(/spot pairs/);
+  });
+
+  it('posts allPerpMetas and spotMetaAndAssetCtxs to the info endpoint', async () => {
     const calls: { url: string; body: string | undefined; method: string | undefined }[] = [];
     const fetcher: FetchLike = (url, init) => {
       calls.push({ url, body: init?.body, method: init?.method });
-      return Promise.resolve(response(M.hyperliquid.meta_and_asset_ctxs));
+      return Promise.resolve(response(init?.body?.includes('spotMetaAndAssetCtxs') === true ? M.hyperliquid.spot_meta_and_asset_ctxs : M.hyperliquid.all_perp_metas));
     };
-    const markets = await fetchLiveMarkets('hyperliquid', { fetch: fetcher, base: 'https://info.example/info' });
-    expect(calls).toEqual([{ url: 'https://info.example/info', body: '{"type":"metaAndAssetCtxs"}', method: 'POST' }]);
-    expect(markets.map((m) => m.symbol)).toEqual(M.truth.hyperliquid.map((t) => t.symbol));
+    const list = await fetchLiveMarkets('hyperliquid', { fetch: fetcher, base: 'https://info.example/info' });
+    expect(calls.sort((a, b) => ((a.body ?? '') < (b.body ?? '') ? -1 : 1))).toEqual([
+      { url: 'https://info.example/info', body: '{"type":"allPerpMetas"}', method: 'POST' },
+      { url: 'https://info.example/info', body: '{"type":"spotMetaAndAssetCtxs"}', method: 'POST' },
+    ]);
+    expect(list.map((m) => m.symbol)).toEqual(M.truth.hyperliquid.map((t) => t.symbol));
   });
 });

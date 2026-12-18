@@ -201,8 +201,13 @@ async function main(): Promise<void> {
   } finally {
     await stopDriver(driver);
     // WebKit's helper processes can still be flushing the profile for a moment after the driver
-    // exits (ENOTEMPTY); rmSync retries those with a growing delay.
-    rmSync(dataDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+    // exits (ENOTEMPTY); rmSync retries those with a growing delay. A profile that still cannot
+    // be removed is a leftover temp directory, not a failed check, so it is reported and kept.
+    try {
+      rmSync(dataDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+    } catch (e) {
+      console.warn(`left the throwaway WebKit profile at ${dataDir}: ${String(e)}`);
+    }
   }
 }
 

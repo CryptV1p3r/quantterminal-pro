@@ -16,6 +16,8 @@ Configuration::
 
     [live]                                # needs the [alerts] lake, which it writes
     markets = ["binance:BTCUSDT:1m,5m", "hyperliquid:BTC:1m"]   # streamed even without alerts
+    # Builder-dex perps keep their prefix: "hyperliquid:xyz:SP500:1m" (S&P 500),
+    # "hyperliquid:xyz:XYZ100:1m" (Nasdaq-100)
     follow_alerts = true
     backfill_bars = 1000                  # closed bars loaded per series on start
     refresh_s = 5
@@ -68,7 +70,8 @@ class LiveSettings:
 
 
 def parse_market(text: str) -> lv.LiveMarket:
-    """``"binance:BTCUSDT:1m,5m"`` or ``"hyperliquid:BTC:1m"``."""
+    """``"binance:BTCUSDT:1m,5m"``, ``"hyperliquid:BTC:1m"`` or a builder-dex coin,
+    ``"hyperliquid:xyz:SP500:1m"``."""
     venue, _, rest = text.strip().partition(":")
     if venue not in lv.LIVE_VENUES or not rest:
         venues = ", ".join(lv.LIVE_VENUES)

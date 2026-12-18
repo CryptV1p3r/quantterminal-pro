@@ -168,6 +168,18 @@ async def test_a_live_bar_fires_an_armed_alert_into_a_paper_bracket(
     smart.close()
 
 
+def test_market_specs_take_builder_dex_coins() -> None:
+    assert parse_market("hyperliquid:xyz:SP500:1m,5m") == lv.LiveMarket(
+        "hyperliquid", "xyz:SP500", ("1m", "5m")
+    )
+    assert parse_market("hyperliquid:xyz:XYZ100") == lv.LiveMarket(
+        "hyperliquid", "xyz:XYZ100", ("1m",)
+    )
+    assert parse_market("hyperliquid:BTC:1h") == lv.LiveMarket("hyperliquid", "BTC", ("1h",))
+    with pytest.raises(ValueError, match="symbol"):
+        parse_market("hyperliquid:XYZ:SP500:1m")
+
+
 async def test_the_market_list_follows_enabled_alerts_on_live_venues(
     tmp_path: Path, lake_path: Path
 ) -> None:
@@ -185,12 +197,19 @@ async def test_the_market_list_follows_enabled_alerts_on_live_venues(
     hl = smart.create("BTC closes above 100k", symbol="BTC", venue="hyperliquid", timeframe="1m")
     smart.create("BTC closes above 100k", symbol="BTC-USDT", venue="binance", timeframe="1m")
     smart.create("BTC closes above 100k", symbol="BTC", venue="coinbase", timeframe="1m")
-    await until(lambda: bool(feeds[0].changes))
-    assert feeds[0].markets == [fixed, lv.LiveMarket("hyperliquid", "BTC", ("1m",))]
+    # Trade[XYZ]'s S&P 500 perp on a Hyperliquid builder dex: its coin carries the dex prefix.
+    spx = smart.create("closes above 7000", symbol="xyz:SP500", venue="hyperliquid", timeframe="5m")
+    await until(lambda: len(feeds[0].markets) == 3)
+    assert feeds[0].markets == [
+        fixed,
+        lv.LiveMarket("hyperliquid", "BTC", ("1m",)),
+        lv.LiveMarket("hyperliquid", "xyz:SP500", ("5m",)),
+    ]
     status = feeder.status()
     assert len(status["skipped_alerts"]) == 1
     assert "not a binance symbol" in status["skipped_alerts"][0]
     smart.update(hl.alert_id, {"enabled": False})
+    smart.update(spx.alert_id, {"enabled": False})
     await until(lambda: feeds[0].markets == [fixed])
     await feeder.stop()
     smart.close()

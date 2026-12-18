@@ -34,10 +34,21 @@ const FRAMES = readFileSync(new URL('binance-btcusdt.jsonl', FIXTURES), 'utf8')
   .map((l) => JSON.parse(l) as Frame);
 interface MarketsFixture {
   binance: { exchange_info: unknown; tickers_24h: unknown };
-  hyperliquid: { meta_and_asset_ctxs: unknown };
-  truth: Record<'binance' | 'hyperliquid', { symbol: string; base: string; quote: string }[]>;
+  hyperliquid: { all_perp_metas: unknown; spot_meta_and_asset_ctxs: unknown };
+  truth: Record<'binance' | 'hyperliquid', { symbol: string; base: string; quote: string; dex?: string | null }[]>;
 }
 const MARKETS = JSON.parse(readFileSync(new URL('markets.json', FIXTURES), 'utf8')) as MarketsFixture;
+interface CandleRow {
+  t: number;
+  T: number;
+  s: string;
+  [field: string]: unknown;
+}
+const HL_REST = JSON.parse(readFileSync(new URL('hyperliquid-btc-rest.json', FIXTURES), 'utf8')) as { sent_ms: number; recv_ms: number; rows: CandleRow[] };
+const HL_FRAMES = readFileSync(new URL('hyperliquid-btc.jsonl', FIXTURES), 'utf8')
+  .split('\n')
+  .filter((l) => l.trim() !== '')
+  .map((l) => JSON.parse(l) as Frame);
 /** The fixture's REST snapshot time: the replay clock's zero. */
 const T0 = REST['1m'].sent_ms;
 const CORS = { 'access-control-allow-origin': '*', 'content-type': 'application/json' };
@@ -133,6 +144,97 @@ class Replay {
       s.open = false;
       void s.route.close({ code: 1006, reason: 'network blip' }).catch(() => undefined);
     }
+  }
+
+  stop(): void {
+    if (this.timer !== null) clearTimeout(this.timer);
+  }
+}
+
+/** Answers a Hyperliquid info request: the market lists, and `candles` for `candleSnapshot`. */
+function hyperliquidInfo(route: Route, candles: (req: { coin: string; interval: string; startTime: number; endTime: number }) => unknown[] = () => []): Promise<void> {
+  if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { ...CORS, 'access-control-allow-headers': 'content-type' } });
+  const body = JSON.parse(route.request().postData() ?? '{}') as { type?: string; req?: { coin: string; interval: string; startTime: number; endTime: number } };
+  if (body.type === 'allPerpMetas') return route.fulfill({ headers: CORS, body: JSON.stringify(MARKETS.hyperliquid.all_perp_metas) });
+  if (body.type === 'spotMetaAndAssetCtxs') return route.fulfill({ headers: CORS, body: JSON.stringify(MARKETS.hyperliquid.spot_meta_and_asset_ctxs) });
+  if (body.type === 'candleSnapshot' && body.req !== undefined) return route.fulfill({ headers: CORS, body: JSON.stringify(candles(body.req)) });
+  return route.fulfill({ status: 503, headers: CORS, body: '{}' });
+}
+
+/**
+ * The recorded Hyperliquid BTC session as another coin streams it (a builder-dex perp such as
+ * `xyz:XYZ100`), moved to the present: every venue time shifts by whole minutes so the
+ * session starts within the next minute (Hyperliquid has no server clock to sync to), and the
+ * frames follow on their recorded schedule from the first subscription.
+ */
+class HyperliquidReplay {
+  readonly subscriptions: { type: string; coin: string }[] = [];
+  readonly candleRequests: { coin: string; interval: string; startTime: number; endTime: number }[] = [];
+  private readonly shift = Math.ceil((Date.now() - HL_REST.recv_ms) / 60_000) * 60_000;
+  private readonly frames: Frame[];
+  private readonly sockets: { route: WebSocketRoute; subs: Set<string>; open: boolean }[] = [];
+  private started: number | null = null;
+  private cursor = 0;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(readonly coin: string) {
+    this.frames = HL_FRAMES.filter((f) => !f.frame.includes('"subscriptionResponse"')).map((f) => ({ recv_ms: f.recv_ms, frame: this.moved(f.frame) }));
+  }
+
+  private moved(frame: string): string {
+    const message = JSON.parse(frame) as { channel: string; data: unknown };
+    const d = message.data as Record<string, unknown> & { time?: number };
+    if (message.channel === 'trades') for (const t of message.data as { coin: string; time: number }[]) Object.assign(t, { coin: this.coin, time: t.time + this.shift });
+    else if (message.channel === 'bbo' || message.channel === 'l2Book') Object.assign(d, { coin: this.coin, time: (d.time ?? 0) + this.shift });
+    else if (message.channel === 'candle') Object.assign(d, this.row(d as CandleRow));
+    return JSON.stringify(message);
+  }
+
+  private row(r: CandleRow): CandleRow {
+    return { ...r, s: this.coin, t: r.t + this.shift, T: r.T + this.shift };
+  }
+
+  async install(page: Page): Promise<void> {
+    await page.route('https://api.hyperliquid.xyz/**', (route: Route) =>
+      hyperliquidInfo(route, (req) => {
+        this.candleRequests.push(req);
+        return req.coin === this.coin ? HL_REST.rows.map((r) => this.row(r)).filter((r) => r.t >= req.startTime && r.t <= req.endTime) : [];
+      }),
+    );
+    await page.routeWebSocket(/^wss:\/\/api\.hyperliquid\.xyz/, (ws) => this.connect(ws));
+  }
+
+  private connect(route: WebSocketRoute): void {
+    const socket = { route, subs: new Set<string>(), open: true };
+    this.sockets.push(socket);
+    route.onMessage((message) => {
+      const request = JSON.parse(String(message)) as { method: string; subscription?: { type: string; coin: string } };
+      if (request.method === 'ping') route.send('{"channel":"pong"}');
+      if (request.method === 'subscribe' && request.subscription !== undefined) {
+        this.subscriptions.push(request.subscription);
+        socket.subs.add(`${request.subscription.type} ${request.subscription.coin}`);
+        route.send(JSON.stringify({ channel: 'subscriptionResponse', data: { method: 'subscribe', subscription: request.subscription } }));
+        this.started ??= Date.now();
+        this.pump();
+      }
+    });
+    route.onClose(() => {
+      socket.open = false;
+    });
+  }
+
+  private pump(): void {
+    if (this.timer !== null) clearTimeout(this.timer);
+    const first = (this.frames[0] as Frame).recv_ms;
+    const now = first + (Date.now() - (this.started ?? Date.now()));
+    while (this.cursor < this.frames.length && (this.frames[this.cursor] as Frame).recv_ms <= now) {
+      const { frame } = this.frames[this.cursor] as Frame;
+      const channel = (JSON.parse(frame) as { channel: string }).channel;
+      for (const s of this.sockets) if (s.open && [...s.subs].some((k) => k.startsWith(`${channel} `))) s.route.send(frame);
+      this.cursor += 1;
+    }
+    const next = this.frames[this.cursor];
+    if (next !== undefined) this.timer = setTimeout(() => this.pump(), Math.max(5, next.recv_ms - now));
   }
 
   stop(): void {
@@ -277,13 +379,8 @@ test('the market browser lists every market, searches them and opens one live', 
   await page.setViewportSize({ width: 1600, height: 1000 });
   const replay = new Replay();
   await replay.install(page);
-  // Hyperliquid answers its market list (metaAndAssetCtxs) and nothing else here.
-  await page.route('https://api.hyperliquid.xyz/**', (route: Route) => {
-    const body = route.request().postData() ?? '';
-    if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { ...CORS, 'access-control-allow-headers': 'content-type' } });
-    if (body.includes('metaAndAssetCtxs')) return route.fulfill({ headers: CORS, body: JSON.stringify(MARKETS.hyperliquid.meta_and_asset_ctxs) });
-    return route.fulfill({ status: 503, headers: CORS, body: '{}' });
-  });
+  // Hyperliquid answers its market lists (allPerpMetas, spotMetaAndAssetCtxs) and nothing else here.
+  await page.route('https://api.hyperliquid.xyz/**', (route: Route) => hyperliquidInfo(route));
   await page.routeWebSocket(/^wss:\/\/api\.hyperliquid\.xyz/, (ws) => {
     void ws.close({ code: 1013, reason: 'try again later' }).catch(() => undefined);
   });
@@ -316,12 +413,26 @@ test('the market browser lists every market, searches them and opens one live', 
   await expect.poll(async () => rows.evaluateAll((els) => els.map((e) => e.getAttribute('data-symbol')))).toEqual(inBtc);
   await page.getByTestId('market-quote').selectOption('all');
 
-  // Hyperliquid perps: listed coins with funding, open interest and leverage (the delisted coin is gone).
+  // Hyperliquid perps on every perp dex: listed coins with funding, open interest and leverage (the delisted coins are gone).
   await page.getByTestId('market-venue-hyperliquid').click();
   await expect(count).toHaveAttribute('data-total', String(MARKETS.truth.hyperliquid.length), { timeout: 15_000 });
   await expect(rows.first()).toHaveAttribute('data-symbol', MARKETS.truth.hyperliquid[0]?.symbol ?? '');
-  await expect(browser.locator('[data-symbol="LUNA"]')).toHaveCount(0);
+  for (const gone of ['LUNA', 'xyz:OLD']) await expect(browser.locator(`[data-symbol="${gone}"]`)).toHaveCount(0);
   await expect(browser).toContainText('Funding /h');
+  // The index perps answer to the futures tickers and index names.
+  await search.fill('nq');
+  await expect(rows.first()).toHaveAttribute('data-symbol', 'xyz:XYZ100');
+  await expect(rows.first().getByTestId('market-title')).toContainText('Nasdaq-100');
+  await search.fill('S&P 500');
+  await expect(rows.first()).toHaveAttribute('data-symbol', 'xyz:SP500');
+  await search.fill('');
+  // The dex filter: the builder dex xyz lists stocks, indices and commodities.
+  await page.getByTestId('market-dex').selectOption('xyz');
+  const onXyz = MARKETS.truth.hyperliquid.filter((m) => m.dex === 'xyz').map((m) => m.symbol);
+  expect(onXyz).toEqual(expect.arrayContaining(['xyz:SP500', 'xyz:XYZ100']));
+  await expect.poll(async () => rows.evaluateAll((els) => els.map((e) => e.getAttribute('data-symbol')))).toEqual(onXyz);
+  await page.screenshot({ path: `${SCREENSHOT_DIR}/live-index-perps.png` });
+  await page.getByTestId('market-dex').selectOption('all');
   const kpepe = browser.locator('[data-symbol="kPEPE"]');
   await kpepe.getByTestId('market-star').click();
   await expect(kpepe.getByTestId('market-star')).toHaveAttribute('aria-pressed', 'true');
@@ -341,4 +452,47 @@ test('the market browser lists every market, searches them and opens one live', 
   // The symbol box now suggests every market, not the eight defaults.
   await expect(page.locator('#live-symbols option')).toHaveCount(MARKETS.truth.binance.length);
   replay.stop();
+});
+
+test('an index perp on a Hyperliquid builder dex streams live from the market browser', async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize({ width: 1600, height: 1000 });
+  const binance = new Replay();
+  await binance.install(page);
+  const replay = new HyperliquidReplay('xyz:XYZ100');
+  await replay.install(page);
+  await page.goto('/');
+  await expect(page.getByTestId('lake-status')).toContainText('Lake:', { timeout: 60_000 });
+
+  // Search NQ on the Hyperliquid tab and press Enter: the Nasdaq-100 perp opens and Live comes on.
+  await page.getByTestId('live-markets').click();
+  await page.getByTestId('market-venue-hyperliquid').click();
+  await expect(page.getByTestId('market-count')).toHaveAttribute('data-total', String(MARKETS.truth.hyperliquid.length), { timeout: 15_000 });
+  const search = page.getByTestId('market-search');
+  await search.fill('NQ');
+  await expect(page.getByTestId('market-row').first()).toHaveAttribute('data-symbol', 'xyz:XYZ100');
+  await search.press('Enter');
+  await expect(page.getByTestId('market-browser')).toBeHidden();
+  await expect(page.getByTestId('live-toggle')).toHaveAttribute('aria-checked', 'true');
+  await expect(page.getByTestId('live-venue')).toHaveValue('hyperliquid');
+  await expect(page.getByTestId('live-symbol')).toHaveValue('xyz:XYZ100');
+  await expect(page.getByTestId('status')).toContainText('xyz:XYZ100@hyperliquid 1m', { timeout: 30_000 });
+
+  // The backfill and every subscription carry the full builder-dex name.
+  await expect.poll(() => replay.candleRequests.some((r) => r.coin === 'xyz:XYZ100' && r.interval === '1m'), { timeout: 15_000 }).toBe(true);
+  await expect.poll(() => replay.subscriptions.map((s) => s.type).sort(), { timeout: 15_000 }).toEqual(expect.arrayContaining(['bbo', 'candle', 'trades']));
+  expect(replay.subscriptions.every((s) => s.coin === 'xyz:XYZ100')).toBe(true);
+  const badge = page.getByTestId('live-badge');
+  await expect(badge).toHaveAttribute('data-state', 'live', { timeout: 20_000 });
+
+  // Trades tick the chart, and the bars land in the lake under the builder-dex symbol.
+  const pane = page.getByTestId('chart-pane').first();
+  await expect(pane).toHaveAttribute('data-live', 'on');
+  await expect.poll(async () => Number(await pane.getAttribute('data-live-updates')), { timeout: 20_000 }).toBeGreaterThan(10);
+  await expect(page.getByTestId('live-price')).toHaveText(/^\d+(\.\d+)?$/);
+  const persisted = page.getByTestId('live-persisted');
+  await expect.poll(async () => Number(await persisted.getAttribute('data-bars')), { timeout: 20_000 }).toBeGreaterThanOrEqual(HL_REST.rows.length - 1);
+  await expect(page.getByTestId('symbol-select').locator('option[value="xyz:XYZ100@hyperliquid"]')).toHaveCount(1);
+  replay.stop();
+  binance.stop();
 });

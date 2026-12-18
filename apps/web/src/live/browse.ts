@@ -1,27 +1,64 @@
 /**
  * Searching and showing the venue market lists (`fetchLiveMarkets`) in the market browser:
  * matches ranked exact, then prefix, then substring (dollar volume order kept within each
- * rank), quote filters ordered by how many markets use them, and compact number formats.
+ * rank), filter groups (quote assets on Binance, perp dexes on Hyperliquid) ordered by how
+ * many markets they hold, the index perps' names and futures tickers, and compact number
+ * formats.
  */
 
 import type { LiveMarketInfo } from '@quantterminal/sdk/live';
 
-export const ALL_QUOTES = 'all';
+export const ALL_GROUPS = 'all';
+/** The group of Hyperliquid's first perp dex, where the crypto perps trade. */
+export const MAIN_DEX = 'main';
+
+/**
+ * Index perps of Hyperliquid builder dexes under the names traders search for: Trade[XYZ]'s
+ * S&P 500 perp (licensed by S&P Dow Jones Indices) and Nasdaq-100 perp. They follow the cash
+ * index around the clock, so they are searchable by the E-mini tickers but are not the CME
+ * contracts.
+ */
+export const MARKET_ALIASES: Readonly<Record<string, { title: string; note: string; terms: readonly string[] }>> = {
+  'xyz:SP500@hyperliquid': {
+    title: 'S&P 500 index perp',
+    note: "Trade[XYZ]'s S&P 500 perp (licensed by S&P Dow Jones Indices): follows the cash index around the clock, not the CME ES contract",
+    terms: ['ES', 'MES', 'SPX', 'SPY', 'SP500', 'S&P 500', 'US500'],
+  },
+  'xyz:XYZ100@hyperliquid': {
+    title: 'Nasdaq-100 index perp',
+    note: "Trade[XYZ]'s Nasdaq-100 perp: follows the cash index around the clock, not the CME NQ contract",
+    terms: ['NQ', 'MNQ', 'NDX', 'QQQ', 'NASDAQ', 'NASDAQ 100', 'US100'],
+  },
+};
+
+const squash = (text: string): string => text.trim().toUpperCase().replace(/[\s/:&-]+/g, '');
+
+/** The name and note of a market that has one (`MARKET_ALIASES`), else `null`. */
+export function marketTitle(m: Pick<LiveMarketInfo, 'symbol' | 'venue'>): { title: string; note: string } | null {
+  const alias = MARKET_ALIASES[`${m.symbol}@${m.venue}`];
+  return alias === undefined ? null : { title: alias.title, note: alias.note };
+}
 
 function rank(m: LiveMarketInfo, q: string): number | null {
-  const symbol = m.symbol.toUpperCase();
+  const symbol = squash(m.symbol);
   const base = m.base.toUpperCase();
-  if (symbol === q || base === q) return 0;
-  if (symbol.startsWith(q)) return 1;
+  const terms = MARKET_ALIASES[`${m.symbol}@${m.venue}`]?.terms.map(squash) ?? [];
+  if (symbol === q || base === q || terms.includes(q)) return 0;
+  if (symbol.startsWith(q) || terms.some((t) => t.startsWith(q))) return 1;
   if (base.startsWith(q)) return 2;
   if (symbol.includes(q)) return 3;
   return null;
 }
 
-/** Markets of `quote` (or all) matching `query`, best matches first; input order (volume) within a rank. */
-export function filterMarkets(markets: readonly LiveMarketInfo[], query: string, quote: string = ALL_QUOTES): LiveMarketInfo[] {
-  const q = query.trim().toUpperCase().replace(/[\s/:-]+/g, '');
-  const scoped = quote === ALL_QUOTES ? markets : markets.filter((m) => m.quote === quote);
+/** The filter group of a market: its quote asset on Binance, its perp dex on Hyperliquid. */
+export function groupOf(m: Pick<LiveMarketInfo, 'venue' | 'quote' | 'dex'>): string {
+  return m.venue === 'hyperliquid' ? (m.dex ?? MAIN_DEX) : m.quote;
+}
+
+/** Markets of `group` (or all) matching `query`, best matches first; input order (volume) within a rank. */
+export function filterMarkets(markets: readonly LiveMarketInfo[], query: string, group: string = ALL_GROUPS): LiveMarketInfo[] {
+  const q = squash(query);
+  const scoped = group === ALL_GROUPS ? markets : markets.filter((m) => groupOf(m) === group);
   if (q === '') return [...scoped];
   const ranked: { m: LiveMarketInfo; r: number; i: number }[] = [];
   scoped.forEach((m, i) => {
@@ -31,11 +68,22 @@ export function filterMarkets(markets: readonly LiveMarketInfo[], query: string,
   return ranked.sort((a, b) => a.r - b.r || a.i - b.i).map((x) => x.m);
 }
 
-/** Quote assets with their market counts, most used first. */
-export function quotesOf(markets: readonly LiveMarketInfo[]): { quote: string; count: number }[] {
+/** Filter groups with their market counts, most used first. */
+export function groupsOf(markets: readonly LiveMarketInfo[]): { group: string; count: number }[] {
   const counts = new Map<string, number>();
-  for (const m of markets) counts.set(m.quote, (counts.get(m.quote) ?? 0) + 1);
-  return [...counts.entries()].map(([quote, count]) => ({ quote, count })).sort((a, b) => b.count - a.count || (a.quote < b.quote ? -1 : 1));
+  for (const m of markets) counts.set(groupOf(m), (counts.get(groupOf(m)) ?? 0) + 1);
+  return [...counts.entries()].map(([group, count]) => ({ group, count })).sort((a, b) => b.count - a.count || (a.group < b.group ? -1 : 1));
+}
+
+/**
+ * The listed symbol a typed one means: as typed when the list has it, else the one listed
+ * symbol equal to it ignoring case (`xyz:sp500` → `xyz:SP500`, `kpepe` → `kPEPE`).
+ */
+export function listedSymbol(typed: string, listed: readonly string[] | null): string {
+  if (listed === null || listed.includes(typed)) return typed;
+  const upper = typed.toUpperCase();
+  const same = listed.filter((s) => s.toUpperCase() === upper);
+  return same.length === 1 ? (same[0] as string) : typed;
 }
 
 /** A price with about six significant digits, never in exponent form. */

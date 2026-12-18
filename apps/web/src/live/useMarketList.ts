@@ -8,7 +8,8 @@ import { fetchLiveMarkets, type LiveMarketInfo, type LiveVenue } from '@quantter
 import { useCallback, useEffect, useState } from 'react';
 
 export const MARKET_LIST_TTL_MS = 5 * 60_000;
-const STORAGE_KEY = (venue: LiveVenue) => `qt.live.markets.${venue}`;
+// v2: rows carry their perp dex, and the Hyperliquid list covers every perp dex.
+const STORAGE_KEY = (venue: LiveVenue) => `qt.live.markets.v2.${venue}`;
 
 interface Cached {
   fetchedMs: number;

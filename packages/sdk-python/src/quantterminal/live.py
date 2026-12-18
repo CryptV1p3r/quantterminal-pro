@@ -119,7 +119,9 @@ HYPERLIQUID_INTERVALS: tuple[str, ...] = (
 )  # fmt: skip
 
 _BINANCE_SYMBOL = re.compile(r"[A-Z0-9]{2,20}")
-_HYPERLIQUID_COIN = re.compile(r"[A-Za-z0-9]{1,20}")
+#: ``BTC``, ``kPEPE``, or ``dex:COIN`` on a builder-deployed (HIP-3) perp dex (``xyz:SP500``).
+_HYPERLIQUID_COIN = re.compile(r"(?:[a-z0-9]{1,16}:)?[A-Za-z0-9]{1,20}")
+_TIMEFRAME = re.compile(r"\d+[smhdwM]")
 
 
 class LiveParseError(ValueError):
@@ -166,11 +168,21 @@ class LiveMarket:
 
     @classmethod
     def parse(cls, venue: LiveVenue, text: str) -> LiveMarket:
-        """``"BTCUSDT:1m,5m"`` (Binance symbols are upper-cased; ``"BTC"`` alone means 1m)."""
-        symbol, _, tfs = text.strip().partition(":")
-        symbol = symbol.strip()
+        """``"BTCUSDT:1m,5m"``, ``"xyz:SP500:5m"`` (Binance symbols are upper-cased; a symbol
+        alone, ``"BTC"`` or ``"xyz:SP500"``, means 1m). A Hyperliquid builder-dex coin has a
+        colon of its own, so the timeframes are what follows the last colon when it lists
+        timeframes (``1m``, ``4h``, ``1M``)."""
+        text = text.strip()
         if venue == "binance":
-            symbol = symbol.upper()
+            symbol, _, tfs = text.partition(":")
+            symbol = symbol.strip().upper()
+        else:
+            head, sep, tail = text.rpartition(":")
+            listed = [t.strip() for t in tail.split(",") if t.strip()]
+            if sep and all(_TIMEFRAME.fullmatch(t) for t in listed):
+                symbol, tfs = head.strip(), tail
+            else:
+                symbol, tfs = text, ""
         timeframes = tuple(t.strip() for t in tfs.split(",") if t.strip()) if tfs else ("1m",)
         return cls(venue, symbol, timeframes)
 

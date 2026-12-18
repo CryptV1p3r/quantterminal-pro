@@ -86,6 +86,13 @@ timeframe:
   and fill the gap from REST.
 * With the order flow panel open, the live market feeds the footprint, CVD and DOM ladder
   (`depth20@100ms`, Hyperliquid `l2Book` with `fast: true`), aggressor side from each trade.
+* **Markets** lists every Binance spot pair and every Hyperliquid perp, including the
+  builder-deployed dexes: `xyz:SP500` (Trade[XYZ]'s S&P 500 perp, licensed by S&P Dow Jones
+  Indices) and `xyz:XYZ100` (its Nasdaq-100 perp) come up when you search `ES`, `NQ`, `S&P` or
+  `Nasdaq`. They trade around the clock and follow the cash index, not the CME E-mini
+  contracts: their price differs from ES and NQ by the futures basis, and outside US market
+  hours it comes from the perp's own order book. Real CME prices are licensed and need an
+  account with a data subscription; they are not part of the keyless feed.
 
 Smart alerts on the OMS get the same bars as they close when `oms.toml` has a `[live]` table
 (start.sh writes one; add it to an older `~/.quantterminal/oms.toml` yourself):
@@ -93,7 +100,7 @@ Smart alerts on the OMS get the same bars as they close when `oms.toml` has a `[
 ```toml
 [live]
 follow_alerts = true    # stream each enabled smart alert's series on binance or hyperliquid
-# markets = ["binance:BTCUSDT:1m,5m", "hyperliquid:BTC:1m"]   # stream these always
+# markets = ["binance:BTCUSDT:1m,5m", "hyperliquid:BTC:1m", "hyperliquid:xyz:SP500:1m"]
 ```
 
 An alert created from a live chart (`BTCUSDT` on `binance`, `1m`) is then evaluated the moment
@@ -101,7 +108,7 @@ its bar closes, and an armed Alert → Bracket still goes to the paper venue unl
 `[alerts] live_actions = true`. `GET /v1/live` shows the feed. From a shell:
 
 ```bash
-uv run quantterminal live ~/.quantterminal/lake.duckdb --binance BTCUSDT:1m,5m --hyperliquid BTC:1m
+uv run quantterminal live ~/.quantterminal/lake.duckdb --binance BTCUSDT:1m,5m --hyperliquid BTC:1m --hyperliquid xyz:SP500:5m
 pnpm --filter @quantterminal/sdk live:smoke -- --venue both --seconds 70   # real-network check
 ```
 

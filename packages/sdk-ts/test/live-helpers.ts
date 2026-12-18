@@ -22,6 +22,12 @@ export function fixtureFrames(name: string): RecordedFrame[] {
     .map((line) => JSON.parse(line) as RecordedFrame);
 }
 
+/** The recorded Hyperliquid BTC session's frames or candles as another coin would stream them (`xyz:XYZ100`). */
+export function asHyperliquidCoin(json: string, coin: string): string {
+  const quoted = JSON.stringify(coin);
+  return json.replaceAll('"coin":"BTC"', `"coin":${quoted}`).replaceAll('"s":"BTC"', `"s":${quoted}`);
+}
+
 /** Deterministic timers: `advance` runs due callbacks in time order. */
 export class FakeTimers implements Timers {
   private time: number;

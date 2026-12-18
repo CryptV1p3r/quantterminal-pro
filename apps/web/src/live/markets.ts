@@ -9,7 +9,8 @@ export const VENUE_LABELS: Record<LiveVenue, string> = { binance: 'Binance spot'
 
 export const DEFAULT_MARKETS: Record<LiveVenue, readonly string[]> = {
   binance: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'DOGEUSDT', 'ADAUSDT', 'LINKUSDT'],
-  hyperliquid: ['BTC', 'ETH', 'SOL', 'HYPE', 'XRP', 'DOGE', 'AVAX', 'LINK'],
+  // xyz:SP500 and xyz:XYZ100: Trade[XYZ]'s S&P 500 and Nasdaq-100 perps on a builder dex.
+  hyperliquid: ['BTC', 'ETH', 'SOL', 'HYPE', 'xyz:SP500', 'xyz:XYZ100', 'XRP', 'DOGE', 'AVAX', 'LINK'],
 };
 
 export interface LiveSettings {
@@ -27,14 +28,19 @@ export const DEFAULT_SETTINGS: LiveSettings = { enabled: false, venue: 'binance'
 
 const isVenue = (v: unknown): v is LiveVenue => v === 'binance' || v === 'hyperliquid';
 
-/** A symbol as the venue names it, or `null`: Binance pairs are upper case; Hyperliquid coins keep their case (`kPEPE`). */
+/**
+ * A symbol as the venue names it, or `null`: Binance pairs are upper case; Hyperliquid coins
+ * keep their case (`kPEPE`), and a builder-dex coin keeps its lower-case dex (`xyz:SP500`).
+ */
 export function normalizeSymbol(venue: LiveVenue, text: string): string | null {
   const s = text.trim();
   if (venue === 'binance') {
     const upper = s.toUpperCase();
     return /^[A-Z0-9]{2,20}$/.test(upper) ? upper : null;
   }
-  return /^[A-Za-z0-9]{1,20}$/.test(s) ? s : null;
+  const m = /^(?:([A-Za-z0-9]{1,16}):)?([A-Za-z0-9]{1,20})$/.exec(s);
+  if (m === null) return null;
+  return m[1] === undefined ? (m[2] as string) : `${m[1].toLowerCase()}:${m[2] as string}`;
 }
 
 /** `{venue, symbol}` of a workspace instrument on a live venue (`BTCUSDT@binance`). */

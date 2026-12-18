@@ -15,6 +15,9 @@
  * with `{"channel":"pong"}`. Per IP: 10 connections, 30 new connections a minute, 1,000
  * subscriptions, 2,000 messages sent a minute.
  *
+ * Coins of builder-deployed (HIP-3) perp dexes are `dex:COIN` (`xyz:SP500`, the S&P 500 perp
+ * of Trade[XYZ]) and stream exactly like the first dex's coins.
+ *
  * Candles carry no quote volume and no trade sequence. REST bars estimate quote volume as
  * volume × (high + low + close) / 3 (the typical price); bars built from live trades sum
  * price × size exactly.
@@ -59,7 +62,12 @@ export interface HyperliquidStreamOptions {
   fast?: boolean;
 }
 
-const COIN = /^[A-Za-z0-9]{1,20}$/;
+/**
+ * A perp as Hyperliquid names it: `BTC` or `kPEPE` on the first perp dex, `dex:COIN` on a
+ * builder-deployed (HIP-3) dex (`xyz:SP500`, `xyz:XYZ100`), case-sensitive. The same name
+ * works in every subscription and in `candleSnapshot`.
+ */
+const COIN = /^(?:[a-z0-9]{1,16}:)?[A-Za-z0-9]{1,20}$/;
 
 export function isHyperliquidCoin(coin: string): boolean {
   return COIN.test(coin);

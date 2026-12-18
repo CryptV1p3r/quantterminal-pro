@@ -179,7 +179,10 @@ def _parser() -> argparse.ArgumentParser:
         "--binance", action="append", default=[], help="SYMBOL:TF[,TF...], e.g. BTCUSDT:1m,5m"
     )
     feed.add_argument(
-        "--hyperliquid", action="append", default=[], help="COIN:TF[,TF...], e.g. BTC:1m"
+        "--hyperliquid",
+        action="append",
+        default=[],
+        help="COIN:TF[,TF...], e.g. BTC:1m or xyz:SP500:5m (builder-dex perps keep their prefix)",
     )
     feed.add_argument("--seconds", type=float, default=None, help="stop after N seconds")
     feed.add_argument(
