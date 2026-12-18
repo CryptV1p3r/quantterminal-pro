@@ -1,0 +1,430 @@
+/**
+ * The live feed of a workstation: one hub per page (or process) owning the venue connections,
+ * a candle builder per (venue, symbol, timeframe) on screen, a book per market with a DOM
+ * ladder, and the REST history around them.
+ *
+ * - `setWants` declares what is on screen; the hub subscribes the union of streams (trades,
+ *   best bid/ask, klines per timeframe, depth where a book is wanted) and fetches the latest
+ *   bars of every new series over REST.
+ * - Trades tick the forming bars; klines reconcile and close them (`candles.ts`). Closed bars
+ *   come out as `final` updates for the caller to persist.
+ * - After a socket failure the hub fills the gap over REST from the newest closed bar of every
+ *   series of that venue. Buckets that never got their closing kline (a close that fell between
+ *   the backfill and the subscription, or a Hyperliquid bucket finalized on roll) are confirmed
+ *   from REST too.
+ * - `loadOlder` pages backward through REST history when the chart scrolls past its first bar.
+ * - Latency: Binance events carry their server time and the hub measures the server clock
+ *   (`/api/v3/time`), so it reports the smoothed age of trade events on arrival; Hyperliquid
+ *   publishes no server clock, so it reports the ping round trip.
+ */
+
+import { BinanceHistory, fillGap, HyperliquidHistory, RateLimitedError, type HistorySource } from './backfill.ts';
+import { binanceStreams, type BinanceTradeStream } from './binance.ts';
+import { BookState } from './book.ts';
+import { CandleBuilder, type BarUpdate } from './candles.ts';
+import { binanceProtocol, ConnectionPool, hyperliquidProtocol, systemTimers, type ConnectionState, type ConnectionStatus, type SocketFactory, type Timers, type VenueProtocol } from './connection.ts';
+import { hyperliquidStreams } from './hyperliquid.ts';
+import { LIVE_VENUES, type BookLevel, type BookRow, type LiveEvent, type LiveTrade, type LiveVenue } from './types.ts';
+import type { NormalizedBar } from '../primitives.ts';
+
+export interface LiveWant {
+  venue: LiveVenue;
+  symbol: string;
+  timeframes: readonly string[];
+  /** Stream depth for a DOM ladder / footprint book. */
+  book?: boolean;
+}
+
+export type HistoryReason = 'initial' | 'older' | 'gap' | 'confirm' | 'reset';
+
+export interface HistoryUpdate {
+  reason: HistoryReason;
+  /** Oldest first; the bar opening at `forming` (if any) has not closed. */
+  bars: NormalizedBar[];
+  forming: number | null;
+}
+
+export interface LiveVenueStatus {
+  venue: LiveVenue;
+  state: ConnectionState;
+  latencyMs: number | null;
+  latencyKind: 'event-age' | 'rtt';
+  connections: number;
+  streams: number;
+  reconnects: number;
+  rotations: number;
+  parseErrors: number;
+  lastError: string | null;
+  nextAttemptMs: number | null;
+}
+
+export interface LiveHubEvents {
+  history?(key: string, update: HistoryUpdate): void;
+  bars?(key: string, updates: BarUpdate[]): void;
+  trades?(venue: LiveVenue, symbol: string, trades: LiveTrade[]): void;
+  book?(venue: LiveVenue, symbol: string, rows: BookRow[], top: { bid: BookLevel | null; ask: BookLevel | null }): void;
+  status?(status: LiveVenueStatus): void;
+  error?(message: string): void;
+}
+
+export interface LiveHubOptions {
+  sockets: SocketFactory;
+  history?: Partial<Record<LiveVenue, HistorySource>>;
+  protocols?: Partial<Record<LiveVenue, VenueProtocol>>;
+  timers?: Timers;
+  random?: () => number;
+  binanceTrades?: BinanceTradeStream;
+  /** Bars fetched when a series appears (default 1,000, the Binance page). */
+  initialBars?: number;
+  /** Pages a gap fill may take before it resets the series (default 20). */
+  maxGapPages?: number;
+  /** Delay before a bucket closed without its final candle is confirmed over REST (default 1.5 s). */
+  confirmDelayMs?: number;
+  backoffBaseMs?: number;
+  backoffCapMs?: number;
+}
+
+/** How long the first connection waits for the server clock before it goes ahead without it. */
+const CLOCK_SYNC_WAIT_MS = 5_000;
+
+/** Series key, the same `symbol@venue timeframe` the web workspace uses. */
+export function liveKey(venue: LiveVenue, symbol: string, timeframe: string): string {
+  return `${symbol}@${venue} ${timeframe}`;
+}
+
+function marketKey(venue: LiveVenue, symbol: string): string {
+  return `${venue}:${symbol}`;
+}
+
+const SEVERITY: Record<ConnectionState, number> = { stopped: 0, idle: 1, live: 2, connecting: 3, reconnecting: 4, offline: 5 };
+
+interface Series {
+  key: string;
+  venue: LiveVenue;
+  symbol: string;
+  timeframe: string;
+  builder: CandleBuilder;
+  oldest: number | null;
+  exhausted: boolean;
+  initial: 'pending' | 'loading' | 'done';
+  confirming: boolean;
+}
+
+export class LiveHub {
+  private readonly events: LiveHubEvents;
+  private readonly timers: Timers;
+  private readonly sources: Record<LiveVenue, HistorySource>;
+  private readonly pools: Record<LiveVenue, ConnectionPool>;
+  private readonly binanceTrades: BinanceTradeStream;
+  private readonly initialBars: number;
+  private readonly maxGapPages: number;
+  private readonly confirmDelayMs: number;
+  private readonly series = new Map<string, Series>();
+  private readonly books = new Map<string, BookState>();
+  private wants: LiveWant[] = [];
+  private latency: Record<LiveVenue, number | null> = { binance: null, hyperliquid: null };
+  private started = false;
+  /** The first clock sync has finished (or timed out): REST windows and stream times use it. */
+  private ready = false;
+  private online = true;
+  private clockTimer: unknown = null;
+
+  constructor(options: LiveHubOptions, events: LiveHubEvents = {}) {
+    this.events = events;
+    this.timers = options.timers ?? systemTimers;
+    this.binanceTrades = options.binanceTrades ?? 'aggTrade';
+    this.initialBars = options.initialBars ?? 1000;
+    this.maxGapPages = options.maxGapPages ?? 20;
+    this.confirmDelayMs = options.confirmDelayMs ?? 1_500;
+    const binanceSource = options.history?.binance ?? new BinanceHistory();
+    this.sources = { binance: binanceSource, hyperliquid: options.history?.hyperliquid ?? new HyperliquidHistory() };
+    const protocols: Record<LiveVenue, VenueProtocol> = {
+      binance: options.protocols?.binance ?? binanceProtocol({ clockOffsetMs: () => binanceSource.clockOffsetMs }),
+      hyperliquid: options.protocols?.hyperliquid ?? hyperliquidProtocol(),
+    };
+    const connectionOptions = {
+      timers: this.timers,
+      ...(options.random === undefined ? {} : { random: options.random }),
+      ...(options.backoffBaseMs === undefined ? {} : { backoffBaseMs: options.backoffBaseMs }),
+      ...(options.backoffCapMs === undefined ? {} : { backoffCapMs: options.backoffCapMs }),
+    };
+    const pool = (venue: LiveVenue): ConnectionPool =>
+      new ConnectionPool(
+        protocols[venue],
+        options.sockets,
+        {
+          event: (e) => this.onEvent(venue, e),
+          status: () => this.emitStatus(venue),
+          opened: (gap) => this.onOpened(venue, gap),
+        },
+        connectionOptions,
+      );
+    this.pools = { binance: pool('binance'), hyperliquid: pool('hyperliquid') };
+  }
+
+  /** What is on screen. Starts the feed on first call. */
+  setWants(wants: readonly LiveWant[]): void {
+    this.wants = wants.map((w) => ({ ...w, timeframes: [...new Set(w.timeframes)] }));
+    const keep = new Set<string>();
+    const keepBooks = new Set<string>();
+    for (const w of this.wants) {
+      for (const tf of w.timeframes) {
+        const key = liveKey(w.venue, w.symbol, tf);
+        keep.add(key);
+        if (!this.series.has(key)) {
+          this.series.set(key, {
+            key,
+            venue: w.venue,
+            symbol: w.symbol,
+            timeframe: tf,
+            builder: new CandleBuilder({ venue: w.venue, symbol: w.symbol, timeframe: tf, finalizeOnRoll: w.venue === 'hyperliquid' }),
+            oldest: null,
+            exhausted: false,
+            initial: 'pending',
+            confirming: false,
+          });
+        }
+      }
+      // Every market keeps a book: best bid/ask always streams, depth only where a ladder wants it.
+      const mk = marketKey(w.venue, w.symbol);
+      keepBooks.add(mk);
+      if (!this.books.has(mk)) this.books.set(mk, new BookState(w.venue, w.symbol));
+    }
+    for (const key of [...this.series.keys()]) if (!keep.has(key)) this.series.delete(key);
+    for (const mk of [...this.books.keys()]) if (!keepBooks.has(mk)) this.books.delete(mk);
+    for (const venue of LIVE_VENUES) this.pools[venue].setStreams(this.streamsOf(venue));
+    if (!this.started) this.start();
+    else this.loadInitial();
+  }
+
+  private streamsOf(venue: LiveVenue): string[] {
+    const streams = new Set<string>();
+    const bySymbol = new Map<string, { timeframes: Set<string>; book: boolean }>();
+    for (const w of this.wants) {
+      if (w.venue !== venue) continue;
+      const entry = bySymbol.get(w.symbol) ?? { timeframes: new Set<string>(), book: false };
+      for (const tf of w.timeframes) entry.timeframes.add(tf);
+      entry.book ||= w.book ?? false;
+      bySymbol.set(w.symbol, entry);
+    }
+    for (const [symbol, { timeframes, book }] of bySymbol) {
+      const list =
+        venue === 'binance'
+          ? binanceStreams(symbol, { trades: this.binanceTrades, timeframes: [...timeframes], bookTicker: true, depth: book })
+          : hyperliquidStreams(symbol, { timeframes: [...timeframes], bbo: true, book, fast: true });
+      for (const s of list) streams.add(s);
+    }
+    return [...streams];
+  }
+
+  /**
+   * Measures the server clocks first, then connects and backfills: event times without a server
+   * timestamp (Binance book tickers and depth) and the REST snapshot windows are on the server's
+   * clock, so nothing is stamped before the offset is known (at most `CLOCK_SYNC_WAIT_MS`).
+   */
+  private start(): void {
+    this.started = true;
+    for (const venue of LIVE_VENUES) this.pools[venue].setNetwork(this.online);
+    let waited: unknown = null;
+    const go = () => {
+      if (waited !== null) this.timers.clearTimeout(waited);
+      waited = null;
+      if (!this.started || this.ready) return;
+      this.ready = true;
+      for (const venue of LIVE_VENUES) this.pools[venue].start();
+      this.loadInitial();
+    };
+    waited = this.timers.setTimeout(go, CLOCK_SYNC_WAIT_MS);
+    void this.syncClocks().finally(go);
+  }
+
+  private async syncClocks(): Promise<void> {
+    for (const venue of LIVE_VENUES) {
+      if (!this.wants.some((w) => w.venue === venue)) continue;
+      try {
+        await this.sources[venue].syncClock();
+      } catch (error) {
+        this.events.error?.(`${venue} clock: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    if (this.started) this.clockTimer = this.timers.setTimeout(() => void this.syncClocks(), 30 * 60_000);
+  }
+
+  stop(): void {
+    this.started = false;
+    this.ready = false;
+    if (this.clockTimer !== null) this.timers.clearTimeout(this.clockTimer);
+    this.clockTimer = null;
+    for (const venue of LIVE_VENUES) this.pools[venue].stop();
+    this.series.clear();
+    this.books.clear();
+    this.wants = [];
+  }
+
+  setNetwork(online: boolean): void {
+    this.online = online;
+    for (const venue of LIVE_VENUES) this.pools[venue].setNetwork(online);
+    if (online && this.started) this.loadInitial();
+  }
+
+  venueStatus(venue: LiveVenue): LiveVenueStatus {
+    const statuses: ConnectionStatus[] = this.pools[venue].statuses();
+    let state: ConnectionState = this.started ? 'idle' : 'stopped';
+    for (const s of statuses) if (SEVERITY[s.state] > SEVERITY[state]) state = s.state;
+    const rtt = statuses.map((s) => s.rttMs).find((r) => r !== null) ?? null;
+    return {
+      venue,
+      state,
+      latencyMs: venue === 'binance' ? this.latency.binance : rtt,
+      latencyKind: venue === 'binance' ? 'event-age' : 'rtt',
+      connections: statuses.length,
+      streams: statuses.reduce((n, s) => n + s.streams, 0),
+      reconnects: statuses.reduce((n, s) => n + s.reconnects, 0),
+      rotations: statuses.reduce((n, s) => n + s.rotations, 0),
+      parseErrors: statuses.reduce((n, s) => n + s.parseErrors, 0),
+      lastError: statuses.map((s) => s.lastError).find((e) => e !== null) ?? null,
+      nextAttemptMs: statuses.map((s) => s.nextAttemptMs).find((t) => t !== null) ?? null,
+    };
+  }
+
+  private emitStatus(venue: LiveVenue): void {
+    this.events.status?.(this.venueStatus(venue));
+  }
+
+  /** The forming bar of a series, if one is open. */
+  forming(key: string): NormalizedBar | null {
+    return this.series.get(key)?.builder.forming() ?? null;
+  }
+
+  private async withRetry<T>(venue: LiveVenue, run: () => Promise<T>): Promise<T> {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await run();
+      } catch (error) {
+        if (!(error instanceof RateLimitedError) || attempt >= 2) throw error;
+        this.events.error?.(`${venue}: ${error.message}`);
+        await new Promise<void>((resolve) => this.timers.setTimeout(resolve, error.retryAfterMs));
+      }
+    }
+  }
+
+  private loadInitial(): void {
+    if (!this.ready) return;
+    for (const s of this.series.values()) {
+      if (s.initial !== 'pending') continue;
+      s.initial = 'loading';
+      void this.initialFor(s);
+    }
+  }
+
+  private async initialFor(s: Series): Promise<void> {
+    try {
+      const page = await this.withRetry(s.venue, () => this.sources[s.venue].latest(s.symbol, s.timeframe, this.initialBars));
+      if (this.series.get(s.key) !== s) return;
+      s.initial = 'done';
+      s.oldest = page.bars[0]?.ts_open ?? null;
+      s.exhausted = page.bars.length === 0;
+      const updates = s.builder.applyHistory(page, page.window);
+      this.events.history?.(s.key, { reason: 'initial', bars: page.bars, forming: page.forming });
+      if (updates.length > 0) this.events.bars?.(s.key, updates);
+    } catch (error) {
+      s.initial = 'pending';
+      this.events.error?.(`${s.key} history: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  /** Fetches the page before the oldest bar of a series; resolves to the bars added. */
+  async loadOlder(key: string, beforeMs?: number): Promise<number> {
+    const s = this.series.get(key);
+    if (s === undefined || s.exhausted || s.oldest === null) return 0;
+    // The caller may already hold older bars (a cached lake): page from the oldest of both.
+    const before = beforeMs === undefined ? s.oldest : Math.min(s.oldest, beforeMs);
+    const page = await this.withRetry(s.venue, () => this.sources[s.venue].before(s.symbol, s.timeframe, before));
+    if (this.series.get(key) !== s) return 0;
+    const bars = page.bars.filter((b) => b.ts_open < before);
+    if (bars.length === 0) {
+      s.exhausted = true;
+      return 0;
+    }
+    s.oldest = (bars[0] as NormalizedBar).ts_open;
+    this.events.history?.(key, { reason: 'older', bars, forming: null });
+    return bars.length;
+  }
+
+  private onOpened(venue: LiveVenue, gapSinceMs: number | null): void {
+    this.loadInitial();
+    if (gapSinceMs === null) return;
+    for (const s of this.series.values()) {
+      if (s.venue === venue && s.initial === 'done') void this.fill(s, 'gap');
+    }
+  }
+
+  private async fill(s: Series, reason: 'gap' | 'confirm'): Promise<void> {
+    if (s.confirming) return;
+    const fromOpen = reason === 'confirm' ? (s.builder.unconfirmed()[0] ?? s.builder.lastFinalOpen) : s.builder.lastFinalOpen;
+    if (fromOpen === null) return;
+    s.confirming = true;
+    try {
+      const source = this.sources[s.venue];
+      const now = this.timers.now() + source.clockOffsetMs;
+      const gap = await this.withRetry(s.venue, () => fillGap(source, s.symbol, s.timeframe, fromOpen, now, this.maxGapPages));
+      if (this.series.get(s.key) !== s) return;
+      const updates = s.builder.applyHistory({ bars: gap.bars, forming: gap.forming }, gap.window);
+      if (gap.reset) s.oldest = gap.bars[0]?.ts_open ?? null;
+      this.events.history?.(s.key, { reason: gap.reset ? 'reset' : reason, bars: gap.bars, forming: gap.forming });
+      if (updates.length > 0) this.events.bars?.(s.key, updates);
+    } catch (error) {
+      this.events.error?.(`${s.key} ${reason}: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      s.confirming = false;
+    }
+  }
+
+  private scheduleConfirm(s: Series): void {
+    if (s.confirming) return;
+    this.timers.setTimeout(() => {
+      if (this.series.get(s.key) === s) void this.fill(s, 'confirm');
+    }, this.confirmDelayMs);
+  }
+
+  private onEvent(venue: LiveVenue, event: LiveEvent): void {
+    switch (event.kind) {
+      case 'trade': {
+        const t = event.trade;
+        if (venue === 'binance') {
+          const age = event.recvMs + this.sources.binance.clockOffsetMs - t.eventMs;
+          const prev = this.latency.binance;
+          this.latency.binance = prev === null ? age : prev + 0.1 * (age - prev);
+        }
+        for (const s of this.series.values()) {
+          if (s.venue !== venue || s.symbol !== t.symbol) continue;
+          const updates = s.builder.onTrade(t);
+          if (updates.length > 0) this.events.bars?.(s.key, updates);
+        }
+        this.events.trades?.(venue, t.symbol, [t]);
+        return;
+      }
+      case 'kline': {
+        const k = event.kline;
+        const s = this.series.get(liveKey(venue, k.symbol, k.timeframe));
+        if (s === undefined) return;
+        const updates = s.builder.onKline(k);
+        if (updates.length > 0) this.events.bars?.(s.key, updates);
+        const rolled = venue === 'hyperliquid' && updates.some((u) => u.final);
+        if (rolled || s.builder.unconfirmed().length > 0) this.scheduleConfirm(s);
+        return;
+      }
+      case 'top':
+      case 'depth': {
+        const symbol = event.kind === 'top' ? event.top.symbol : event.depth.symbol;
+        const book = this.books.get(marketKey(venue, symbol));
+        if (book === undefined) return;
+        const rows = event.kind === 'top' ? book.applyTop(event.top) : book.applyDepth(event.depth);
+        if (rows.length > 0) this.events.book?.(venue, symbol, rows, book.top());
+        return;
+      }
+      default:
+        return;
+    }
+  }
+}

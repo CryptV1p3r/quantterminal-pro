@@ -1,0 +1,229 @@
+import { readFileSync } from 'node:fs';
+
+import { expect, test, type Page, type Route, type WebSocketRoute } from '@playwright/test';
+
+import { SCREENSHOT_DIR } from './fixtures.ts';
+
+/**
+ * Live data end to end on the recorded Binance session (`fixtures/live`): the market-data-only
+ * REST host and the combined-stream WebSocket are routed to the fixture, replayed in real time
+ * on a clock that starts when Live is switched on. Every other host stays blocked.
+ */
+
+interface RestPage {
+  sent_ms: number;
+  recv_ms: number;
+  rows: unknown[][];
+}
+interface Rest {
+  time: { body: { serverTime: number } };
+  '1m': RestPage;
+  '3m': RestPage;
+  gap_1m: RestPage & { from_ms: number };
+}
+interface Frame {
+  recv_ms: number;
+  frame: string;
+}
+
+const FIXTURES = new URL('../../../fixtures/live/', import.meta.url);
+const REST = JSON.parse(readFileSync(new URL('binance-btcusdt-rest.json', FIXTURES), 'utf8')) as Rest;
+const FRAMES = readFileSync(new URL('binance-btcusdt.jsonl', FIXTURES), 'utf8')
+  .split('\n')
+  .filter((l) => l.trim() !== '')
+  .map((l) => JSON.parse(l) as Frame);
+/** The fixture's REST snapshot time: the replay clock's zero. */
+const T0 = REST['1m'].sent_ms;
+const CORS = { 'access-control-allow-origin': '*', 'content-type': 'application/json' };
+
+/** Klines before `endTime` (scrolling left): a deterministic flat walk under the fixture history. */
+function olderRows(endTime: number, limit: number): unknown[][] {
+  const first = REST['1m'].rows[0] as [number];
+  const rows: unknown[][] = [];
+  // The newest row is the bar that contains endTime (Binance returns rows opening at or before it).
+  for (let open = Math.min(first[0] - 60_000, endTime - (endTime % 60_000)), n = 0; n < limit && open > first[0] - 2_500 * 60_000; open -= 60_000, n += 1) {
+    const k = (open / 60_000) % 97;
+    const close = (96_990 + k / 10).toFixed(2);
+    rows.unshift([open, '96990.00', (96_991 + k / 10).toFixed(2), '96989.00', close, '12.50000000', open + 59_999, '1212375.00000000', 40, '6.20000000', '601346.00000000', '0']);
+  }
+  return rows;
+}
+
+/** Replays the recorded session: REST routes, and a WebSocket that streams what each client subscribed to. */
+class Replay {
+  anchor: number | null = null;
+  readonly klineQueries: URLSearchParams[] = [];
+  readonly sockets: { route: WebSocketRoute; streams: Set<string>; open: boolean }[] = [];
+  private cursor = 0;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+
+  /** Fixture time now. */
+  now(): number {
+    return this.anchor === null ? T0 : T0 + (Date.now() - this.anchor);
+  }
+
+  async install(page: Page): Promise<void> {
+    await page.route('https://data-api.binance.vision/**', (route: Route) => this.rest(route));
+    await page.routeWebSocket(/^wss:\/\/data-stream\.binance\.vision/, (ws) => this.connect(ws));
+  }
+
+  private async rest(route: Route): Promise<void> {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/api/v3/time') {
+      this.anchor ??= Date.now();
+      return route.fulfill({ headers: CORS, body: JSON.stringify({ serverTime: this.now() }) });
+    }
+    if (url.pathname === '/api/v3/klines') {
+      this.klineQueries.push(url.searchParams);
+      const interval = url.searchParams.get('interval') ?? '';
+      const limit = Number(url.searchParams.get('limit') ?? '1000');
+      const end = url.searchParams.get('endTime');
+      const start = url.searchParams.get('startTime');
+      let rows: unknown[][];
+      if (end !== null) rows = interval === '1m' ? olderRows(Number(end), limit) : [];
+      else if (start !== null) rows = (interval === '1m' ? REST.gap_1m.rows : REST['3m'].rows).filter((r) => (r[0] as number) >= Number(start));
+      else rows = interval === '1m' ? REST['1m'].rows : interval === '3m' ? REST['3m'].rows : [];
+      return route.fulfill({ headers: CORS, body: JSON.stringify(rows) });
+    }
+    return route.fulfill({ status: 404, headers: CORS, body: '{"code":-1,"msg":"not routed"}' });
+  }
+
+  private connect(route: WebSocketRoute): void {
+    const streams = new Set((new URL(route.url()).searchParams.get('streams') ?? '').split('/').filter((s) => s !== ''));
+    const socket = { route, streams, open: true };
+    this.sockets.push(socket);
+    route.onMessage((message) => {
+      const control = JSON.parse(String(message)) as { method: string; params?: string[]; id: number };
+      if (control.method === 'SUBSCRIBE') for (const s of control.params ?? []) streams.add(s);
+      if (control.method === 'UNSUBSCRIBE') for (const s of control.params ?? []) streams.delete(s);
+      route.send(JSON.stringify({ result: control.method === 'LIST_SUBSCRIPTIONS' ? [...streams] : null, id: control.id }));
+    });
+    route.onClose(() => {
+      socket.open = false;
+    });
+    this.pump();
+  }
+
+  /** Sends every frame whose time has come to every open socket subscribed to its stream. */
+  private pump(): void {
+    if (this.timer !== null) clearTimeout(this.timer);
+    const now = this.now();
+    while (this.cursor < FRAMES.length && (FRAMES[this.cursor] as Frame).recv_ms <= now) {
+      const { frame } = FRAMES[this.cursor] as Frame;
+      const stream = (JSON.parse(frame) as { stream: string }).stream;
+      for (const s of this.sockets) if (s.open && (s.streams.has(stream) || stream === '!serverShutdown')) s.route.send(frame);
+      this.cursor += 1;
+    }
+    const next = FRAMES[this.cursor];
+    if (next !== undefined) this.timer = setTimeout(() => this.pump(), Math.max(5, next.recv_ms - this.now()));
+  }
+
+  /** Drops every open connection, as a network blip would. */
+  drop(): void {
+    for (const s of this.sockets) {
+      if (!s.open) continue;
+      s.open = false;
+      void s.route.close({ code: 1006, reason: 'network blip' }).catch(() => undefined);
+    }
+  }
+
+  stop(): void {
+    if (this.timer !== null) clearTimeout(this.timer);
+  }
+}
+
+test('live Binance feed: backfill, ticking candles, bar closes, lake persistence, paging, reconnect gap fill and live order flow', async ({ page }) => {
+  test.setTimeout(150_000);
+  await page.setViewportSize({ width: 1600, height: 1000 });
+  const replay = new Replay();
+  await replay.install(page);
+  await page.goto('/');
+  await expect(page.getByTestId('lake-status')).toContainText('Lake:', { timeout: 60_000 });
+
+  // Off by default; switching it on points the active pane at BTCUSDT@binance 1m.
+  const badge = page.getByTestId('live-badge');
+  await expect(badge).toHaveAttribute('data-state', 'off');
+  await page.getByTestId('live-toggle').click();
+  await expect(page.getByTestId('live-toggle')).toHaveAttribute('aria-checked', 'true');
+
+  // The REST backfill is charted at once, then the stream connects.
+  await expect(page.getByTestId('status')).toContainText('BTCUSDT@binance 1m', { timeout: 30_000 });
+  await expect(badge).toHaveAttribute('data-state', 'live', { timeout: 15_000 });
+  await expect(page.getByTestId('live-latency')).toHaveText(/^\d+ ms$/);
+  const first = replay.klineQueries[0];
+  expect(first?.get('symbol')).toBe('BTCUSDT');
+  expect(first?.get('interval')).toBe('1m');
+  expect(first?.get('limit')).toBe('1000');
+  // The client asks for wss://data-stream.binance.vision:443/...; the browser drops the default port.
+  expect(replay.sockets[0]?.route.url()).toBe('wss://data-stream.binance.vision/stream?streams=btcusdt@aggTrade/btcusdt@bookTicker/btcusdt@kline_1m');
+
+  // Every trade ticks the forming candle (batched per frame) and flashes the live price line.
+  const pane = page.getByTestId('chart-pane').first();
+  await expect(pane).toHaveAttribute('data-live', 'on');
+  await expect.poll(async () => Number(await pane.getAttribute('data-live-updates')), { timeout: 15_000 }).toBeGreaterThan(20);
+  await expect(pane).toHaveAttribute('data-live-flash', /^(up|down)$/);
+  await expect(page.getByTestId('live-price')).toHaveText(/^9\d{4}\.\d+$/);
+  const closeBefore = await pane.getAttribute('data-live-close');
+  await expect.poll(async () => pane.getAttribute('data-live-close'), { timeout: 15_000 }).not.toBe(closeBefore);
+
+  // The 20:58 bar closes about 20 s in (its final kline): it and the backfill are saved to the lake, with every trade.
+  const formingAtStart = Number(await pane.getAttribute('data-live-open'));
+  await expect.poll(async () => Number(await pane.getAttribute('data-live-open')), { timeout: 40_000 }).toBeGreaterThan(formingAtStart);
+  const persisted = page.getByTestId('live-persisted');
+  await expect.poll(async () => Number(await persisted.getAttribute('data-bars')), { timeout: 15_000 }).toBeGreaterThanOrEqual(REST['1m'].rows.length);
+  await expect(page.getByTestId('lake-status')).toContainText(/Lake: [1-9]\d* bars/);
+  expect(Number(await persisted.getAttribute('data-ticks'))).toBeGreaterThan(50);
+  await page.screenshot({ path: `${SCREENSHOT_DIR}/live-chart.png` });
+
+  // Live order flow: the panel subscribes the book and computes footprint, CVD and the DOM ladder from the tape.
+  await page.getByTestId('panel-orderflow').click();
+  await expect(page.getByTestId('orderflow-live')).toBeVisible({ timeout: 15_000 });
+  await expect.poll(() => replay.sockets.some((s) => s.streams.has('btcusdt@depth20@100ms')), { timeout: 10_000 }).toBe(true);
+  // The tape has run since Live came on: the footprint covers minutes of trades at once.
+  const tradesOnTape = async () => Number(/^(\d+) trades/.exec((await page.getByTestId('orderflow-summary').textContent()) ?? '')?.[1] ?? 0);
+  await expect.poll(tradesOnTape, { timeout: 15_000 }).toBeGreaterThan(50);
+  await expect(page.getByTestId('orderflow-summary')).toContainText(/trades → [2-9]\d* bars/);
+  await expect(page.getByTestId('dom-panel')).not.toContainText('Import book updates', { timeout: 15_000 });
+  await expect(page.getByTestId('dom-panel')).toContainText(/bid 9\d{4}/, { timeout: 15_000 });
+  await expect.poll(async () => Number(await persisted.getAttribute('data-book')), { timeout: 15_000 }).toBeGreaterThan(0);
+  await page.screenshot({ path: `${SCREENSHOT_DIR}/live-orderflow.png` });
+  await page.getByTestId('panel-orderflow').click();
+
+  // The 29 backfilled bars did not fill the view, so the chart already paged back once
+  // (endTime = oldest - 1); scrolling (zooming) out past the first bar pages again.
+  const endTimes = () => replay.klineQueries.filter((q) => q.has('endTime')).map((q) => Number(q.get('endTime')));
+  expect(endTimes()[0]).toBe((REST['1m'].rows[0] as [number])[0] - 1);
+  const barsShown = async () => Number(/^(\d+) bars/.exec((await page.getByTestId('status').textContent()) ?? '')?.[1] ?? 0);
+  const before = await barsShown();
+  const pagesBefore = endTimes().length;
+  const box = await page.getByTestId('chart-surface').first().boundingBox();
+  if (box === null) throw new Error('no chart surface');
+  // Zoom out (wheel) and drag the chart to the right (back in time) until it asks for more.
+  for (let i = 0; i < 30 && (await barsShown()) === before; i += 1) {
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    for (let k = 0; k < 4; k += 1) await page.mouse.wheel(0, 500);
+    await page.mouse.move(box.x + 100, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width - 150, box.y + box.height / 2, { steps: 8 });
+    await page.mouse.up();
+    await page.waitForTimeout(100);
+  }
+  await expect.poll(barsShown, { timeout: 15_000 }).toBeGreaterThan(before);
+  const pages = endTimes();
+  expect(pages.length).toBeGreaterThan(pagesBefore);
+  // The first page brought 1,000 bars: the next one ends just before them.
+  expect(pages[pagesBefore]).toBe((pages[0] as number) - 1_000 * 60_000);
+
+  // A dropped socket reconnects with backoff and fills the gap over REST from the newest closed bar.
+  replay.drop();
+  await expect(badge).toHaveAttribute('data-state', 'reconnecting', { timeout: 10_000 });
+  await expect(badge).toHaveAttribute('data-state', 'live', { timeout: 20_000 });
+  await expect.poll(() => replay.klineQueries.some((q) => q.has('startTime')), { timeout: 10_000 }).toBe(true);
+  expect(replay.sockets.length).toBeGreaterThanOrEqual(2);
+
+  // Live off: the chart stays on the cached bars.
+  await page.getByTestId('live-toggle').click();
+  await expect(badge).toHaveAttribute('data-state', 'off');
+  await expect(page.getByTestId('status')).toContainText('BTCUSDT@binance 1m');
+  replay.stop();
+});

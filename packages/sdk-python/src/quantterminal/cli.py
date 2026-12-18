@@ -15,11 +15,19 @@
     quantterminal screen LAKE "QUERY" [--timeframe 1d] [--intraday-timeframe 1m] [--explain]
     quantterminal agent LAKE "REQUEST" --out DIR [--symbol S] [--timeframe TF] [--skip-checks]
     quantterminal verify DIR [--trusted-key BASE64]... [--reproduce]
+    quantterminal live LAKE [--binance SYMBOL:TF,TF]... [--hyperliquid COIN:TF]... [--seconds N]
+        [--backfill N] [--binance-ws URL] [--binance-rest URL] [--hyperliquid-ws URL]
+        [--hyperliquid-info URL]
 
 ``agent`` runs the chart-to-backtest pipeline ("fetch BTC 1h data -> find bullish engulfing ->
 build a strategy with $1,000 capital -> backtest") and writes the run directory with its signed
 certificate; ``verify`` checks a run directory (written here, by the MCP server or by the web
 workstation) against its certificate, and with ``--reproduce`` re-runs the six checks.
+
+``live`` streams closed bars from the keyless Binance spot and Hyperliquid market-data feeds into
+the lake (``--binance BTCUSDT:1m,5m --hyperliquid BTC:1m``): it backfills up to ``--backfill``
+bars per series, then upserts every bar as it closes, reconnecting and filling gaps on its own.
+It runs for ``--seconds`` or until interrupted, reporting each batch on stderr.
 
 ``KIND`` is a type name (``NormalizedBar``) or a table name (``normalized_bars``). ``--start`` and
 ``--end`` take epoch milliseconds or an ISO-8601 date or time (UTC unless it carries an offset).
@@ -30,8 +38,11 @@ status 1; usage errors exit with status 2.
 from __future__ import annotations
 
 import argparse
+import asyncio
+import contextlib
 import json
 import re
+import signal
 import sys
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
@@ -40,10 +51,10 @@ from typing import Any
 
 import duckdb
 
-from . import agent, certificates, market, screener
+from . import agent, certificates, live, market, screener
 from .interchange import FORMATS, ExportFormat, check_format
 from .lake import DataLake, Filters, OnConflict
-from .primitives import PrimitiveKind
+from .primitives import NormalizedBar, PrimitiveKind
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _ON_CONFLICT: tuple[OnConflict, ...] = ("replace", "ignore", "error")
@@ -161,6 +172,25 @@ def _parser() -> argparse.ArgumentParser:
         help="base64 public key whose signatures count (repeatable; any signer when absent)",
     )
     check.add_argument("--reproduce", action="store_true", help="re-run the six checks too")
+
+    feed = commands.add_parser("live", help="stream closed live bars into the lake")
+    feed.add_argument("lake", type=Path, help="DuckDB lake file (created if missing)")
+    feed.add_argument(
+        "--binance", action="append", default=[], help="SYMBOL:TF[,TF...], e.g. BTCUSDT:1m,5m"
+    )
+    feed.add_argument(
+        "--hyperliquid", action="append", default=[], help="COIN:TF[,TF...], e.g. BTC:1m"
+    )
+    feed.add_argument("--seconds", type=float, default=None, help="stop after N seconds")
+    feed.add_argument(
+        "--backfill", type=int, default=live.BINANCE_KLINES_LIMIT, help="bars per series (1000)"
+    )
+    feed.add_argument("--binance-ws", default=live.BINANCE_WS_BASE, help=argparse.SUPPRESS)
+    feed.add_argument("--binance-rest", default=live.BINANCE_REST_BASE, help=argparse.SUPPRESS)
+    feed.add_argument("--hyperliquid-ws", default=live.HYPERLIQUID_WS_URL, help=argparse.SUPPRESS)
+    feed.add_argument(
+        "--hyperliquid-info", default=live.HYPERLIQUID_INFO_URL, help=argparse.SUPPRESS
+    )
     return parser
 
 
@@ -363,6 +393,57 @@ def _verify(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
+async def _stream(feed: live.LiveBarFeed, seconds: float | None) -> None:
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        with contextlib.suppress(NotImplementedError, RuntimeError):
+            loop.add_signal_handler(sig, stop.set)
+    if seconds is not None:
+        loop.call_later(seconds, stop.set)
+    await feed.run(stop)
+
+
+def _live(args: argparse.Namespace) -> dict[str, Any]:
+    markets = [live.LiveMarket.parse("binance", text) for text in args.binance]
+    markets += [live.LiveMarket.parse("hyperliquid", text) for text in args.hyperliquid]
+    if not markets:
+        raise ValueError("name at least one market: --binance SYMBOL:TF or --hyperliquid COIN:TF")
+    if args.seconds is not None and args.seconds <= 0:
+        raise ValueError("--seconds must be positive")
+    written: dict[str, int] = {}
+    with DataLake(args.lake) as lake:
+
+        def store(bars: list[NormalizedBar]) -> None:
+            lake.ingest(bars, on_conflict="replace")
+            last = bars[-1]
+            key = f"{last.venue}:{last.symbol}:{last.timeframe}"
+            written[key] = written.get(key, 0) + len(bars)
+            when = datetime.fromtimestamp(last.ts_open / 1000, tz=UTC).isoformat()
+            print(f"{key}: {len(bars)} closed bar(s), newest {when}", file=sys.stderr)
+
+        feed = live.LiveBarFeed(
+            markets,
+            store,
+            backfill_bars=args.backfill,
+            binance_ws=args.binance_ws,
+            binance_rest=args.binance_rest,
+            hyperliquid_ws=args.hyperliquid_ws,
+            hyperliquid_info=args.hyperliquid_info,
+        )
+        asyncio.run(_stream(feed, args.seconds))
+    return {
+        "command": "live",
+        "lake": str(args.lake),
+        "markets": [
+            {"venue": m.venue, "symbol": m.symbol, "timeframes": list(m.timeframes)}
+            for m in feed.markets
+        ],
+        "bars_written": written,
+        "status": feed.status(),
+    }
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
@@ -374,6 +455,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             summary = _agent(args)
         elif args.command == "verify":
             summary = _verify(args)
+        elif args.command == "live":
+            summary = _live(args)
         else:
             summary = _export(args) if args.command == "export" else _import(args)
     except (ValueError, TypeError, LookupError, OSError, duckdb.Error) as error:

@@ -61,6 +61,7 @@ from quantterminal.lake import FIRST_MS, LAST_MS
 from .alerts import MAX_INTERVAL_S, AlertError, AlertSettings, UnknownAlertError
 from .domain import BracketPolicy, Side
 from .engine import Engine
+from .lakelock import reading
 from .notify import PushNotifier, finite, notification_text, post_webhook
 from .store import UnknownBracketError
 
@@ -507,7 +508,7 @@ class SmartAlerts:
         if lake_path is None or not lake_path.exists():
             return None
         try:
-            with DataLake(lake_path, read_only=True) as lake:
+            with reading(lake_path) as lake:
                 return agent.instruments(lake)
         except Exception as error:
             log.warning("cannot read the alert lake's instruments: %s", error)
@@ -771,17 +772,17 @@ class SmartAlerts:
         if not lake_path.exists():
             return [_Reading(error=f"the lake {lake_path.name} does not exist")] * len(alerts)
         try:
-            lake = DataLake(lake_path, read_only=True)
+            with reading(lake_path) as lake:
+                return [self._read_safely(lake, alert) for alert in alerts]
         except Exception as error:
             return [_Reading(error=f"cannot open the lake: {error}")] * len(alerts)
-        readings = []
-        with lake:
-            for alert in alerts:
-                try:
-                    readings.append(self._read_one(lake, alert))
-                except Exception as error:
-                    readings.append(_Reading(error=str(error) or type(error).__name__))
-        return readings
+
+    @classmethod
+    def _read_safely(cls, lake: DataLake, alert: SmartAlert) -> _Reading:
+        try:
+            return cls._read_one(lake, alert)
+        except Exception as error:
+            return _Reading(error=str(error) or type(error).__name__)
 
     @staticmethod
     def _read_one(lake: DataLake, alert: SmartAlert) -> _Reading:

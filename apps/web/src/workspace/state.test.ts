@@ -19,6 +19,14 @@ describe('workspace reducer', () => {
     expect(visiblePanes(s).map((p) => p.instrument)).toEqual(['ETHUSDT@binance', 'BTCUSDT@binance', 'BTCUSDT@binance', 'BTCUSDT@binance']);
   });
 
+  it('keeps panes on live instruments still being backfilled, and returns the same state when nothing changes', () => {
+    let s = run([{ type: 'data', available }, { type: 'series', pane: 0, instrument: 'SOLUSDT@binance', timeframe: '1s' }]);
+    expect(run([{ type: 'data', available }], s).panes[0]?.instrument).toBe('BTCUSDT@binance');
+    s = run([{ type: 'data', available, keep: ['SOLUSDT@binance'] }], s);
+    expect(s.panes[0]).toMatchObject({ instrument: 'SOLUSDT@binance', timeframe: '1s' });
+    expect(workspaceReducer(s, { type: 'data', available, keep: ['SOLUSDT@binance'] })).toBe(s);
+  });
+
   it('applies symbol and timeframe changes to every visible pane only when synced', () => {
     let s = run([{ type: 'data', available }, { type: 'layout', id: '2v' }]);
     s = run([{ type: 'series', pane: 1, instrument: 'ETHUSDT@binance', timeframe: '5m' }], s);

@@ -60,7 +60,8 @@ export type WorkspaceAction =
   | { type: 'layout'; id: string }
   | { type: 'activate'; pane: number }
   | { type: 'series'; pane: number; instrument?: string; timeframe?: string }
-  | { type: 'data'; available: readonly Available[] }
+  /** `keep`: instruments panes may show before their bars arrive (live series being backfilled). */
+  | { type: 'data'; available: readonly Available[]; keep?: readonly string[] }
   | { type: 'sync'; key: SyncKey; on: boolean }
   | { type: 'resize'; axis: 'cols' | 'rows'; index: number; delta: number }
   | { type: 'indicators'; pane: number; ids: string[] }
@@ -155,13 +156,21 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
     case 'data': {
       const first = action.available[0];
       if (first === undefined) return state;
-      const known = new Set(action.available.map((a) => a.instrument));
+      const known = new Set([...action.available.map((a) => a.instrument), ...(action.keep ?? [])]);
+      let changed = false;
       const panes = state.panes.map((p) => {
         if (p.instrument !== null && known.has(p.instrument)) {
-          return p.timeframe === null ? { ...p, timeframe: action.available.find((a) => a.instrument === p.instrument)?.timeframe ?? null } : p;
+          if (p.timeframe !== null) return p;
+          const timeframe = action.available.find((a) => a.instrument === p.instrument)?.timeframe ?? null;
+          if (timeframe === null) return p;
+          changed = true;
+          return { ...p, timeframe };
         }
+        changed = true;
         return { ...p, instrument: first.instrument, timeframe: first.timeframe };
       });
+      // Live data refreshes the catalog every second: an unchanged workspace stays the same object.
+      if (!changed) return state;
       const ids = new Set(panes.map((p) => p.id));
       return { ...state, panes, drawings: state.drawings.filter((d) => ids.has(d.paneId)) };
     }

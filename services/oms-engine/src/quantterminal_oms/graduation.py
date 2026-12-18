@@ -274,9 +274,9 @@ class GraduationLock:
         """Bars of one series from the server's lake."""
         if self.settings.lake is None:
             raise GraduationInputError("the server has no [graduation] lake configured")
-        from quantterminal import DataLake
+        from .lakelock import reading
 
-        with DataLake(self.settings.lake, read_only=True) as lake:
+        with reading(self.settings.lake) as lake:
             return lake.bars(symbol, venue, timeframe, start_ms, end_ms)
 
     async def graduate(

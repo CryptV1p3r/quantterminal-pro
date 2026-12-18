@@ -68,6 +68,43 @@ uv sync && pnpm install
 bash scripts/verify.sh
 ```
 
+## Live data
+
+Crypto charts can run live with no account and no API key. Switch **Live** on in the top bar,
+pick a venue (Binance spot or Hyperliquid perps), a symbol (★ adds it to the watchlist) and a
+timeframe:
+
+* The chart loads the last 1,000 bars from Binance's public market-data host
+  (`data-api.binance.vision`) or Hyperliquid's `candleSnapshot`, saves them in the browser lake
+  and pages further back as you scroll left.
+* Every trade moves the forming candle, the crosshair price and the flashing `LIVE` price line
+  (Binance `aggTrade` + `bookTicker` on `data-stream.binance.vision`, Hyperliquid `trades` +
+  `bbo`); the venue's own klines/candles only settle bar boundaries. Closed bars and trades are
+  saved to the lake, so charts, indicators and backtests keep working offline or with Live off.
+* The badge shows `Live`, `Reconnecting` or `Offline` and the measured latency. Dropped
+  connections, Binance `serverShutdown` notices and its 24-hour limit reconnect on their own
+  and fill the gap from REST.
+* With the order flow panel open, the live market feeds the footprint, CVD and DOM ladder
+  (`depth20@100ms`, Hyperliquid `l2Book` with `fast: true`), aggressor side from each trade.
+
+Smart alerts on the OMS get the same bars as they close when `oms.toml` has a `[live]` table
+(start.sh writes one; add it to an older `~/.quantterminal/oms.toml` yourself):
+
+```toml
+[live]
+follow_alerts = true    # stream each enabled smart alert's series on binance or hyperliquid
+# markets = ["binance:BTCUSDT:1m,5m", "hyperliquid:BTC:1m"]   # stream these always
+```
+
+An alert created from a live chart (`BTCUSDT` on `binance`, `1m`) is then evaluated the moment
+its bar closes, and an armed Alert → Bracket still goes to the paper venue unless
+`[alerts] live_actions = true`. `GET /v1/live` shows the feed. From a shell:
+
+```bash
+uv run quantterminal live ~/.quantterminal/lake.duckdb --binance BTCUSDT:1m,5m --hyperliquid BTC:1m
+pnpm --filter @quantterminal/sdk live:smoke -- --venue both --seconds 70   # real-network check
+```
+
 ## Claude Code
 
 `.mcp.json` registers two MCP servers: `quantterminal` (the lake, pattern detector, strategy

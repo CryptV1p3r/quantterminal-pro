@@ -18,7 +18,10 @@
 # the Tauri v2 desktop shell (fmt, clippy, a release build that embeds the web app, and a
 # WebDriver smoke test under xvfb), Playwright specs for multiplayer rooms, the social ledger,
 # the marketplace and copy trading, the mobile workstation and offline PWA mode, and the
-# self-test of the local launcher (scripts/start.sh).
+# self-test of the local launcher (scripts/start.sh). Phase 7 adds the live-feed fixtures
+# (recorded-format Binance and Hyperliquid sessions, reproducible from plain Python), vitest
+# of the TypeScript live core, pytest of the Python live bar feed and the OMS [live] feeder
+# against local venue replays, and the Playwright live chart and order flow spec.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -63,8 +66,9 @@ uv run --quiet scripts/reference/quant_fixtures.py
 uv run --quiet scripts/reference/orderflow_fixtures.py
 uv run --quiet scripts/reference/risk_fixtures.py
 uv run --quiet scripts/reference/social_fixtures.py
+uv run --quiet scripts/reference/live_fixtures.py
 git diff --exit-code -- fixtures/indicators fixtures/quant fixtures/orderflow fixtures/risk \
-  fixtures/social fixtures/marketplace
+  fixtures/social fixtures/marketplace fixtures/live
 test -z "$(git ls-files --others --exclude-standard fixtures)"
 
 step "Python: sync"

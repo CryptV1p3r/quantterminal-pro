@@ -20,7 +20,8 @@ research OS, built to surpass TradingView. Full product spec: `docs/SPEC.md`.
 4. **Phase order is strict:** 1 Monorepo, primitives, DuckDB/Parquet, Rust/WASM core, Export/SDK →
    2 Server-side OCO/OTO OMS and connectors → 3 1–16 chart parity and 6 quant checks →
    4 Order flow/footprint, custom sessions, NL screener → 5 Agentic chart-to-backtest and risk
-   cockpit → 6 Multiplayer, social ledger, marketplace, Tauri/PWA offline shell.
+   cockpit → 6 Multiplayer, social ledger, marketplace, Tauri/PWA offline shell → 7 Live keyless
+   crypto market data (Binance spot, Hyperliquid perps).
 
 ## Repository layout
 
@@ -38,18 +39,19 @@ research OS, built to surpass TradingView. Full product spec: `docs/SPEC.md`.
 | `fixtures/risk/risk.json` | Portfolio risk reference (five holdings incl. a short and a bond, SPY/QQQ/BTC factors): VaR/ES three ways, components, factor model, clusters, rolling correlation, drawdown, the four scenarios, from the NumPy/SciPy `scripts/reference/risk_fixtures.py` | Phase 5 ✓ |
 | `fixtures/social/social.json` | Reference values for reputation (R, Sortino, Calmar, shrinkage, decay), leave-one-out Sharpe contributions, the spam and pump-and-dump screen and track-record metrics, from the plain-Python `scripts/reference/social_fixtures.py` | Phase 6 ✓ |
 | `fixtures/marketplace/*.wasm` | The two sample marketplace modules (`qt_ema_cross` strategy, `qt_zscore` indicator), built from `crates/creator-modules` by `scripts/build-creator-modules.sh`; verify.sh rebuilds them and requires identical bytes | Phase 6 ✓ |
+| `fixtures/live/*` | Recorded-format live sessions (`{"recv_ms", "frame"}` lines): Binance combined streams for BTCUSDT (`aggTrade`, `bookTicker`, `depth20@100ms`, `kline_1m`/`kline_3m`, a `serverShutdown`) and a Hyperliquid BTC session (`trades`, `bbo`, fast `l2Book`, `candle`, `pong`), their REST answers (backfill, gap fill) and the bars a `Decimal` aggregation of every simulated trade gives, from the plain-Python `scripts/reference/live_fixtures.py` | Phase 7 ✓ |
 | `crates/creator-modules` | Its own `no_std` Cargo workspace (not a member of the main one): the creator SDK for sandbox ABI v1 (`sdk`, manifest in the `qt.manifest` custom section) and the two sample modules | Phase 6 ✓ |
 | `fixtures/agent/signed-certificate.json` | A chart-to-backtest certificate signed with a throwaway Ed25519 key (public key only), recorded by `scripts/reference/signed_certificate.py`. verify.sh does not regenerate it (every recording signs with a new key); tests require a fresh run's payload to equal it byte for byte | Phase 5 ✓ |
 | `crates/quant-core` | Rust 2024 core → native + `wasm32-unknown-unknown`. Primitives, validation, Arrow schemas, columnar encode/decode, zero-copy views, Parquet I/O, indicators, `backtest` (bar, tick and vectorized runners over a JSON `StrategySpec` with a canonical SHA-256 `strategy_hash`), `checks` (WFA, PBO/CSCV, DSR, cost stress, sensitivity surface, Monte Carlo, `validate`), `seasonals`, `orderflow` (tick/Lee-Ready classification, book reconstruction, footprints with diagonal/horizontal imbalances and stacked zones, delta bars, icebergs, absorption), `sessions` (session VWAP with σ bands, initial balance, session profiles, events), `screener` (English → parameterized DuckDB SQL), `agent` (request planner, pattern detector, strategy compiler and run artifacts of the chart-to-backtest pipeline), `alerts` (English → AND/OR/NOT/SEQUENCE rule trees, three-valued evaluation), `risk` (parametric/historical/Monte Carlo VaR and ES, component VaR, orthogonalized SPY/QQQ/BTC factor model, average-linkage clusters, rolling correlation, drawdown attribution, scenario stress tests), `sandbox` (creator WebAssembly in wasmi: no imports, fuel per call, memory cap, causal bar feeding; indicator audit for determinism and repainting; modules are `StrategySource`s so the six checks run on them unchanged), `social` (reputation, Sharpe contributions, the pre-publication spam and pump-and-dump screen, track-record metrics), and `api` (the JSON API every binding wraps) | Phase 6 ✓ |
 | `crates/quant-py` (`quantterminal-core`) | PyO3 bindings of `quant-core` (module `quantterminal_core`): indicators, volume profile, CVD, validator, backtests, the six checks, seasonals, order flow, session analytics, the screener compiler, the chart-to-backtest pipeline, the alert compiler, the risk report, the module sandbox and the social scoring, on Arrow arrays via the C data interface. Built by maturin through `uv sync` | Phase 6 ✓ |
 | `crates/quant-node` | napi-rs bindings of `quant-core`, same surface as the WASM build | Phase 6 ✓ |
-| `packages/sdk-python` (`quantterminal`) | Strict pydantic models, `DataLake` (DuckDB; Parquet/CSV/Arrow export and import, filters, hive partitions, ingest subscriptions), `quantterminal` CLI, `quantterminal.indicators` (Rust engine on Arrow bars), `quantterminal.quant` (backtests, six checks, seasonals), `quantterminal.strategy` (strategy builder, also run by Pyodide in the browser), `quantterminal.market` (SEC EDGAR fundamentals, FRED release calendar, iShares holdings, CoinGecko markets; `quantterminal market`), `quantterminal.orderflow` (book and footprint tables, order flow over stored ticks), `quantterminal.sessions` (templates → UTC windows with `zoneinfo`), `quantterminal.screener` (`quantterminal screen`), `quantterminal.agent` (chart-to-backtest runs: Parquet snapshot, typed `strategy.py`, equity/drawdown CSV and SVG, sensitivity heatmap SVG, signed certificate; `quantterminal agent`), `quantterminal.certificates` (Ed25519; `quantterminal verify --reproduce`), `quantterminal.alerts`, `quantterminal.risk`, `quantterminal.sandbox` (inspect, run, audit and validate marketplace modules), `quantterminal.social` (reputation, screen, track records), and the `quantterminal-mcp` MCP server (lake, pattern detector, compiler, backtester, six checks, alerts, risk; stdio, or `--http` on loopback with DNS-rebinding protection) | Phase 6 ✓ |
-| `packages/sdk-ts` (`@quantterminal/sdk`) | Types, strict decoders, validators, DuckDB column contract, `DataLake` on native DuckDB (`/node`) or DuckDB-WASM (`/duckdb-wasm`) with Parquet/CSV/Arrow export and import, `MarketStore` (market tables: Parquet/CSV import, snapshots, fundamentals, calendar) with iShares and CoinGecko parsers, `OrderFlowStore` (book updates, footprint cells, tape columns), session templates (`templateWindows` via `Intl`), screener runner (`runScreen`), `certificates` (Ed25519 signing and `verifyRun` on WebCrypto) | Phase 5 ✓ |
+| `packages/sdk-python` (`quantterminal`) | Strict pydantic models, `DataLake` (DuckDB; Parquet/CSV/Arrow export and import, filters, hive partitions, ingest subscriptions), `quantterminal` CLI, `quantterminal.indicators` (Rust engine on Arrow bars), `quantterminal.quant` (backtests, six checks, seasonals), `quantterminal.strategy` (strategy builder, also run by Pyodide in the browser), `quantterminal.market` (SEC EDGAR fundamentals, FRED release calendar, iShares holdings, CoinGecko markets; `quantterminal market`), `quantterminal.orderflow` (book and footprint tables, order flow over stored ticks), `quantterminal.sessions` (templates → UTC windows with `zoneinfo`), `quantterminal.screener` (`quantterminal screen`), `quantterminal.agent` (chart-to-backtest runs: Parquet snapshot, typed `strategy.py`, equity/drawdown CSV and SVG, sensitivity heatmap SVG, signed certificate; `quantterminal agent`), `quantterminal.certificates` (Ed25519; `quantterminal verify --reproduce`), `quantterminal.alerts`, `quantterminal.risk`, `quantterminal.sandbox` (inspect, run, audit and validate marketplace modules), `quantterminal.social` (reputation, screen, track records), `quantterminal.live` (closed bars from the keyless Binance and Hyperliquid feeds: backfill, reconnect gap fills, Hyperliquid roll confirmation; `quantterminal live`), and the `quantterminal-mcp` MCP server (lake, pattern detector, compiler, backtester, six checks, alerts, risk; stdio, or `--http` on loopback with DNS-rebinding protection) | Phase 7 ✓ |
+| `packages/sdk-ts` (`@quantterminal/sdk`) | Types, strict decoders, validators, DuckDB column contract, `DataLake` on native DuckDB (`/node`) or DuckDB-WASM (`/duckdb-wasm`) with Parquet/CSV/Arrow export and import, `MarketStore` (market tables: Parquet/CSV import, snapshots, fundamentals, calendar) with iShares and CoinGecko parsers, `OrderFlowStore` (book updates, footprint cells, tape columns), session templates (`templateWindows` via `Intl`), screener runner (`runScreen`), `certificates` (Ed25519 signing and `verifyRun` on WebCrypto), `live` (`./live`, `./live/node`: Binance and Hyperliquid frame/REST parsers, `CandleBuilder` (trades layered on klines/candles, bar-close reconciliation), book state, REST backfill and gap fill, `ConnectionPool` (backoff, rotation, liveness probe, rate windows), `LiveHub`, rolling `LiveTape`, lake persistence; `scripts/live-smoke.ts` is the real-network check) | Phase 7 ✓ |
 | `packages/quant-wasm` (`@quantterminal/quant-wasm`) | Typed wrapper over the wasm-bindgen build of `quant-core` (indicators, volume profile, CVD, Rust validator, `strategyApi()`: backtests, six checks, seasonals; order flow, `sessionAnalytics`, `screenerCompile`; `agentPlan`/`agentResolve`/`agentRun`, `alertCompile`/`alertEvaluate`, `riskReport`/`riskScenarios`; `socialApi()`: reputation, screen, track records, sandboxed module runs). `pkg/` is generated by `scripts/build-wasm.sh`, not committed | Phase 6 ✓ |
 | `packages/quant-node` (`@quantterminal/quant-node`) | The same API as `quant-wasm` over the native addon for Node services and scripts. `native/quant_core.node` is built by `scripts/build-node.sh`, not committed | Phase 1 ✓ |
-| `apps/web` | React 19 + Vite 8 + Tailwind v4 + Lightweight Charts **5.3.0** (pinned). Open or import bars into the browser lake (DuckDB-WASM on OPFS); 1–16 pane workspace (`src/workspace`) with crosshair/symbol/timeframe/date-range/drawing sync, resampling, drawing tools (`src/drawings`, an LWC `PluginBase` primitive), Cmd/Ctrl+K palette (`src/palette`); bar/tick replay with paper orders (`src/replay`); Strategy Tester with JSON/TypeScript/Python editing in a worker (Sucrase, Pyodide served from `/pyodide/`) and the six-check diagnostics plus OMS graduation (`src/tester`); market heatmaps, seasonals, fundamentals and macro calendar (`src/market`); footprint custom series, CVD, profile/zone overlay and DOM ladder (`src/orderflow`); session template manager, shading, session VWAP/bands/IB/profiles and session alerts (`src/sessions`); NL screener with background alerts in the browser or on the OMS (`src/screener`); chart-to-backtest artifact viewer that runs the pipeline on the browser lake and signs certificates with a non-extractable WebCrypto key kept in IndexedDB, and verifies runs made by Python (`src/agent`); smart alert builder with live rule trees, Alert → Bracket hooks on the OMS, webhooks and Web Push (`src/alerts`); risk and stress cockpit on OMS positions or edited holdings (`src/risk`); multiplayer chart rooms on Yjs (y-websocket to the OMS, y-webrtc between peers) with named cursors, co-drawing, view/co-edit roles, comment threads pinned to `(price, time)` and a WebRTC voice huddle (`src/collab`); the signal feed, leaderboard and ledger verification (`src/social`, client-side Ed25519 checks in `src/oms/attest.ts`); the creator marketplace, track records, copy trading and billing (`src/marketplace`); the touch-first phone layout with swipeable chart decks and a CodeMirror strategy editor (`src/mobile`); the offline workspace (Yjs in IndexedDB, synced per user, queued paper orders) and its panel (`src/offline`); the service worker (`src/sw.ts`, `src/pwa.ts`, `vite-plugin-pwa` injectManifest: precache, Web Push) and `manifest.webmanifest` | Phase 6 ✓ |
+| `apps/web` | React 19 + Vite 8 + Tailwind v4 + Lightweight Charts **5.3.0** (pinned). Open or import bars into the browser lake (DuckDB-WASM on OPFS); 1–16 pane workspace (`src/workspace`) with crosshair/symbol/timeframe/date-range/drawing sync, resampling, drawing tools (`src/drawings`, an LWC `PluginBase` primitive), Cmd/Ctrl+K palette (`src/palette`); bar/tick replay with paper orders (`src/replay`); Strategy Tester with JSON/TypeScript/Python editing in a worker (Sucrase, Pyodide served from `/pyodide/`) and the six-check diagnostics plus OMS graduation (`src/tester`); market heatmaps, seasonals, fundamentals and macro calendar (`src/market`); footprint custom series, CVD, profile/zone overlay and DOM ladder (`src/orderflow`); session template manager, shading, session VWAP/bands/IB/profiles and session alerts (`src/sessions`); NL screener with background alerts in the browser or on the OMS (`src/screener`); chart-to-backtest artifact viewer that runs the pipeline on the browser lake and signs certificates with a non-extractable WebCrypto key kept in IndexedDB, and verifies runs made by Python (`src/agent`); smart alert builder with live rule trees, Alert → Bracket hooks on the OMS, webhooks and Web Push (`src/alerts`); risk and stress cockpit on OMS positions or edited holdings (`src/risk`); multiplayer chart rooms on Yjs (y-websocket to the OMS, y-webrtc between peers) with named cursors, co-drawing, view/co-edit roles, comment threads pinned to `(price, time)` and a WebRTC voice huddle (`src/collab`); the signal feed, leaderboard and ledger verification (`src/social`, client-side Ed25519 checks in `src/oms/attest.ts`); the creator marketplace, track records, copy trading and billing (`src/marketplace`); the touch-first phone layout with swipeable chart decks and a CodeMirror strategy editor (`src/mobile`); the offline workspace (Yjs in IndexedDB, synced per user, queued paper orders) and its panel (`src/offline`); the service worker (`src/sw.ts`, `src/pwa.ts`, `vite-plugin-pwa` injectManifest: precache, Web Push) and `manifest.webmanifest`; live market data (`src/live`: top-bar Live switch, venue/symbol picker with watchlist, timeframe, connection badge with latency; `useLiveFeed` runs the `LiveHub`, `LiveSeriesStore` taps chart panes outside React, closed bars, ticks and book rows go to the lake) | Phase 7 ✓ |
 | `apps/desktop` | Tauri v2 shell around the same web build (`src-tauri`: no capabilities, strict CSP, assets bundled, so it opens and backtests offline; IndexedDB lake snapshots where WebKitGTK has no OPFS). `e2e/smoke.ts` drives the release binary through `tauri-driver` | Phase 6 ✓ |
-| `services/oms-engine` (`quantterminal_oms`) | Server-side OCO/OTO bracket OMS: pure state machine, SQLite WAL store (commit before send), engine with recovery and audit, FastAPI API and `quantterminal-oms` server (TOML config), account-linked export; venues: paper fill engine, Hyperliquid (agent keys), CCXT Pro, IBKR, Tradovate, and the dYdX daemon. Phase 3 adds the graduation lock (`graduation.py`) and opt-in CORS for the web workstation; Phase 4 adds screener alerts (`alerts.py`: English compiled server-side, background scans of an `[alerts]` lake, signed webhooks); Phase 5 adds smart alerts (`smart_alerts.py`: English rule trees compiled server-side, armed Alert → Bracket hooks with one bracket per bar, webhooks), Web Push (`notify.py`, RFC 8291/8292 with a VAPID key) and the `quantterminal-oms-mcp` MCP server (paper venues only unless `--allow-live`, which `--http` refuses); Phase 6 adds users with hashed tokens (`identity.py`, `auth.py`), Yjs rooms, comment threads and WebRTC signaling (`collab.py`, pycrdt), the attestation key (`attest.py`), the hash-chained signal ledger (`ledger.py`), the marketplace with audit badges, pricing, entitlements, disputes and the paper → validated → live stages (`marketplace.py`), the copy router (`copytrade.py`), read-only track records (`track_records.py`) and the offline order reconciler (`workspace.py`) | Phase 2 ✓, lock Phase 3 ✓, alerts Phase 4 ✓, smart alerts Phase 5 ✓, Phase 6 ✓ |
+| `services/oms-engine` (`quantterminal_oms`) | Server-side OCO/OTO bracket OMS: pure state machine, SQLite WAL store (commit before send), engine with recovery and audit, FastAPI API and `quantterminal-oms` server (TOML config), account-linked export; venues: paper fill engine, Hyperliquid (agent keys), CCXT Pro, IBKR, Tradovate, and the dYdX daemon. Phase 3 adds the graduation lock (`graduation.py`) and opt-in CORS for the web workstation; Phase 4 adds screener alerts (`alerts.py`: English compiled server-side, background scans of an `[alerts]` lake, signed webhooks); Phase 5 adds smart alerts (`smart_alerts.py`: English rule trees compiled server-side, armed Alert → Bracket hooks with one bracket per bar, webhooks), Web Push (`notify.py`, RFC 8291/8292 with a VAPID key) and the `quantterminal-oms-mcp` MCP server (paper venues only unless `--allow-live`, which `--http` refuses); Phase 6 adds users with hashed tokens (`identity.py`, `auth.py`), Yjs rooms, comment threads and WebRTC signaling (`collab.py`, pycrdt), the attestation key (`attest.py`), the hash-chained signal ledger (`ledger.py`), the marketplace with audit badges, pricing, entitlements, disputes and the paper → validated → live stages (`marketplace.py`), the copy router (`copytrade.py`), read-only track records (`track_records.py`) and the offline order reconciler (`workspace.py`); Phase 7 adds the `[live]` feeder (`livefeed.py`: closed live bars into the alerts lake, smart alerts evaluated as their bar lands, `GET /v1/live`) and lake turns (`lakelock.py`) | Phase 2 ✓, lock Phase 3 ✓, alerts Phase 4 ✓, smart alerts Phase 5 ✓, Phase 6 ✓, Phase 7 ✓ |
 | `services/oms-engine/daemon` (`@quantterminal/oms-daemon`) | TypeScript dYdX v4 execution daemon (JSON-RPC over loopback WebSocket) with permissioned trading keys | Phase 2 ✓ |
 | `.claude/agents/` | Subagents: `rust-quant-engine`, `charting-ui`, `execution-oms`, `qa-verifier` | ✓ |
 | `.claude/commands/` | `/verify`, `/change-primitive`, `/chart-to-backtest` | ✓ |
@@ -153,6 +155,9 @@ uv run scripts/reference/social_fixtures.py  # regenerate the social references 
 pnpm --filter @quantterminal/desktop app:bundle  # Tauri v2 release bundle of the desktop shell
 xvfb-run -a node apps/desktop/e2e/smoke.ts   # desktop smoke test through tauri-driver (WebKitGTK)
 uv run quantterminal screen LAKE "coins with volume spike > 3x 30-day average, RSI < 30, and positive funding" --explain
+uv run scripts/reference/live_fixtures.py    # regenerate fixtures/live (plain Python)
+uv run quantterminal live LAKE --binance BTCUSDT:1m,5m --hyperliquid BTC:1m [--seconds N]
+pnpm --filter @quantterminal/sdk live:smoke -- --venue both --seconds 70 [--record DIR]  # needs internet
 # Market reference data (network; QT_SEC_USER_AGENT for SEC, FRED_API_KEY for the calendar).
 # --from-file loads a payload downloaded elsewhere; --export writes Parquet the web app imports.
 uv run quantterminal market LAKE fundamentals AAPL MSFT --export fundamentals.parquet
@@ -276,10 +281,14 @@ y-indexeddb 9.0, pycrdt 0.14 (server), vite-plugin-pwa 2.0 + workbox 7.4, CodeMi
 * Risk: the Monte Carlo draws use the same xoshiro256** streams in Rust and the NumPy reference,
   so the browser cockpit reproduces `fixtures/risk/risk.json` to 1e-9 (the E2E checks every VaR
   and ES cell). Factors are orthogonalized in order (SPY, QQQ beyond SPY, BTC beyond both).
-* OpenBLAS (bundled with NumPy) picks kernels by CPU, and AVX-512 and AVX2 kernels differ in the
-  last bits: the risk fixture regenerated on an AVX2 CI runner did not match one written on an
-  AVX-512 machine. `quant_fixtures.py` and `risk_fixtures.py` set `OPENBLAS_CORETYPE=Haswell`
-  and one thread before importing NumPy, so every x86-64 machine writes the same bytes.
+* OpenBLAS (bundled with NumPy) and its LAPACK pick kernels, blocking and summation order by
+  CPU, so the same NumPy call differs in the last bits between machines: the risk fixture
+  regenerated on CI runners differed from one written here, first with the default kernels and
+  again with `OPENBLAS_CORETYPE=Haswell` pinned. `risk_fixtures.py` therefore calls no BLAS or
+  LAPACK: dot products, covariance, correlation, Cholesky, solves and Householder least squares
+  are plain Python on `math.fsum`, which gives the same bytes on every CPU. `quant_fixtures.py`
+  calls none either (it keeps the Haswell pin and one thread as a guard). Keep new reference
+  scripts off `@`, `np.dot`, `np.cov`, `np.corrcoef` and `np.linalg`.
 * Screener scan cost is the `g` stage's `arg_max(x, ts_open, N)` heaps (one per series; the
   420-bar close list for RSI(14) is the largest), not the list lambdas. Window functions,
   ordered `list()`, `list_grade_up`, struct heaps and two-pass semi-joins all measured slower.
@@ -314,6 +323,11 @@ y-indexeddb 9.0, pycrdt 0.14 (server), vite-plugin-pwa 2.0 + workbox 7.4, CodeMi
   `http://tauri.localhost`) must be in the OMS `cors_origins`.
 * tauri-driver speaks W3C WebDriver: element references come back under the key
   `element-6066-11e4-a52e-4f735466cecf`.
+* WebDriver clicks at coordinates computed before the click, so a layout shift in between (the
+  indicator legend wrapping onto a new header line under the Live bar) lands it on a neighbour.
+  The desktop smoke test clicks only once an element's box is unchanged between two polls
+  (Playwright's "stable" check) and waits for a panel tab's `aria-pressed`; it also waits for
+  tauri-driver to exit before deleting the WebKit profile (helpers still flush it: ENOTEMPTY).
 * The OMS `/health` route needs the bearer token like every other route (start.sh and the E2E
   helpers send it); curl reads the header from a `-K <(…)` config so a token never appears on a
   command line.
@@ -328,6 +342,35 @@ y-indexeddb 9.0, pycrdt 0.14 (server), vite-plugin-pwa 2.0 + workbox 7.4, CodeMi
   scroll-snap container in tests; the mobile E2E sends raw touch points over CDP.
 * The pump-and-dump screen blocks only with a market-side red flag such as an extreme target;
   hype text alone flags the call (published with `flagged: true`).
+* Live: browsers never expose WebSocket ping frames (the browser answers Binance's pings
+  itself), so the browser transport checks liveness with a `LIST_SUBSCRIPTIONS` probe. Node's
+  `ws` runs with `autoPong: false` and pongs explicitly. Control messages stay at 4/s, one slot
+  under Binance's 5 incoming messages/s, so a pong always fits.
+* Live: browsers drop `:443` from `wss://data-stream.binance.vision:443/stream?...`; the E2E
+  matches the URL without it.
+* Live: `bookTicker` and `depth20@100ms` carry no time; they are stamped receive time + server
+  clock offset. The hub waits for the first clock sync (at most 5 s) before it connects or
+  backfills: rows stamped with offset 0 once froze `BookState`'s non-decreasing time hours
+  ahead, and `LiveTape` trimmed every trade.
+* Live: Hyperliquid candles carry no quote volume (estimated as volume × typical price) and the
+  last push before a roll can miss trades. The browser layers trades on the candle and
+  confirms the closed bucket from `candleSnapshot` 1.5 s after the roll; the Python feed
+  confirms the same way and falls back to the last push. `l2Book` with `fast: true` is 5
+  levels every 0.5 s (20 levels every 2–5 s without).
+* Live: the cloud container's proxy refuses the Binance and Hyperliquid hosts. Unit tests run
+  on `fixtures/live`, the E2E replays them through `page.routeWebSocket` and `page.route`, the
+  Python tests through local websockets/HTTP servers, and `live:smoke` is the real-network
+  check on a machine with internet access (it honours `HTTPS_PROXY` through `nodeFetch` and
+  https-proxy-agent, since Node's fetch ignores it).
+* Live: chart panes read live bars from `LiveSeriesStore` taps and apply `candles.update` on
+  `requestAnimationFrame`; React snapshots the store at most once a second (closed bars and
+  REST pages on the next frame), so a fast market never re-renders the workspace per trade.
+* Live: the OMS opens its lake only through `lakelock.reading` / `writing`. DuckDB refuses a
+  read-only open while the same process holds a read-write connection, and the `[live]`
+  feeder writes the alerts lake that alerts, graduation, the ledger and the marketplace read.
+* Live: a live chart's series is `BTCUSDT` on `binance` (`BTC` on `hyperliquid`); smart alerts
+  created from it watch that series, which is what the OMS feeder streams for
+  `follow_alerts`. Execution symbols (`BTC-USDT` on `paper`) live in the bracket action.
 
 ## Phase 1 status
 
@@ -504,6 +547,39 @@ Not in Phase 6: payment collection (marketplace prices are accounting; disputes 
 are records, no money moves), and WalletConnect v2 pairing UI (still open from Phase 2; track
 records take the wallet's signature through the API).
 
+## Phase 7 status
+
+Done:
+
+* Keyless live crypto data in the TypeScript SDK (`@quantterminal/sdk/live`): REST backfill of
+  up to 1,000 bars from `data-api.binance.vision` (Hyperliquid `candleSnapshot`), backward
+  paging, gap fills on reconnect; combined Binance streams on `data-stream.binance.vision`
+  (`aggTrade` + `bookTicker` tick the forming candle, `kline_<tf>` settles bar boundaries and
+  finalizes bars, `depth20@100ms` feeds the book); Hyperliquid `trades`, `bbo`, `l2Book`
+  (`fast: true`) and `candle` with `{"method":"ping"}` every 50 s. Connections answer pings,
+  rotate before Binance's 24-hour limit and on `serverShutdown` (make-before-break), back off
+  with equal jitter, respect 5 messages/s and 1,024 streams per socket.
+* Web: Live switch, venue + symbol picker with watchlist, timeframe selector, badge (`Live` /
+  `Reconnecting` / `Offline` + latency), flashing `LIVE` price line; every visible pane, live
+  indicators, order flow footprint/CVD/DOM ladder from the live tape, smart alert previews;
+  closed bars, ticks and (with the order flow panel open) book snapshots persisted to the
+  OPFS lake, so charts and backtests continue from it offline or with Live off.
+* Python `quantterminal.live` + `quantterminal live` (closed bars into a lake) and the OMS
+  `[live]` feeder: closed bars of configured markets and of every enabled smart alert on a
+  live venue go into the alerts lake and the alerts are evaluated as their bar lands; armed
+  brackets keep the paper-only default (`[alerts] live_actions`).
+* Tests: vitest (tick-to-candle aggregation and bar-close reconciliation against the trade
+  ground truth, gap backfill, ping/pong and rotation, Hyperliquid parsing, hub), pytest (feed
+  against local venue replays: Binance shutdown + gap fill, protocol pongs, Hyperliquid roll
+  confirmation and fallback, app pings; the OMS feeder firing an armed alert into a paper
+  bracket), Playwright `live.spec.ts` (screenshots `live-chart.png`, `live-orderflow.png`).
+
+Not in Phase 7: live feeds for equities, FX and futures (they have no keyless real-time
+source; crypto only); Binance diff depth with a REST snapshot (the client streams
+`depth20@100ms` and rejects `depthUpdate`); trades and book on the server (the OMS feeder
+handles closed bars only); WalletConnect v2 pairing UI (still open from Phase 2). The real
+network smoke test cannot run in the cloud container (the proxy refuses the hosts).
+
 ## Subagents
 
 * `rust-quant-engine`: anything in `crates/quant-core` (indicators, patterns, backtester,
@@ -524,4 +600,6 @@ OMS MCP server. Phase 6: `rust-quant-engine` owns `sandbox` and `social` in the 
 creator modules; `charting-ui` owns `src/collab`, `src/social`, `src/marketplace`,
 `src/mobile`, `src/offline`, the service worker and `apps/desktop`; `execution-oms` owns
 identity, rooms, signaling, the ledger, marketplace, copy router, track records and the
-workspace reconciler.
+workspace reconciler. Phase 7: `charting-ui` owns `src/live` and the live chart wiring;
+`execution-oms` owns the `[live]` feeder and lake turns; the SDK live modules
+(`packages/sdk-ts/src/live`, `quantterminal.live`) are shared, tested by `qa-verifier`.

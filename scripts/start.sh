@@ -105,6 +105,11 @@ lake = "${LAKE}"
 lake = "${LAKE}"
 live_actions = false
 
+[live]
+# Live bars from the keyless Binance and Hyperliquid market-data feeds into the lake above, for
+# every enabled smart alert on binance or hyperliquid (nothing connects until one exists).
+follow_alerts = true
+
 [collab]
 
 [social]
@@ -120,6 +125,9 @@ EOF
 fi
 # The OMS refuses configuration and key files other users can read.
 chmod 600 "$CONFIG"
+if ! grep -q '^\[live\]' "$CONFIG"; then
+  say "Live bars for smart alerts are off: add a [live] table to $CONFIG (README, Live data)"
+fi
 
 # -- dependencies ----------------------------------------------------------------------------------
 
@@ -239,6 +247,10 @@ if [[ $SELF_TEST == 1 ]]; then
   curl -fsS --max-time 10 -o /dev/null "$OMS_URL/v1/me" 2> /dev/null && fail "the OMS answered without a token"
   body=$(curl -fsS --max-time 10 -K <(auth) "$OMS_URL/v1/social/ledger/key") || fail "no attestation key"
   [[ $body == *'"algorithm":"Ed25519"'* ]] || fail "the attestation key is not Ed25519"
+  if grep -q '^\[live\]' "$CONFIG"; then
+    body=$(curl -fsS --max-time 10 -K <(auth) "$OMS_URL/v1/live") || fail "no live feed route"
+    [[ $body == *'"running":true'* ]] || fail "the live bar feed is not running"
+  fi
   body=$(curl -fsS --max-time 10 "$WEB_URL/") || fail "the web workstation did not answer"
   [[ $body == *'id="root"'* ]] || fail "the web workstation did not serve its page"
   if [[ $DEV == 0 ]]; then

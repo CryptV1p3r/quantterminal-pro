@@ -80,9 +80,28 @@ class Session {
     return (await wd('GET', `/session/${this.id}/element/${await this.find(testId)}/text`)) as string;
   }
 
+  /**
+   * Clicks an element once its box has stopped moving. WebDriver clicks at the coordinates it
+   * computed for the element, so a layout shift in between (an indicator legend wrapping onto a
+   * new header line, say) lands the click on a neighbour. This is Playwright's "stable" check.
+   */
   async click(selector: string): Promise<void> {
+    const box = `const r = document.querySelector(arguments[0])?.getBoundingClientRect(); return r ? [r.x, r.y, r.width, r.height].join(',') : null;`;
+    let last: string | null = null;
+    await until(`${selector} to stop moving`, async () => {
+      const now = await this.script<string | null>(box, selector);
+      const settled = now !== null && now === last;
+      last = now;
+      return settled;
+    });
     const value = (await wd('POST', `/session/${this.id}/element`, { using: 'css selector', value: selector })) as Record<string, string>;
     await wd('POST', `/session/${this.id}/element/${value[ELEMENT]}/click`, {});
+  }
+
+  /** Opens a panel tab and waits until the app shows it as open. */
+  async openPanel(id: string): Promise<void> {
+    await this.click(`[data-testid="panel-${id}"]`);
+    await until(`the ${id} panel`, async () => (await this.script<string | null>(`return document.querySelector('[data-testid="panel-${id}"]')?.getAttribute('aria-pressed') ?? null`)) === 'true', 10_000);
   }
 
   async script<T>(script: string, ...args: unknown[]): Promise<T> {
@@ -134,7 +153,8 @@ async function main(): Promise<void> {
     await until('the imported bars', async () => (await s.text('status')).startsWith('600 bars'));
     await s.click('[data-testid="indicator-select"] option[value="ema"]');
     await until('the EMA', async () => s.script<boolean>("return document.querySelector('[data-testid=indicator-select]').value === 'ema'"));
-    await s.click('[data-testid="panel-tester"]');
+    await until('the EMA legend', async () => (await s.script<string | null>("return document.querySelector('[data-testid=indicator-status]')?.textContent ?? null"))?.startsWith('Exponential Moving Average') === true);
+    await s.openPanel('tester');
     await until('the strategy hash', async () => /^[0-9a-f]{64}$/.test((await s.script<string | null>("return document.querySelector('[data-testid=tester-hash]')?.title ?? null")) ?? ''), 90_000);
     await s.click('[data-testid="tester-run"]');
     const trades = await until('the backtest', async () => {
@@ -145,7 +165,7 @@ async function main(): Promise<void> {
     console.log(`backtest: ${trades} trades`);
     await s.screenshot(join(SHOTS, 'desktop-shell.png'));
 
-    await s.click('[data-testid="panel-workspace"]');
+    await s.openPanel('workspace');
     await until('the Offline & sync panel to say the app is bundled', async () =>
       (await s.script<string | null>("return document.querySelector('[data-testid=pwa-state]')?.dataset.state ?? null")) === 'bundled' ? true : null,
     );
@@ -179,9 +199,18 @@ async function main(): Promise<void> {
     }
     throw error;
   } finally {
-    driver.kill();
-    rmSync(dataDir, { recursive: true, force: true });
+    await stopDriver(driver);
+    // WebKit's helper processes can still be flushing the profile for a moment after the driver
+    // exits (ENOTEMPTY); rmSync retries those with a growing delay.
+    rmSync(dataDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
   }
+}
+
+async function stopDriver(driver: ChildProcess): Promise<void> {
+  if (driver.exitCode !== null || driver.signalCode !== null) return;
+  const exited = new Promise<void>((resolve) => driver.once('exit', () => resolve()));
+  driver.kill();
+  await Promise.race([exited, sleep(10_000)]);
 }
 
 main().catch((error: unknown) => {

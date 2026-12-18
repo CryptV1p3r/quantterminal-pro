@@ -1,0 +1,713 @@
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
+"""Generates the live-feed fixtures: venue sessions in the documented wire formats, with the
+ground truth an independent aggregation of every simulated trade gives.
+
+A small simulated market (an order book on a 0.01 tick, taker orders that walk it, raw trade
+ids) is replayed as the frames each venue would send, in send order:
+
+* Binance (combined streams for BTCUSDT): ``aggTrade`` (sent 1 to 250 ms after the fills, in
+  order), ``bookTicker`` on every best bid/ask change, ``depth20@100ms`` every 500 ms,
+  ``kline_1m`` and ``kline_3m`` every 2 s
+  (``f``/``L`` = raw trade ids so far) and the closing kline (``x: true``) just after each
+  boundary, sometimes after the first trades of the next bucket; a ``serverShutdown`` notice;
+  and the REST responses of the backfill (``/api/v3/time``, ``/api/v3/klines``) taken while
+  the socket was already open, plus a gap-fill page.
+* Hyperliquid (BTC): ``trades`` batches, ``bbo`` changes, ``l2Book`` (fast, 5 levels) every
+  500 ms, ``candle`` 1m pushes every 500 ms, ``pong`` answers, and a ``candleSnapshot`` backfill.
+
+Ground truth, computed here from the trades themselves with ``decimal.Decimal``: every closed
+bar, and at checkpoints the bar a receiver can know (all raw trades up to the newest id the
+received frames cover for that timeframe: trades, and that timeframe's klines) for each
+timeframe. Before the first kline of the bucket the backfill
+left forming, the volume a receiver can know exactly is not determined (the REST snapshot's
+moment is only bracketed), so those checkpoints check prices only.
+
+Output: ``fixtures/live/*.jsonl`` (one ``{"recv_ms", "frame"}`` per line) and ``*.json``.
+Regenerate with:
+
+    uv run scripts/reference/live_fixtures.py
+"""
+
+from __future__ import annotations
+
+import json
+import random
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
+
+OUT = Path(__file__).resolve().parents[2] / "fixtures" / "live"
+TICK = Decimal("0.01")
+MINUTE = 60_000
+
+
+def ms(dt: datetime) -> int:
+    return int(dt.timestamp() * 1000)
+
+
+def dec8(x: Decimal) -> str:
+    return f"{x:.8f}"
+
+
+def num(x: Decimal) -> float:
+    return float(x)
+
+
+@dataclass
+class Trade:
+    tid: int
+    ts: int
+    price: Decimal
+    qty: Decimal
+    buy: bool
+
+
+@dataclass
+class Book:
+    bids: dict[Decimal, Decimal] = field(default_factory=dict)
+    asks: dict[Decimal, Decimal] = field(default_factory=dict)
+    uid: int = 1_000_000
+
+    def best_bid(self) -> tuple[Decimal, Decimal]:
+        p = max(self.bids)
+        return p, self.bids[p]
+
+    def best_ask(self) -> tuple[Decimal, Decimal]:
+        p = min(self.asks)
+        return p, self.asks[p]
+
+    def top(self, n: int) -> tuple[list[tuple[Decimal, Decimal]], list[tuple[Decimal, Decimal]]]:
+        bids = sorted(self.bids.items(), key=lambda kv: -kv[0])[:n]
+        asks = sorted(self.asks.items(), key=lambda kv: kv[0])[:n]
+        return bids, asks
+
+
+class Market:
+    """Order book plus taker flow; every change bumps the book update id."""
+
+    def __init__(
+        self, rng: random.Random, mid: Decimal, first_tid: int, tid_step: tuple[int, int] = (1, 1)
+    ) -> None:
+        self.rng = rng
+        self.book = Book()
+        self.tid = first_tid
+        self.tid_step = tid_step
+        for k in range(1, 41):
+            self.book.bids[mid - k * TICK] = self.size()
+            self.book.asks[mid + (k - 1) * TICK] = self.size()
+
+    def size(self) -> Decimal:
+        return Decimal(self.rng.randint(1, 4000)) / Decimal(1000)
+
+    def refill(self) -> None:
+        # Makers keep the spread within two ticks.
+        while (
+            self.book.bids
+            and self.book.asks
+            and min(self.book.asks) - max(self.book.bids) > 2 * TICK
+        ):
+            if self.rng.random() < 0.5:
+                self.book.bids[max(self.book.bids) + TICK] = self.size()
+            else:
+                self.book.asks[min(self.book.asks) - TICK] = self.size()
+        bb, _ = self.book.best_bid()
+        ba, _ = self.book.best_ask()
+        while len(self.book.bids) < 40:
+            low = min(self.book.bids) if self.book.bids else ba - TICK
+            self.book.bids[low - TICK] = self.size()
+        while len(self.book.asks) < 40:
+            high = max(self.book.asks) if self.book.asks else bb + TICK
+            self.book.asks[high + TICK] = self.size()
+
+    def maker_event(self) -> None:
+        """A resting order is added, changed or cancelled near the top."""
+        side = self.book.bids if self.rng.random() < 0.5 else self.book.asks
+        best = max(side) if side is self.book.bids else min(side)
+        step = -TICK if side is self.book.bids else TICK
+        price = best + step * self.rng.randint(0, 6)
+        roll = self.rng.random()
+        if roll < 0.15 and len(side) > 5 and price != best:
+            side.pop(price, None)
+        elif roll < 0.25:
+            # Improve the price inside the spread when there is room.
+            bb, _ = self.book.best_bid()
+            ba, _ = self.book.best_ask()
+            if ba - bb > TICK:
+                inside = bb + TICK if side is self.book.bids else ba - TICK
+                side[inside] = self.size()
+        else:
+            side[price] = self.size()
+        self.book.uid += 1
+        self.refill()
+
+    def taker(self, ts: int, buy: bool) -> list[Trade]:
+        """One taker order: 1-4 fills at the best price (one aggregate trade)."""
+        side = self.book.asks if buy else self.book.bids
+        price = min(side) if buy else max(side)
+        fills: list[Trade] = []
+        for _ in range(self.rng.randint(1, 4)):
+            avail = side.get(price, Decimal(0))
+            if avail <= 0:
+                break
+            qty = min(avail, Decimal(self.rng.randint(1, 500)) / Decimal(1000))
+            side[price] = avail - qty
+            fills.append(Trade(self.tid, ts, price, qty, buy))
+            self.tid += self.rng.randint(*self.tid_step)
+            if side[price] <= 0:
+                del side[price]
+                break
+        self.book.uid += 1
+        if not self.book.bids:
+            self.book.bids[min(self.book.asks) - TICK] = self.size()
+        if not self.book.asks:
+            self.book.asks[max(self.book.bids) + TICK] = self.size()
+        self.refill()
+        return fills
+
+
+def bar_of(trades: list[Trade], open_ms: int, prev_close: Decimal | None) -> dict | None:
+    if not trades:
+        return None
+    o = trades[0].price
+    c = trades[-1].price
+    return {
+        "ts_open": open_ms,
+        "open": num(o),
+        "high": num(max(t.price for t in trades)),
+        "low": num(min(t.price for t in trades)),
+        "close": num(c),
+        "volume": num(sum((t.qty for t in trades), Decimal(0))),
+        "quote_volume": num(sum((t.qty * t.price for t in trades), Decimal(0))),
+        "trades_count": len(trades),
+    }
+
+
+def bucket(ts: int, tf_ms: int) -> int:
+    return ts - ts % tf_ms
+
+
+@dataclass
+class BookView:
+    """The book right after an event: update id and the top 20 levels of each side."""
+
+    uid: int
+    bids: list[tuple[Decimal, Decimal]]
+    asks: list[tuple[Decimal, Decimal]]
+
+
+def generate_flow(
+    rng: random.Random, market: Market, start: int, end: int
+) -> list[tuple[int, str, object, BookView]]:
+    """Time-ordered market events ("trade" with its fills, or "book") and the book after each."""
+    events: list[tuple[int, str, object, BookView]] = []
+    t = start
+    while t < end:
+        t += max(1, int(rng.expovariate(1 / 140)))
+        if rng.random() < 0.45:
+            fills = market.taker(t, rng.random() < 0.5)
+            if not fills:
+                continue
+            kind, payload = "trade", fills
+        else:
+            market.maker_event()
+            kind, payload = "book", None
+        bids, asks = market.book.top(20)
+        events.append((t, kind, payload, BookView(market.book.uid, bids, asks)))
+    return events
+
+
+# --------------------------------------------------------------------------------------------
+# Binance
+# --------------------------------------------------------------------------------------------
+
+
+def binance() -> None:
+    rng = random.Random(7_2026)
+    symbol = "BTCUSDT"
+    s = symbol.lower()
+    history_start = ms(datetime(2026, 12, 17, 20, 30, tzinfo=UTC))
+    t0 = ms(datetime(2026, 12, 17, 20, 58, 40, tzinfo=UTC))  # REST requests sent
+    ws_open = t0 - 500
+    end = ms(datetime(2026, 12, 17, 21, 2, 6, tzinfo=UTC))
+    market = Market(rng, Decimal("97000.00"), first_tid=4_800_000_000)
+    tfs = {"1m": MINUTE, "3m": 3 * MINUTE}
+
+    # The pre-session tape: run the market from the history start, keeping every trade.
+    all_trades: list[Trade] = []
+    flow = generate_flow(rng, market, history_start, ws_open)
+    for _, kind, payload, _ in flow:
+        if kind == "trade":
+            all_trades.extend(payload)  # type: ignore[arg-type]
+
+    frames: list[tuple[int, int, str]] = []  # (recv_ms, order, frame)
+    order = 0
+
+    def send(at: int, stream: str, data: dict) -> None:
+        nonlocal order
+        frames.append(
+            (at, order, json.dumps({"stream": stream, "data": data}, separators=(",", ":")))
+        )
+        order += 1
+
+    agg_id = 3_100_000_000
+    last_agg_event = 0
+    last_top: tuple | None = None
+    session = generate_flow(rng, market, ws_open, end)
+    trades_by_tf_bucket: dict[str, dict[int, list[Trade]]] = {tf: {} for tf in tfs}
+    for tr in all_trades:
+        for tf, tfm in tfs.items():
+            trades_by_tf_bucket[tf].setdefault(bucket(tr.ts, tfm), []).append(tr)
+
+    def kline(tf: str, open_ms: int, upto_tid: int | None, final: bool, at: int) -> dict:
+        tfm = tfs[tf]
+        inb = [
+            t
+            for t in trades_by_tf_bucket[tf].get(open_ms, [])
+            if upto_tid is None or t.tid <= upto_tid
+        ]
+        prev = [t for t in all_trades if t.ts < open_ms]
+        if inb:
+            o, c = inb[0].price, inb[-1].price
+            h, lo = max(t.price for t in inb), min(t.price for t in inb)
+            f, last = inb[0].tid, inb[-1].tid
+        else:
+            o = h = lo = c = prev[-1].price
+            f = last = -1
+        return {
+            "e": "kline",
+            "E": at,
+            "s": symbol,
+            "k": {
+                "t": open_ms,
+                "T": open_ms + tfm - 1,
+                "s": symbol,
+                "i": tf,
+                "f": f,
+                "L": last,
+                "o": f"{o:.2f}",
+                "c": f"{c:.2f}",
+                "h": f"{h:.2f}",
+                "l": f"{lo:.2f}",
+                "v": dec8(sum((t.qty for t in inb), Decimal(0))),
+                "n": len(inb),
+                "x": final,
+                "q": dec8(sum((t.qty * t.price for t in inb), Decimal(0))),
+                "V": dec8(sum((t.qty for t in inb if t.buy), Decimal(0))),
+                "Q": dec8(sum((t.qty * t.price for t in inb if t.buy), Decimal(0))),
+                "B": "0",
+            },
+        }
+
+    next_push = {tf: ws_open + 700 + 2000 for tf in tfs}
+    next_depth = ws_open + 500
+    pending_final: dict[
+        str, tuple[int, int]
+    ] = {}  # tf -> (closed bucket open, emit after this many new trades)
+    current_bucket = {tf: bucket(ws_open, tfm) for tf, tfm in tfs.items()}
+    shutdown_sent = False
+    latency = 35
+
+    def emit_top(at: int, view: BookView) -> None:
+        nonlocal last_top
+        (bb, bq), (ba, aq) = view.bids[0], view.asks[0]
+        top = (bb, bq, ba, aq)
+        if top != last_top:
+            last_top = top
+            send(
+                at + latency,
+                f"{s}@bookTicker",
+                {
+                    "u": view.uid,
+                    "s": symbol,
+                    "b": f"{bb:.2f}",
+                    "B": dec8(bq),
+                    "a": f"{ba:.2f}",
+                    "A": dec8(aq),
+                },
+            )
+
+    rest_requests: dict[str, dict] = {}
+    view = session[0][3]
+    for at, kind, payload, next_view in session:
+        # Closing klines due before this event.
+        for tf, tfm in tfs.items():
+            b = bucket(at, tfm)
+            if b != current_bucket[tf]:
+                pending_final[tf] = (current_bucket[tf], rng.randint(0, 2))
+                current_bucket[tf] = b
+                next_push[tf] = at + 2000
+        for tf in list(pending_final):
+            closed, wait = pending_final[tf]
+            if wait <= 0:
+                send(at - 1 + latency, f"{s}@kline_{tf}", kline(tf, closed, None, True, at - 1))
+                del pending_final[tf]
+        for tf in tfs:
+            if at >= next_push[tf] and tf not in pending_final:
+                last_tid = all_trades[-1].tid if all_trades else None
+                send(
+                    at - 1 + latency,
+                    f"{s}@kline_{tf}",
+                    kline(tf, current_bucket[tf], last_tid, False, at - 1),
+                )
+                next_push[tf] += 2000
+        if at >= next_depth:
+            send(
+                at - 1 + latency,
+                f"{s}@depth20@100ms",
+                {
+                    "lastUpdateId": view.uid,
+                    "bids": [[f"{p:.2f}", dec8(q)] for p, q in view.bids],
+                    "asks": [[f"{p:.2f}", dec8(q)] for p, q in view.asks],
+                },
+            )
+            next_depth += 500
+        if not shutdown_sent and at >= t0 + 150_000:
+            shutdown_sent = True
+            send(
+                at + latency, "!serverShutdown", {"e": "serverShutdown", "E": at, "T": at + 300_000}
+            )
+        # REST snapshots are taken while the socket is open (sent at t0, answered 120 ms later).
+        if not rest_requests and at >= t0 + 50:
+            rest_requests["snapshot_tid"] = {"tid": all_trades[-1].tid, "at": at}
+        if kind == "trade":
+            fills: list[Trade] = payload  # type: ignore[assignment]
+            all_trades.extend(fills)
+            for tr in fills:
+                for tf, tfm in tfs.items():
+                    trades_by_tf_bucket[tf].setdefault(bucket(tr.ts, tfm), []).append(tr)
+            # Aggregate trades leave a little after the fills (in order), so a kline snapshot
+            # sometimes covers a trade whose aggTrade is still on its way.
+            agg_event = max(last_agg_event, at + rng.randint(1, 250))
+            last_agg_event = agg_event
+            send(
+                agg_event + latency,
+                f"{s}@aggTrade",
+                {
+                    "e": "aggTrade",
+                    "E": agg_event,
+                    "s": symbol,
+                    "a": agg_id,
+                    "p": f"{fills[0].price:.2f}",
+                    "q": dec8(sum((f.qty for f in fills), Decimal(0))),
+                    "f": fills[0].tid,
+                    "l": fills[-1].tid,
+                    "T": at,
+                    "m": not fills[0].buy,
+                    "M": True,
+                },
+            )
+            agg_id += 1
+            for tf in list(pending_final):
+                closed, wait = pending_final[tf]
+                pending_final[tf] = (closed, wait - 1)
+        view = next_view
+        emit_top(at, view)
+
+    frames.sort(key=lambda f: (f[0], f[1]))
+
+    # REST: the backfill sent at t0, answered at t0 + 120, snapshot moment t0 + 50.
+    snap_tid = rest_requests["snapshot_tid"]["tid"]
+    server_now = t0 + 120
+    rest: dict[str, object] = {
+        "time": {"sent_ms": t0 - 200, "recv_ms": t0 - 120, "body": {"serverTime": t0 - 160}}
+    }
+    for tf, tfm in tfs.items():
+        rows = []
+        open_ms = bucket(history_start, tfm)
+        last_open = bucket(t0 + 50, tfm)
+        while open_ms <= last_open:
+            inb = [t for t in trades_by_tf_bucket[tf].get(open_ms, []) if t.tid <= snap_tid]
+            if inb:
+                rows.append(
+                    [
+                        open_ms,
+                        f"{inb[0].price:.2f}",
+                        f"{max(t.price for t in inb):.2f}",
+                        f"{min(t.price for t in inb):.2f}",
+                        f"{inb[-1].price:.2f}",
+                        dec8(sum((t.qty for t in inb), Decimal(0))),
+                        open_ms + tfm - 1,
+                        dec8(sum((t.qty * t.price for t in inb), Decimal(0))),
+                        len(inb),
+                        dec8(sum((t.qty for t in inb if t.buy), Decimal(0))),
+                        dec8(sum((t.qty * t.price for t in inb if t.buy), Decimal(0))),
+                        "0",
+                    ]
+                )
+            open_ms += tfm
+        rest[tf] = {"sent_ms": t0, "recv_ms": server_now, "rows": rows}
+
+    # Gap fill after a reconnect: from the 20:59 bar on, as the server answers at the end.
+    gap_from = ms(datetime(2026, 12, 17, 20, 59, tzinfo=UTC))
+    gap_rows = []
+    for open_ms in range(gap_from, bucket(end, MINUTE) + MINUTE, MINUTE):
+        inb = trades_by_tf_bucket["1m"].get(open_ms, [])
+        if inb:
+            gap_rows.append(
+                [
+                    open_ms,
+                    f"{inb[0].price:.2f}",
+                    f"{max(t.price for t in inb):.2f}",
+                    f"{min(t.price for t in inb):.2f}",
+                    f"{inb[-1].price:.2f}",
+                    dec8(sum((t.qty for t in inb), Decimal(0))),
+                    open_ms + MINUTE - 1,
+                    dec8(sum((t.qty * t.price for t in inb), Decimal(0))),
+                    len(inb),
+                    "0",
+                    "0",
+                    "0",
+                ]
+            )
+    rest["gap_1m"] = {
+        "from_ms": gap_from,
+        "sent_ms": end + 100,
+        "recv_ms": end + 180,
+        "rows": gap_rows,
+    }
+
+    # Ground truth by replaying what a receiver knows after each frame.
+    truth_finals: dict[str, list[dict]] = {tf: [] for tf in tfs}
+    checkpoints: list[dict] = []
+    # What a receiver knows differs per timeframe: a kline covers trades only for its own series.
+    known_trade = -1
+    known_kline = {tf: -1 for tf in tfs}
+    finalized: dict[str, set[int]] = {tf: set() for tf in tfs}
+    rest_open = {tf: bucket(t0 + 50, tfm) for tf, tfm in tfs.items()}
+    seen_kline_rest_bucket = {tf: False for tf in tfs}
+    latest_kline: dict[str, dict] = {}
+    for i, (_recv, _, frame) in enumerate(frames):
+        msg = json.loads(frame)
+        data = msg["data"]
+        if data.get("e") == "aggTrade":
+            known_trade = max(known_trade, data["l"])
+        elif data.get("e") == "kline":
+            k = data["k"]
+            tf = k["i"]
+            known_kline[tf] = max(known_kline[tf], k["L"])
+            if k["t"] == rest_open[tf]:
+                seen_kline_rest_bucket[tf] = True
+            if k["x"]:
+                finalized[tf].add(k["t"])
+            else:
+                latest_kline[tf] = k
+            if k["x"]:
+                truth_finals[tf].append(bar_of(trades_by_tf_bucket[tf][k["t"]], k["t"], None))
+        if i % 7 != 0 and data.get("e") != "kline":
+            continue
+        entry: dict[str, object] = {"after": i, "bars": {}}
+        for tf, tfm in tfs.items():
+            known_max = max(known_trade, known_kline[tf])
+            known = [t for t in all_trades if t.tid <= known_max]
+            newest = known[-1] if known else None
+            if newest is None:
+                continue
+            b = bucket(newest.ts, tfm)
+            lk = latest_kline.get(tf)
+            if lk is not None and lk["t"] > b and lk["t"] not in finalized[tf]:
+                b = lk["t"]
+            if b in finalized[tf]:
+                entry["bars"][tf] = None  # type: ignore[index]
+                continue
+            inb = [t for t in trades_by_tf_bucket[tf].get(b, []) if t.tid <= known_max]
+            bar = bar_of(inb, b, None)
+            if bar is None and lk is not None:
+                o = float(lk["o"])
+                bar = {
+                    "ts_open": b,
+                    "open": o,
+                    "high": o,
+                    "low": o,
+                    "close": o,
+                    "volume": 0.0,
+                    "quote_volume": 0.0,
+                    "trades_count": 0,
+                }
+            prices_only = b == rest_open[tf] and not seen_kline_rest_bucket[tf]
+            entry["bars"][tf] = {"bar": bar, "prices_only": prices_only}  # type: ignore[index]
+        checkpoints.append(entry)
+
+    OUT.mkdir(parents=True, exist_ok=True)
+    with (OUT / "binance-btcusdt.jsonl").open("w") as fh:
+        for recv, _, frame in frames:
+            fh.write(json.dumps({"recv_ms": recv, "frame": frame}, separators=(",", ":")) + "\n")
+    (OUT / "binance-btcusdt-rest.json").write_text(json.dumps(rest, separators=(",", ":")) + "\n")
+    (OUT / "binance-btcusdt-truth.json").write_text(
+        json.dumps(
+            {"symbol": symbol, "finals": truth_finals, "checkpoints": checkpoints},
+            separators=(",", ":"),
+        )
+        + "\n"
+    )
+
+
+# --------------------------------------------------------------------------------------------
+# Hyperliquid
+# --------------------------------------------------------------------------------------------
+
+
+def hyperliquid() -> None:
+    rng = random.Random(11_2026)
+    coin = "BTC"
+    history_start = ms(datetime(2026, 12, 17, 20, 40, tzinfo=UTC))
+    t0 = ms(datetime(2026, 12, 17, 20, 58, 30, tzinfo=UTC))
+    end = ms(datetime(2026, 12, 17, 21, 1, 20, tzinfo=UTC))
+    market = Market(rng, Decimal("96990.00"), first_tid=900_000_000_000, tid_step=(3, 97))
+    all_trades: list[Trade] = []
+    for _, kind, payload, _ in generate_flow(rng, market, history_start, t0):
+        if kind == "trade":
+            all_trades.extend(payload)  # type: ignore[arg-type]
+    by_bucket: dict[int, list[Trade]] = {}
+    for tr in all_trades:
+        by_bucket.setdefault(bucket(tr.ts, MINUTE), []).append(tr)
+
+    def candle(open_ms: int) -> dict:
+        inb = by_bucket.get(open_ms, [])
+        return {
+            "t": open_ms,
+            "T": open_ms + MINUTE - 1,
+            "s": coin,
+            "i": "1m",
+            "o": f"{inb[0].price:.2f}".rstrip("0").rstrip("."),
+            "c": f"{inb[-1].price:.2f}".rstrip("0").rstrip("."),
+            "h": f"{max(t.price for t in inb):.2f}".rstrip("0").rstrip("."),
+            "l": f"{min(t.price for t in inb):.2f}".rstrip("0").rstrip("."),
+            "v": f"{sum((t.qty for t in inb), Decimal(0)):.5f}",
+            "n": len(inb),
+        }
+
+    def px(p: Decimal) -> str:
+        return f"{p:.2f}".rstrip("0").rstrip(".")
+
+    frames: list[tuple[int, int, str]] = []
+    order = 0
+
+    def send(at: int, channel: str, data: object) -> None:
+        nonlocal order
+        frames.append(
+            (at, order, json.dumps({"channel": channel, "data": data}, separators=(",", ":")))
+        )
+        order += 1
+
+    for sub in (
+        {"type": "trades", "coin": coin},
+        {"type": "bbo", "coin": coin},
+        {"type": "l2Book", "coin": coin, "fast": True},
+        {"type": "candle", "coin": coin, "interval": "1m"},
+    ):
+        send(t0 + 40, "subscriptionResponse", {"method": "subscribe", "subscription": sub})
+    next_candle = t0 + 500
+    next_book = t0 + 250
+    last_bbo: tuple | None = None
+    pushed_bucket: int | None = None
+    dirty = False
+    latency = 60
+    session = generate_flow(rng, market, t0, end)
+    view = session[0][3]
+    for at, kind, payload, next_view in session:
+        if at >= next_candle:
+            b = bucket(at - 1, MINUTE)
+            if dirty and b in by_bucket:
+                send(at - 1 + latency, "candle", candle(b))
+                pushed_bucket = b
+                dirty = False
+            next_candle += 500
+        if at >= next_book:
+            bids, asks = view.bids[:5], view.asks[:5]
+            send(
+                at - 1 + latency,
+                "l2Book",
+                {
+                    "coin": coin,
+                    "time": at - 1,
+                    "levels": [
+                        [{"px": px(p), "sz": f"{q:.5f}", "n": rng.randint(1, 9)} for p, q in bids],
+                        [{"px": px(p), "sz": f"{q:.5f}", "n": rng.randint(1, 9)} for p, q in asks],
+                    ],
+                },
+            )
+            next_book += 500
+        if kind == "trade":
+            fills: list[Trade] = payload  # type: ignore[assignment]
+            all_trades.extend(fills)
+            for tr in fills:
+                by_bucket.setdefault(bucket(tr.ts, MINUTE), []).append(tr)
+            send(
+                at + latency,
+                "trades",
+                [
+                    {
+                        "coin": coin,
+                        "side": "B" if f.buy else "A",
+                        "px": px(f.price),
+                        "sz": f"{f.qty:.5f}",
+                        "hash": f"0x{f.tid:064x}",
+                        "time": at,
+                        "tid": f.tid,
+                        "users": ["0x" + "1" * 40, "0x" + "2" * 40],
+                    }
+                    for f in fills
+                ],
+            )
+            dirty = True
+            if pushed_bucket is not None and bucket(at, MINUTE) != pushed_bucket:
+                # The first trade of a new bucket: the venue pushes the new candle right after it.
+                send(at + latency, "candle", candle(bucket(at, MINUTE)))
+                pushed_bucket = bucket(at, MINUTE)
+                dirty = False
+        view = next_view
+        (bb, bq), (ba, aq) = view.bids[0], view.asks[0]
+        if (bb, bq, ba, aq) != last_bbo:
+            last_bbo = (bb, bq, ba, aq)
+            send(
+                at + latency,
+                "bbo",
+                {
+                    "coin": coin,
+                    "time": at,
+                    "bbo": [
+                        {"px": px(bb), "sz": f"{bq:.5f}", "n": 3},
+                        {"px": px(ba), "sz": f"{aq:.5f}", "n": 2},
+                    ],
+                },
+            )
+    send(end + latency, "pong", None)
+    frames.sort(key=lambda f: (f[0], f[1]))
+
+    rows = [candle(b) for b in sorted(by_bucket) if b <= bucket(t0, MINUTE) and b >= history_start]
+    # The snapshot was taken at t0 - 100: the forming candle holds only the trades before it.
+    snap = [t for t in by_bucket[bucket(t0, MINUTE)] if t.ts <= t0 - 100]
+    rows[-1] = {
+        **rows[-1],
+        "c": px(snap[-1].price),
+        "h": px(max(t.price for t in snap)),
+        "l": px(min(t.price for t in snap)),
+        "v": f"{sum((t.qty for t in snap), Decimal(0)):.5f}",
+        "n": len(snap),
+    }
+    rest = {"sent_ms": t0 - 300, "recv_ms": t0 - 20, "rows": rows}
+
+    # Ground truth: closed bars are every trade of their bucket (the next bucket's candle closes
+    # them); the forming bar is every trade received so far in the newest bucket.
+    finals = [
+        bar_of(by_bucket[b], b, None)
+        for b in sorted(by_bucket)
+        if bucket(t0, MINUTE) <= b < bucket(end, MINUTE)
+    ]
+    OUT.mkdir(parents=True, exist_ok=True)
+    with (OUT / "hyperliquid-btc.jsonl").open("w") as fh:
+        for recv, _, frame in frames:
+            fh.write(json.dumps({"recv_ms": recv, "frame": frame}, separators=(",", ":")) + "\n")
+    (OUT / "hyperliquid-btc-rest.json").write_text(json.dumps(rest, separators=(",", ":")) + "\n")
+    (OUT / "hyperliquid-btc-truth.json").write_text(
+        json.dumps({"coin": coin, "finals": finals}, separators=(",", ":")) + "\n"
+    )
+
+
+if __name__ == "__main__":
+    binance()
+    hyperliquid()

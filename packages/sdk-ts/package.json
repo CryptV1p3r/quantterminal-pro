@@ -32,18 +32,28 @@
     "./certificates": {
       "types": "./src/certificates/certificates.ts",
       "default": "./src/certificates/certificates.ts"
+    },
+    "./live": {
+      "types": "./src/live/live.ts",
+      "default": "./src/live/live.ts"
+    },
+    "./live/node": {
+      "types": "./src/live/node.ts",
+      "default": "./src/live/node.ts"
     }
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "live:smoke": "node --experimental-transform-types scripts/live-smoke.ts"
   },
   "dependencies": {
     "apache-arrow": "21.2.0"
   },
   "peerDependencies": {
     "@duckdb/duckdb-wasm": "1.33.1-dev129.0",
-    "@duckdb/node-api": "2.0.1-r.1"
+    "@duckdb/node-api": "2.0.1-r.1",
+    "ws": "^8.18.0"
   },
   "peerDependenciesMeta": {
     "@duckdb/duckdb-wasm": {
@@ -51,14 +61,20 @@
     },
     "@duckdb/node-api": {
       "optional": true
+    },
+    "ws": {
+      "optional": true
     }
   },
   "devDependencies": {
     "@duckdb/duckdb-wasm": "1.33.1-dev129.0",
     "@duckdb/node-api": "2.0.1-r.1",
+    "@quantterminal/quant-node": "workspace:*",
     "@types/node": "^26.6.11",
+    "@types/ws": "^8.18.1",
+    "https-proxy-agent": "7.0.6",
     "typescript": "^6.0.3",
     "vitest": "^5.1.2",
-    "@quantterminal/quant-node": "workspace:*"
+    "ws": "^8.23.2"
   }
 }
