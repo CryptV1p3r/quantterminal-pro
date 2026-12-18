@@ -80,7 +80,7 @@ function retryAfterMs(response: FetchResponseLike): number {
   return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : 60_000;
 }
 
-async function readJson(fetcher: FetchLike, url: string, init?: Parameters<FetchLike>[1]): Promise<unknown> {
+export async function readJson(fetcher: FetchLike, url: string, init?: Parameters<FetchLike>[1]): Promise<unknown> {
   const response = await fetcher(url, init);
   if (response.status === 429 || response.status === 418) throw new RateLimitedError(response.status, retryAfterMs(response));
   if (!response.ok) throw new HttpError(response.status, url);

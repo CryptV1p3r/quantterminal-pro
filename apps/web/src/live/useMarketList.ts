@@ -1,0 +1,107 @@
+/**
+ * The full market list of a live venue (`fetchLiveMarkets`), fetched while `wanted` (Live on,
+ * or the market browser open) and at most every five minutes. The last list is kept in local
+ * storage, so the picker still offers every market offline or before the first answer.
+ */
+
+import { fetchLiveMarkets, type LiveMarketInfo, type LiveVenue } from '@quantterminal/sdk/live';
+import { useCallback, useEffect, useState } from 'react';
+
+export const MARKET_LIST_TTL_MS = 5 * 60_000;
+const STORAGE_KEY = (venue: LiveVenue) => `qt.live.markets.${venue}`;
+
+interface Cached {
+  fetchedMs: number;
+  markets: LiveMarketInfo[];
+}
+
+const memory = new Map<LiveVenue, Cached>();
+const inflight = new Map<LiveVenue, Promise<Cached>>();
+const listeners = new Set<() => void>();
+
+function stored(venue: LiveVenue): Cached | null {
+  const hit = memory.get(venue);
+  if (hit !== undefined) return hit;
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY(venue));
+    if (raw === null) return null;
+    const parsed = JSON.parse(raw) as Partial<Cached>;
+    if (typeof parsed.fetchedMs !== 'number' || !Array.isArray(parsed.markets)) return null;
+    const cached = { fetchedMs: parsed.fetchedMs, markets: parsed.markets.filter((m) => m.venue === venue) };
+    memory.set(venue, cached);
+    return cached;
+  } catch {
+    return null;
+  }
+}
+
+function load(venue: LiveVenue): Promise<Cached> {
+  const running = inflight.get(venue);
+  if (running !== undefined) return running;
+  const next = fetchLiveMarkets(venue)
+    .then((markets) => {
+      const cached = { fetchedMs: Date.now(), markets };
+      memory.set(venue, cached);
+      try {
+        window.localStorage.setItem(STORAGE_KEY(venue), JSON.stringify(cached));
+      } catch {
+        // Storage full or unavailable: the list lasts for this page only.
+      }
+      for (const listener of listeners) listener();
+      return cached;
+    })
+    .finally(() => inflight.delete(venue));
+  inflight.set(venue, next);
+  return next;
+}
+
+export interface MarketList {
+  /** Every market of the venue, by dollar volume; `null` before the first list. */
+  markets: LiveMarketInfo[] | null;
+  fetchedMs: number | null;
+  loading: boolean;
+  error: string | null;
+  refresh: () => void;
+}
+
+export function useMarketList(venue: LiveVenue, wanted: boolean): MarketList {
+  const [cached, setCached] = useState<Cached | null>(() => stored(venue));
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setCached(stored(venue));
+    setError(null);
+    const listener = () => setCached(stored(venue));
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  }, [venue]);
+
+  const fetchNow = useCallback(
+    (force: boolean) => {
+      const current = stored(venue);
+      if (!force && current !== null && Date.now() - current.fetchedMs < MARKET_LIST_TTL_MS) return;
+      let live = true;
+      setLoading(true);
+      load(venue)
+        .then(() => live && setError(null))
+        .catch((e: unknown) => live && setError(e instanceof Error ? e.message : String(e)))
+        .finally(() => live && setLoading(false));
+      return () => {
+        live = false;
+        setLoading(false);
+      };
+    },
+    [venue],
+  );
+
+  useEffect(() => (wanted ? fetchNow(false) : undefined), [wanted, fetchNow]);
+
+  const refresh = useCallback(() => {
+    fetchNow(true);
+  }, [fetchNow]);
+
+  return { markets: cached?.markets ?? null, fetchedMs: cached?.fetchedMs ?? null, loading, error, refresh };
+}
