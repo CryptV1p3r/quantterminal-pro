@@ -15,3 +15,4 @@ export * from './backfill.ts';
 export * from './connection.ts';
 export * from './hub.ts';
 export * from './persist.ts';
+export * from './universe.ts';

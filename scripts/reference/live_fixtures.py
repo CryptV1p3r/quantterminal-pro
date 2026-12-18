@@ -25,6 +25,13 @@ timeframe. Before the first kline of the bucket the backfill
 left forming, the volume a receiver can know exactly is not determined (the REST snapshot's
 moment is only bracketed), so those checkpoints check prices only.
 
+Market lists (``markets.json``): a Binance ``/api/v3/exchangeInfo`` answer (trading, halted,
+spot-disabled and non-ASCII symbols) with its ``/api/v3/ticker/24hr?type=MINI`` answer (one
+ticker of a delisted pair), a Hyperliquid ``metaAndAssetCtxs`` answer (a delisted coin, null
+mid and impact prices), and the market rows a ``Decimal`` reading of them gives: tradeable
+symbols only, 24 h change, quote volume, volume in dollars (stablecoin and fiat quotes priced
+through their USDT pair) and, for perps, funding and open interest, sorted by dollar volume.
+
 Output: ``fixtures/live/*.jsonl`` (one ``{"recv_ms", "frame"}`` per line) and ``*.json``.
 Regenerate with:
 
@@ -708,6 +715,259 @@ def hyperliquid() -> None:
     )
 
 
+def pct(last: Decimal, base: Decimal) -> float | None:
+    return num((last - base) / base * 100) if base > 0 else None
+
+
+def markets() -> None:
+    """Market lists in the documented formats and the rows the picker shows for them."""
+    rng = random.Random(20_261_218)
+    prices = {
+        "BTC": Decimal("97000"),
+        "ETH": Decimal("3600"),
+        "SOL": Decimal("210"),
+        "BNB": Decimal("690"),
+        "XRP": Decimal("2.35"),
+        "DOGE": Decimal("0.38"),
+        "ADA": Decimal("1.04"),
+        "LINK": Decimal("27.5"),
+        "PEPE": Decimal("0.0000214"),
+        "TRX": Decimal("0.27"),
+        "AVAX": Decimal("48.2"),
+        "SUI": Decimal("4.6"),
+    }
+    fiat_per_usdt = {"TRY": Decimal("35.21"), "BRL": Decimal("6.08")}
+    usd_per = {
+        "USDT": Decimal(1),
+        "USDC": Decimal("0.9998"),
+        "FDUSD": Decimal("0.9991"),
+        "EUR": Decimal("1.043"),
+    }
+
+    def usd(asset: str) -> Decimal:
+        if asset in prices:
+            return prices[asset]
+        if asset in usd_per:
+            return usd_per[asset]
+        return 1 / fiat_per_usdt[asset]
+
+    # (symbol, base, quote, status, spot allowed)
+    listed: list[tuple[str, str, str, str, bool]] = []
+    for base in prices:
+        for quote in ("USDT", "USDC", "FDUSD", "BTC", "EUR", "TRY", "BRL"):
+            if base == quote or (quote in ("EUR", "TRY", "BRL", "BTC") and rng.random() < 0.4):
+                continue
+            listed.append((base + quote, base, quote, "TRADING", True))
+    for quote in ("USDC", "FDUSD", "EUR"):
+        listed.append((quote + "USDT", quote, "USDT", "TRADING", True))
+    for fiat in fiat_per_usdt:
+        listed.append(("USDT" + fiat, "USDT", fiat, "TRADING", True))
+    listed.append(("LUNAUSDT", "LUNA", "USDT", "BREAK", True))
+    listed.append(("OLDBTC", "OLD", "BTC", "HALT", True))
+    listed.append(("MARGINUSDT", "MARGIN", "USDT", "TRADING", False))
+    listed.append(
+        ("\u5e01\u5b89\u4eba\u751fUSDT", "\u5e01\u5b89\u4eba\u751f", "USDT", "TRADING", True)
+    )
+    prices.update({"LUNA": Decimal("0.42"), "OLD": Decimal("0.0001"), "MARGIN": Decimal("1.2")})
+    prices["\u5e01\u5b89\u4eba\u751f"] = Decimal("0.31")
+
+    symbols = []
+    tickers = []
+    rows = []
+    for symbol, base, quote, status, spot in listed:
+        symbols.append(
+            {
+                "symbol": symbol,
+                "status": status,
+                "baseAsset": base,
+                "baseAssetPrecision": 8,
+                "quoteAsset": quote,
+                "quotePrecision": 8,
+                "quoteAssetPrecision": 8,
+                "orderTypes": [
+                    "LIMIT",
+                    "LIMIT_MAKER",
+                    "MARKET",
+                    "STOP_LOSS_LIMIT",
+                    "TAKE_PROFIT_LIMIT",
+                ],
+                "icebergAllowed": True,
+                "ocoAllowed": True,
+                "isSpotTradingAllowed": spot,
+                "isMarginTradingAllowed": not spot,
+                "filters": [
+                    {
+                        "filterType": "PRICE_FILTER",
+                        "minPrice": "0.00000001",
+                        "maxPrice": "1000000.00000000",
+                        "tickSize": "0.00000001",
+                    }
+                ],
+                "permissions": [],
+                "permissionSets": [],
+                "defaultSelfTradePreventionMode": "EXPIRE_MAKER",
+                "allowedSelfTradePreventionModes": ["EXPIRE_TAKER", "EXPIRE_MAKER", "EXPIRE_BOTH"],
+            }
+        )
+        last = (usd(base) / usd(quote)).quantize(Decimal("1e-8"))
+        open_ = (last * (1 + Decimal(rng.randint(-1500, 1500)) / 10_000)).quantize(Decimal("1e-8"))
+        quote_volume = (Decimal(rng.randint(1_000, 2_000_000_000)) / usd(quote)).quantize(
+            Decimal("1e-8")
+        )
+        if rng.random() < 0.1:
+            quote_volume = Decimal(0)  # a pair nobody traded in 24 h
+        count = rng.randint(0, 3_000_000) if quote_volume > 0 else 0
+        tickers.append(
+            {
+                "symbol": symbol,
+                "openPrice": dec8(open_),
+                "highPrice": dec8(max(open_, last) * Decimal("1.01")),
+                "lowPrice": dec8(min(open_, last) * Decimal("0.99")),
+                "lastPrice": dec8(last),
+                "volume": dec8(quote_volume / last) if last > 0 else "0.00000000",
+                "quoteVolume": dec8(quote_volume),
+                "openTime": 1_797_454_800_000,
+                "closeTime": 1_797_541_199_999,
+                "firstId": 1000,
+                "lastId": 1000 + count - 1 if count else -1,
+                "count": count,
+            }
+        )
+        if status == "TRADING" and spot and symbol.isascii():
+            rows.append((symbol, base, quote, last, open_, quote_volume))
+    # A ticker of a pair that is no longer listed: the exchange information decides what exists.
+    tickers.append({**tickers[0], "symbol": "GONEUSDT"})
+    rng.shuffle(symbols)
+
+    # Dollar value of each quote: 1 for USDT, else its USDT pair's last price (or 1 / USDT<quote>).
+    last_of = {symbol: last for symbol, _b, _q, last, _o, _v in rows}
+
+    def quote_usd(quote: str) -> Decimal | None:
+        if quote == "USDT":
+            return Decimal(1)
+        if quote + "USDT" in last_of:
+            return last_of[quote + "USDT"]
+        if "USDT" + quote in last_of and last_of["USDT" + quote] > 0:
+            return 1 / last_of["USDT" + quote]
+        return None
+
+    binance_rows = []
+    for symbol, base, quote, last, open_, quote_volume in rows:
+        q_usd = quote_usd(quote)
+        binance_rows.append(
+            {
+                "symbol": symbol,
+                "base": base,
+                "quote": quote,
+                "price": num(last),
+                "change_pct": pct(last, open_),
+                "quote_volume": num(quote_volume),
+                "volume_usd": num(quote_volume * q_usd) if q_usd is not None else None,
+            }
+        )
+
+    coins = [
+        ("BTC", 5, 40, Decimal("97010"), Decimal("95800")),
+        ("ETH", 4, 25, Decimal("3602.5"), Decimal("3711.2")),
+        ("SOL", 2, 20, Decimal("210.33"), Decimal("201.1")),
+        ("HYPE", 2, 10, Decimal("27.412"), Decimal("25.03")),
+        ("kPEPE", 0, 10, Decimal("0.021402"), Decimal("0.022113")),
+        ("DOGE", 0, 10, Decimal("0.38012"), Decimal("0.37155")),
+        ("XRP", 0, 20, Decimal("2.3511"), Decimal("2.4402")),
+        ("LINK", 1, 10, Decimal("27.512"), Decimal("27.512")),
+        ("AVAX", 2, 10, Decimal("48.21"), Decimal("45.98")),
+        ("LUNA", 1, 3, Decimal("0.4201"), Decimal("0.4199")),
+        ("NEW", 0, 3, Decimal("1.2"), Decimal("0")),
+    ]
+    universe = []
+    ctxs = []
+    perp_rows = []
+    for name, sz, lev, mark, prev in coins:
+        entry: dict[str, object] = {
+            "name": name,
+            "szDecimals": sz,
+            "maxLeverage": lev,
+            "marginTableId": lev,
+        }
+        if name == "LUNA":
+            entry["isDelisted"] = True
+            entry["onlyIsolated"] = True
+        universe.append(entry)
+        volume = Decimal(rng.randint(0, 4_000_000_000)) + Decimal(rng.randint(0, 99)) / 100
+        oi = (Decimal(rng.randint(0, 200_000_000)) / mark).quantize(Decimal("1e-2"))
+        funding = Decimal(rng.randint(-500, 1250)) / Decimal(100_000_000)
+        mid = (
+            None
+            if name == "NEW"
+            else mark + Decimal("0.5") * (TICK if mark > 1 else Decimal("0.000001"))
+        )
+        ctxs.append(
+            {
+                "dayNtlVlm": str(volume),
+                "funding": str(funding),
+                "impactPxs": None if name == "NEW" else [str(mark - TICK), str(mark + TICK)],
+                "markPx": str(mark),
+                "midPx": None if mid is None else str(mid),
+                "openInterest": str(oi),
+                "oraclePx": str(mark),
+                "premium": None if name == "NEW" else "0.0",
+                "prevDayPx": str(prev),
+                "dayBaseVlm": str((volume / mark).quantize(Decimal("1e-2"))),
+            }
+        )
+        if name != "LUNA":
+            perp_rows.append(
+                {
+                    "symbol": name,
+                    "base": name,
+                    "quote": "USDC",
+                    "price": num(mark),
+                    "change_pct": pct(mark, prev),
+                    "quote_volume": num(volume),
+                    "volume_usd": num(volume),
+                    "funding": num(funding),
+                    "open_interest_usd": num(oi * mark),
+                    "max_leverage": lev,
+                }
+            )
+
+    def by_volume(row: dict) -> tuple[bool, float, str]:
+        v = row["volume_usd"]
+        return (v is None, -(v or 0.0), row["symbol"])
+
+    out = {
+        "binance": {
+            "exchange_info": {
+                "timezone": "UTC",
+                "serverTime": 1_797_541_200_000,
+                "rateLimits": [
+                    {
+                        "rateLimitType": "REQUEST_WEIGHT",
+                        "interval": "MINUTE",
+                        "intervalNum": 1,
+                        "limit": 6000,
+                    }
+                ],
+                "exchangeFilters": [],
+                "symbols": symbols,
+            },
+            "tickers_24h": tickers,
+        },
+        "hyperliquid": {
+            "meta_and_asset_ctxs": [
+                {"universe": universe, "marginTables": [], "collateralToken": 0},
+                ctxs,
+            ]
+        },
+        "truth": {
+            "binance": sorted(binance_rows, key=by_volume),
+            "hyperliquid": sorted(perp_rows, key=by_volume),
+        },
+    }
+    (OUT / "markets.json").write_text(json.dumps(out, separators=(",", ":")) + "\n")
+
+
 if __name__ == "__main__":
     binance()
     hyperliquid()
+    markets()
