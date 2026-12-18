@@ -67,10 +67,16 @@ def binance_row(bar: dict[str, Any], span_ms: int) -> list[Any]:
     ]  # fmt: skip
 
 
-def hyperliquid_row(bar: dict[str, Any]) -> dict[str, Any]:
+def as_coin(text: str, coin: str) -> str:
+    """The recorded Hyperliquid BTC session as another coin streams it (``xyz:XYZ100``)."""
+    quoted = json.dumps(coin)
+    return text.replace('"coin":"BTC"', f'"coin":{quoted}').replace('"s":"BTC"', f'"s":{quoted}')
+
+
+def hyperliquid_row(bar: dict[str, Any], coin: str = "BTC") -> dict[str, Any]:
     t = int(bar["ts_open"])
     return {
-        "t": t, "T": t + MINUTE - 1, "s": "BTC", "i": "1m", "o": repr(bar["open"]),
+        "t": t, "T": t + MINUTE - 1, "s": coin, "i": "1m", "o": repr(bar["open"]),
         "c": repr(bar["close"]), "h": repr(bar["high"]), "l": repr(bar["low"]),
         "v": repr(bar["volume"]), "n": int(bar["trades_count"]),
     }  # fmt: skip
@@ -176,7 +182,24 @@ def test_markets_buckets_and_backoff() -> None:
     m = lv.LiveMarket.parse("binance", " btcusdt:1m, 5m ")
     assert m == lv.LiveMarket("binance", "BTCUSDT", ("1m", "5m"))
     assert lv.LiveMarket.parse("hyperliquid", "BTC").timeframes == ("1m",)
-    for venue, text in [("binance", "BTC-USDT:1m"), ("hyperliquid", "BTC:1s"), ("binance", "X:")]:
+    # Builder-dex coins carry a colon of their own (Trade[XYZ]'s S&P 500 and Nasdaq-100 perps).
+    assert lv.LiveMarket.parse("hyperliquid", "xyz:SP500") == lv.LiveMarket(
+        "hyperliquid", "xyz:SP500", ("1m",)
+    )
+    assert lv.LiveMarket.parse("hyperliquid", " xyz:XYZ100:1m,4h ") == lv.LiveMarket(
+        "hyperliquid", "xyz:XYZ100", ("1m", "4h")
+    )
+    assert lv.LiveMarket.parse("hyperliquid", "kPEPE:5m").symbol == "kPEPE"
+    assert lv.hyperliquid_candle_request("xyz:SP500", "1m", 1, 2)["req"]["coin"] == "xyz:SP500"
+    for venue, text in [
+        ("binance", "BTC-USDT:1m"),
+        ("hyperliquid", "BTC:1s"),
+        ("binance", "X:"),
+        ("binance", "xyz:SP500"),
+        ("hyperliquid", "XYZ:SP500"),
+        ("hyperliquid", "xyz:SP 500:1m"),
+        ("hyperliquid", "a:b:c"),
+    ]:
         with pytest.raises(ValueError, match=r"symbol|bars"):
             lv.LiveMarket.parse(venue, text)  # type: ignore[arg-type]
     merged = lv.merge_markets([m, lv.LiveMarket("binance", "BTCUSDT", ("5m", "1h"))])
@@ -271,8 +294,16 @@ class VenueLog:
 class Venues:
     """Local Binance and Hyperliquid stand-ins replaying ``fixtures/live`` on a simulated clock."""
 
-    def __init__(self, *, start_ms: int, hl_speed: float = 100.0, hl_confirm_fails: bool = False):
+    def __init__(
+        self,
+        *,
+        start_ms: int,
+        hl_speed: float = 100.0,
+        hl_confirm_fails: bool = False,
+        hl_coin: str = "BTC",
+    ):
         self.now_ms = float(start_ms)
+        self.hl_coin = hl_coin
         self.hl_speed = hl_speed
         self.hl_confirm_fails = hl_confirm_fails
         self.log = VenueLog([], [], [], [])
@@ -283,8 +314,8 @@ class Venues:
         self.b_frames = frames("binance-btcusdt.jsonl")
         self.b_rest = fixture("binance-btcusdt-rest.json")
         self.b_truth = fixture("binance-btcusdt-truth.json")["finals"]
-        self.h_frames = frames("hyperliquid-btc.jsonl")
-        self.h_rest = fixture("hyperliquid-btc-rest.json")
+        self.h_frames = [(r, as_coin(f, hl_coin)) for r, f in frames("hyperliquid-btc.jsonl")]
+        self.h_rest = json.loads(as_coin(json.dumps(fixture("hyperliquid-btc-rest.json")), hl_coin))
         self.h_truth = fixture("hyperliquid-btc-truth.json")["finals"]
         self.shutdown_index = next(
             i for i, (_, f) in enumerate(self.b_frames) if "serverShutdown" in f
@@ -318,10 +349,12 @@ class Venues:
 
     def _candles(self, body: dict[str, Any]) -> list[Any]:
         req = body["req"]
+        if req["coin"] != self.hl_coin:
+            return []
         rows = {int(r["t"]): r for r in self.h_rest["rows"]}
         for bar in self.h_truth:
             if int(bar["ts_open"]) + MINUTE - 1 < self.now_ms:
-                rows[int(bar["ts_open"])] = hyperliquid_row(bar)
+                rows[int(bar["ts_open"])] = hyperliquid_row(bar, self.hl_coin)
         if self.hl_current is not None:
             rows.setdefault(int(self.hl_current["t"]), self.hl_current)
         return [rows[t] for t in sorted(rows) if req["startTime"] <= t <= req["endTime"]]
@@ -544,7 +577,7 @@ async def test_binance_feed_reconciles_closes_and_fills_the_gap_after_shutdown(
 
 def _hyperliquid_feed(venues: Venues, on_bars: lv.BarsHandler) -> lv.LiveBarFeed:
     return lv.LiveBarFeed(
-        [lv.LiveMarket("hyperliquid", "BTC", ("1m",))],
+        [lv.LiveMarket("hyperliquid", venues.hl_coin, ("1m",))],
         on_bars,
         clock=venues.clock,
         rng=random.Random(5),
@@ -556,10 +589,11 @@ def _hyperliquid_feed(venues: Venues, on_bars: lv.BarsHandler) -> lv.LiveBarFeed
 
 
 @pytest.mark.anyio
-async def test_hyperliquid_feed_confirms_rolled_candles_and_pings() -> None:
+@pytest.mark.parametrize("coin", ["BTC", "xyz:XYZ100"])  # first dex, and a builder-dex coin
+async def test_hyperliquid_feed_confirms_rolled_candles_and_pings(coin: str) -> None:
     rest = fixture("hyperliquid-btc-rest.json")
     truth = fixture("hyperliquid-btc-truth.json")["finals"]
-    with Venues(start_ms=rest["recv_ms"]) as venues:
+    with Venues(start_ms=rest["recv_ms"], hl_coin=coin) as venues:
         got, on_bars = collector()
         feed = _hyperliquid_feed(venues, on_bars)
         stop = asyncio.Event()
@@ -573,13 +607,14 @@ async def test_hyperliquid_feed_confirms_rolled_candles_and_pings() -> None:
     subscribe = json.loads(venues.log.hl_received[0])
     assert subscribe == {
         "method": "subscribe",
-        "subscription": {"type": "candle", "coin": "BTC", "interval": "1m"},
+        "subscription": {"type": "candle", "coin": coin, "interval": "1m"},
     }
     pings = [m for m in venues.log.hl_received if m == lv.HYPERLIQUID_PING]
     assert len(pings) >= 5
     assert status["pongs"] >= len(pings) - 1
     assert status["confirm_fallbacks"] == 0
     bars = got["1m"]
+    assert {b.symbol for b in bars} == {coin}
     opens = [b.ts_open for b in bars]
     assert opens == sorted(set(opens))
     assert opens[0] == rest["rows"][0]["t"]
