@@ -8,14 +8,20 @@ An independent implementation of what ``crates/quant-core/src/risk`` documents, 
 NumPy and SciPy:
 
 * value at risk and expected shortfall: delta-normal with ``scipy.stats.norm``, historical with
-  ``numpy.quantile(method="linear")``, Monte Carlo with ``numpy.linalg.cholesky`` and the same
+  ``numpy.quantile(method="linear")``, Monte Carlo with a Cholesky factor and the same
   xoshiro256** streams and Box-Muller draws written out in Python integers;
 * component VaR;
-* factor betas and the orthogonalized factor model with ``numpy.linalg.lstsq``;
+* factor betas and the orthogonalized factor model by least squares (Householder QR);
 * correlation clustering with ``scipy.cluster.hierarchy.linkage(method="average")``,
   ``leaves_list`` and ``fcluster``;
 * rolling correlation, drawdown attribution and the four built-in stress scenarios
-  (conditional factor shocks with ``numpy.linalg.solve``).
+  (conditional factor shocks by solving the factor covariance system).
+
+Every dot product, covariance, correlation, Cholesky factor, linear solve and least-squares fit
+is written out in plain Python on correctly rounded sums (``math.fsum``) instead of NumPy's
+OpenBLAS and LAPACK. Those pick kernels, blocking and summation order by CPU, so the same call
+gave different last bits on different CI machines even with one kernel family pinned; plain
+IEEE arithmetic writes the same bytes everywhere.
 
 Output: ``fixtures/risk/risk.json`` (input, settings and expected report). Regenerate with:
 
@@ -28,13 +34,12 @@ import itertools
 import json
 import math
 import os
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-# OpenBLAS picks its kernels by CPU (AVX-512 here, AVX2 on most CI runners) and they round
-# differently in the last bits. Pin the AVX2 (Haswell) kernels on one thread, before NumPy loads
-# OpenBLAS, so every x86-64 machine writes the same bytes.
-os.environ["OPENBLAS_CORETYPE"] = "Haswell"
+# Nothing below calls BLAS or LAPACK (see the module docstring). One OpenBLAS thread keeps any
+# library-internal call single threaded as well.
 os.environ["OPENBLAS_NUM_THREADS"] = "1"
 
 import numpy as np
@@ -49,6 +54,102 @@ MASK = (1 << 64) - 1
 DAY = 86_400_000
 START = 1_704_067_200_000  # 2024-01-01
 SEED = 20_260_101
+
+
+# Linear algebra on correctly rounded sums: the same bytes on every CPU.
+
+
+def dot(a: Sequence[float], b: Sequence[float]) -> float:
+    return math.fsum(float(p) * float(q) for p, q in zip(a, b, strict=True))
+
+
+def mat_vec(m: Sequence[Sequence[float]], v: Sequence[float]) -> np.ndarray:
+    """``m @ v``."""
+    return np.array([dot(row, v) for row in m])
+
+
+def vec_mat(v: Sequence[float], m: np.ndarray) -> np.ndarray:
+    """``v @ m``: one dot product per column of ``m``."""
+    return np.array([dot(v, m[:, j]) for j in range(m.shape[1])])
+
+
+def mean(v: Sequence[float]) -> float:
+    return math.fsum(float(e) for e in v) / len(v)
+
+
+def cov(rows: Sequence[Sequence[float]]) -> np.ndarray:
+    """Sample covariance (``ddof = 1``) of the rows, like ``numpy.cov``."""
+    centred = [[float(e) - m for e in r] for r, m in zip(rows, map(mean, rows), strict=True)]
+    k, n = len(centred), len(centred[0])
+    out = np.empty((k, k))
+    for i in range(k):
+        for j in range(i, k):
+            out[i, j] = out[j, i] = dot(centred[i], centred[j]) / (n - 1)
+    return out
+
+
+def var(v: Sequence[float]) -> float:
+    return float(cov([v])[0, 0])
+
+
+def corrcoef(rows: Sequence[Sequence[float]]) -> np.ndarray:
+    """Correlation matrix of the rows, scaled and clipped like ``numpy.corrcoef``."""
+    c = cov(rows)
+    sd = np.sqrt(np.diag(c))
+    c = c / sd[:, None]
+    c = c / sd[None, :]
+    return np.clip(c, -1.0, 1.0)
+
+
+def cholesky(a: np.ndarray) -> np.ndarray:
+    """Lower-triangular ``l`` with ``l @ l.T == a`` for a symmetric positive definite ``a``."""
+    n = len(a)
+    low = np.zeros((n, n))
+    for i in range(n):
+        for j in range(i + 1):
+            s = math.fsum([float(a[i, j]), *(-low[i, p] * low[j, p] for p in range(j))])
+            low[i, j] = math.sqrt(s) if i == j else s / low[j, j]
+    return low
+
+
+def solve_spd(a: np.ndarray, b: Sequence[float]) -> np.ndarray:
+    """``x`` with ``a @ x == b`` for a symmetric positive definite ``a`` (Cholesky)."""
+    low = cholesky(a)
+    n = len(b)
+    y = [0.0] * n
+    for i in range(n):
+        y[i] = math.fsum([float(b[i]), *(-low[i, p] * y[p] for p in range(i))]) / low[i, i]
+    x = [0.0] * n
+    for i in reversed(range(n)):
+        x[i] = math.fsum([y[i], *(-low[p, i] * x[p] for p in range(i + 1, n))]) / low[i, i]
+    return np.array(x)
+
+
+def lstsq(columns: Sequence[Sequence[float]], y: Sequence[float]) -> list[float]:
+    """Least-squares coefficients for a full-column-rank design, by Householder QR."""
+    a = [[float(e) for e in c] for c in columns]
+    b = [float(e) for e in y]
+    n = len(a)
+    for j in range(n):
+        col = a[j]
+        norm = math.sqrt(math.fsum(e * e for e in col[j:]))
+        alpha = -norm if col[j] >= 0 else norm
+        v = [col[j] - alpha, *col[j + 1 :]]
+        vv = math.fsum(e * e for e in v)
+        for c in [*a[j + 1 :], b]:
+            seg = c[j:]
+            f = 2.0 * dot(v, seg) / vv
+            c[j:] = [q - f * p for p, q in zip(v, seg, strict=True)]
+        col[j:] = [alpha] + [0.0] * (len(col) - j - 1)
+    coef = [0.0] * n
+    for i in reversed(range(n)):
+        coef[i] = math.fsum([b[i], *(-a[k][i] * coef[k] for k in range(i + 1, n))]) / a[i][i]
+    return coef
+
+
+def fitted(columns: Sequence[Sequence[float]], coef: Sequence[float]) -> np.ndarray:
+    """``design @ coef`` for a design given by its columns."""
+    return np.array([dot(row, coef) for row in zip(*columns, strict=True)])
 
 
 def splitmix(state: int) -> tuple[int, int]:
@@ -182,18 +283,18 @@ def main() -> None:
     qty = np.array([h["quantity"] for h in holdings])
     x = qty * price
     gross = float(np.abs(x).sum())
-    cov = np.cov(rets, ddof=1)
-    mu = rets.mean(axis=1)
-    pnl = x @ rets
+    cov_r = cov(rets)
+    mu = [mean(r) for r in rets]
+    pnl = vec_mat(x, rets)
     h = cfg["horizon_days"]
-    sigma_x = cov @ x
-    sigma_p = math.sqrt(float(x @ sigma_x))
-    mu_p = float(x @ mu)
+    sigma_x = mat_vec(cov_r, x)
+    sigma_p = math.sqrt(dot(x, sigma_x))
+    mu_p = dot(x, mu)
 
     # Monte Carlo.
-    chol = np.linalg.cholesky(cov)
+    chol = cholesky(cov_r)
     k = len(x)
-    lt_x = chol.T @ x
+    lt_x = vec_mat(x, chol)
     sims = []
     for p in range(cfg["mc_paths"]):
         g = Xoshiro.stream(cfg["seed"], p)
@@ -203,21 +304,21 @@ def main() -> None:
             u2 = g.unit()
             r = math.sqrt(-2.0 * math.log(u1))
             z += [r * math.cos(2 * math.pi * u2), r * math.sin(2 * math.pi * u2)]
-        sims.append(mu_p * h + math.sqrt(h) * float(lt_x @ np.array(z[:k])))
+        sims.append(mu_p * h + math.sqrt(h) * dot(lt_x, z[:k]))
     sims_a = np.array(sims)
 
     def empirical(v: np.ndarray, a: float) -> tuple[float, float]:
         q = float(np.quantile(v, 1 - a, method="linear"))
         return -q, -float(v[v <= q].mean())
 
-    var = []
+    var_rows = []
     for a in cfg["confidence"]:
         z = stats.norm.ppf(a)
         hv, hes = empirical(pnl, a)
         mv, mes = empirical(sims_a, a)
         total = z * sigma_p * math.sqrt(h)
         comp = z * math.sqrt(h) * x * sigma_x / sigma_p
-        var.append(
+        var_rows.append(
             {
                 "confidence": a,
                 "parametric_var": total - mu_p * h,
@@ -243,34 +344,32 @@ def main() -> None:
     f = np.array([[fr[t] for t in keep] for fr in f_rets])
     g = [f[0]]
     gamma: list[list[float]] = [[]]
+    ones = np.ones(len(keep))
     for j in range(1, len(names)):
-        design = np.column_stack([np.ones(len(keep)), *f[:j]])
-        coef, *_ = np.linalg.lstsq(design, f[j], rcond=None)
-        gamma.append([float(c) for c in coef[1:]])
-        g.append(f[j] - design @ coef)
-    g_design = np.column_stack([np.ones(len(keep)), *g])
+        design = [ones, *f[:j]]
+        coef = lstsq(design, f[j])
+        gamma.append(coef[1:])
+        g.append(f[j] - fitted(design, coef))
+    g_design = [ones, *g]
 
     def loadings(y: np.ndarray) -> dict[str, Any]:
-        coef, *_ = np.linalg.lstsq(g_design, y, rcond=None)
-        resid = y - g_design @ coef
+        coef = lstsq(g_design, y)
+        resid = y - fitted(g_design, coef)
         return {
-            "betas": [float(np.cov(y, fj, ddof=1)[0, 1] / np.var(fj, ddof=1)) for fj in f],
-            "orthogonal": [float(c) for c in coef[1:]],
-            "alpha": float(coef[0]),
-            "r_squared": float(1 - np.var(resid, ddof=1) / np.var(y, ddof=1)),
+            "betas": [float(cov([y, fj])[0, 1]) / var(fj) for fj in f],
+            "orthogonal": coef[1:],
+            "alpha": coef[0],
+            "r_squared": 1 - var(resid) / var(y),
         }
 
     hold_load = [loadings(rets[i, keep]) for i in range(k)]
     py = pnl[keep]
     port = loadings(py)
-    shares = [
-        port["orthogonal"][j] ** 2 * float(np.var(g[j], ddof=1)) / float(np.var(py, ddof=1))
-        for j in range(len(names))
-    ]
-    fcov = np.cov(f, ddof=1)
+    shares = [port["orthogonal"][j] ** 2 * var(g[j]) / var(py) for j in range(len(names))]
+    fcov = cov(f)
 
     # Correlation and clusters.
-    corr = np.corrcoef(rets)
+    corr = corrcoef(rets)
     dist = np.sqrt(np.clip(0.5 * (1 - corr), 0, None))
     np.fill_diagonal(dist, 0.0)
     z_link = linkage(squareform(dist, checks=False), method="average")
@@ -286,17 +385,17 @@ def main() -> None:
         if t + 1 < w:
             rolling.append(None)
             continue
-        c = np.corrcoef(rets[:, t + 1 - w : t + 1])
+        c = corrcoef(rets[:, t + 1 - w : t + 1])
         rolling.append(float(c[np.tril_indices(k, -1)].mean()))
     count = cfg["correlation_snapshots"]
     first_end, last_end = w - 1, used - 1
     ends = sorted(
         {last_end - (last_end - first_end) * (count - 1 - s) // (count - 1) for s in range(count)}
     )
-    snapshots = [[ts[e + 1], np.corrcoef(rets[:, e + 1 - w : e + 1]).tolist()] for e in ends]
+    snapshots = [[ts[e + 1], corrcoef(rets[:, e + 1 - w : e + 1]).tolist()] for e in ends]
 
     # Drawdown attribution.
-    value = qty @ close
+    value = vec_mat(qty, close)
     peak = np.maximum.accumulate(value)
     under = value - peak
     trough = int(np.argmin(under))
@@ -323,12 +422,12 @@ def main() -> None:
         shocks = {}
         if given:
             s_g = np.array([sc["shocks"][names[i]] for i in given])
-            wts = np.linalg.solve(fcov[np.ix_(given, given)], s_g)
+            wts = solve_spd(fcov[np.ix_(given, given)], s_g)
         for i, nm in enumerate(names):
             if nm in sc["shocks"]:
                 shocks[nm] = sc["shocks"][nm]
             else:
-                shocks[nm] = float(fcov[i, given] @ wts) if given else 0.0
+                shocks[nm] = dot(fcov[i, given], wts) if given else 0.0
         ortho = [
             shocks[names[j]] - sum(gm * shocks[names[m]] for m, gm in enumerate(gamma[j]))
             for j in range(len(names))
@@ -340,7 +439,7 @@ def main() -> None:
             if direct is not None:
                 method, r = "direct", direct
             else:
-                method, r = "factor", float(np.dot(hold_load[i]["orthogonal"], ortho))
+                method, r = "factor", dot(hold_load[i]["orthogonal"], ortho)
             r = max(r, -1.0)
             rr = (
                 -hd.get("duration", 0.0) * dy + 0.5 * hd.get("convexity", 0.0) * dy * dy
@@ -371,7 +470,7 @@ def main() -> None:
         "value": float(x.sum()),
         "gross": gross,
         "volatility": float(np.std(pnl, ddof=1) * math.sqrt(cfg["periods_per_year"]) / gross),
-        "var": var,
+        "var": var_rows,
         "factors": {
             "factors": names,
             "observations": len(keep),
