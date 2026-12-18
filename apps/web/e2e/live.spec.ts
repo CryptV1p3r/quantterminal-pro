@@ -32,6 +32,12 @@ const FRAMES = readFileSync(new URL('binance-btcusdt.jsonl', FIXTURES), 'utf8')
   .split('\n')
   .filter((l) => l.trim() !== '')
   .map((l) => JSON.parse(l) as Frame);
+interface MarketsFixture {
+  binance: { exchange_info: unknown; tickers_24h: unknown };
+  hyperliquid: { meta_and_asset_ctxs: unknown };
+  truth: Record<'binance' | 'hyperliquid', { symbol: string; base: string; quote: string }[]>;
+}
+const MARKETS = JSON.parse(readFileSync(new URL('markets.json', FIXTURES), 'utf8')) as MarketsFixture;
 /** The fixture's REST snapshot time: the replay clock's zero. */
 const T0 = REST['1m'].sent_ms;
 const CORS = { 'access-control-allow-origin': '*', 'content-type': 'application/json' };
@@ -73,6 +79,8 @@ class Replay {
       this.anchor ??= Date.now();
       return route.fulfill({ headers: CORS, body: JSON.stringify({ serverTime: this.now() }) });
     }
+    if (url.pathname === '/api/v3/exchangeInfo') return route.fulfill({ headers: CORS, body: JSON.stringify(MARKETS.binance.exchange_info) });
+    if (url.pathname === '/api/v3/ticker/24hr') return route.fulfill({ headers: CORS, body: JSON.stringify(MARKETS.binance.tickers_24h) });
     if (url.pathname === '/api/v3/klines') {
       this.klineQueries.push(url.searchParams);
       const interval = url.searchParams.get('interval') ?? '';
@@ -261,5 +269,76 @@ test('the live controls and badge follow the active chart', async ({ page }) => 
   await expect(page.getByTestId('live-timeframe')).toHaveValue('1m');
   await expect(badge).toHaveAttribute('data-state', 'live', { timeout: 20_000 });
   await expect(page.getByTestId('live-latency')).toHaveText(/^\d+ ms$/);
+  replay.stop();
+});
+
+test('the market browser lists every market, searches them and opens one live', async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize({ width: 1600, height: 1000 });
+  const replay = new Replay();
+  await replay.install(page);
+  // Hyperliquid answers its market list (metaAndAssetCtxs) and nothing else here.
+  await page.route('https://api.hyperliquid.xyz/**', (route: Route) => {
+    const body = route.request().postData() ?? '';
+    if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { ...CORS, 'access-control-allow-headers': 'content-type' } });
+    if (body.includes('metaAndAssetCtxs')) return route.fulfill({ headers: CORS, body: JSON.stringify(MARKETS.hyperliquid.meta_and_asset_ctxs) });
+    return route.fulfill({ status: 503, headers: CORS, body: '{}' });
+  });
+  await page.routeWebSocket(/^wss:\/\/api\.hyperliquid\.xyz/, (ws) => {
+    void ws.close({ code: 1013, reason: 'try again later' }).catch(() => undefined);
+  });
+  await page.goto('/');
+  await expect(page.getByTestId('lake-status')).toContainText('Lake:', { timeout: 60_000 });
+
+  // Live is off: opening the browser still loads every Binance spot market, by 24 h dollar volume.
+  await page.getByTestId('live-markets').click();
+  const browser = page.getByTestId('market-browser');
+  await expect(browser).toBeVisible();
+  await expect(page.getByTestId('market-venue-binance')).toHaveAttribute('aria-pressed', 'true');
+  const count = page.getByTestId('market-count');
+  await expect(count).toHaveAttribute('data-total', String(MARKETS.truth.binance.length), { timeout: 15_000 });
+  const rows = page.getByTestId('market-row');
+  await expect(rows).toHaveCount(MARKETS.truth.binance.length);
+  await expect(rows.first()).toHaveAttribute('data-symbol', MARKETS.truth.binance[0]?.symbol ?? '');
+  // Halted, spot-disabled, delisted and non-ASCII symbols are not offered.
+  for (const gone of ['LUNAUSDT', 'OLDBTC', 'MARGINUSDT', 'GONEUSDT']) await expect(browser.locator(`[data-symbol="${gone}"]`)).toHaveCount(0);
+
+  // Search by base asset: every PEPE pair, in volume order.
+  const search = page.getByTestId('market-search');
+  await search.fill('pepe');
+  const pepe = MARKETS.truth.binance.filter((m) => m.base === 'PEPE').map((m) => m.symbol);
+  expect(pepe.length).toBeGreaterThan(1);
+  await expect.poll(async () => rows.evaluateAll((els) => els.map((e) => e.getAttribute('data-symbol')))).toEqual(pepe);
+  // Quote filter: only the BTC-quoted pairs.
+  await search.fill('');
+  await page.getByTestId('market-quote').selectOption('BTC');
+  const inBtc = MARKETS.truth.binance.filter((m) => m.quote === 'BTC').map((m) => m.symbol);
+  await expect.poll(async () => rows.evaluateAll((els) => els.map((e) => e.getAttribute('data-symbol')))).toEqual(inBtc);
+  await page.getByTestId('market-quote').selectOption('all');
+
+  // Hyperliquid perps: listed coins with funding, open interest and leverage (the delisted coin is gone).
+  await page.getByTestId('market-venue-hyperliquid').click();
+  await expect(count).toHaveAttribute('data-total', String(MARKETS.truth.hyperliquid.length), { timeout: 15_000 });
+  await expect(rows.first()).toHaveAttribute('data-symbol', MARKETS.truth.hyperliquid[0]?.symbol ?? '');
+  await expect(browser.locator('[data-symbol="LUNA"]')).toHaveCount(0);
+  await expect(browser).toContainText('Funding /h');
+  const kpepe = browser.locator('[data-symbol="kPEPE"]');
+  await kpepe.getByTestId('market-star').click();
+  await expect(kpepe.getByTestId('market-star')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('live-watchlist').locator('option[value="kPEPE@hyperliquid"]')).toHaveCount(1);
+  await page.screenshot({ path: `${SCREENSHOT_DIR}/live-markets.png` });
+
+  // Back to Binance: Enter on a search opens the best match on the chart and switches Live on.
+  await page.getByTestId('market-venue-binance').click();
+  await search.fill('ethusdt');
+  await expect(rows.first()).toHaveAttribute('data-symbol', 'ETHUSDT');
+  await search.press('Enter');
+  await expect(browser).toBeHidden();
+  await expect(page.getByTestId('live-toggle')).toHaveAttribute('aria-checked', 'true');
+  await expect(page.getByTestId('live-venue')).toHaveValue('binance');
+  await expect(page.getByTestId('live-symbol')).toHaveValue('ETHUSDT');
+  await expect.poll(() => replay.klineQueries.some((q) => q.get('symbol') === 'ETHUSDT'), { timeout: 15_000 }).toBe(true);
+  // The symbol box now suggests every market, not the eight defaults.
+  await expect(page.locator('#live-symbols option')).toHaveCount(MARKETS.truth.binance.length);
   replay.stop();
 });

@@ -3,8 +3,10 @@ import { useEffect, useRef, useState } from 'react';
 
 import { badgeOf, controlsOf, type Badge, type LiveChart } from './controls.ts';
 import { DEFAULT_MARKETS, VENUE_LABELS, liveMarketOf, normalizeSymbol, toggleFavorite, type LiveSettings } from './markets.ts';
+import { MarketBrowser } from './MarketBrowser.tsx';
 import type { LiveTap } from './store.ts';
 import type { LivePersisted } from './useLiveFeed.ts';
+import { useMarketList } from './useMarketList.ts';
 
 interface LiveBarProps {
   settings: LiveSettings;
@@ -62,6 +64,10 @@ export function LiveBar({ settings, onSettings, onShow, status, chart, online, e
   const { enabled } = settings;
   const { venue, symbol, timeframe, streaming } = controlsOf(settings, chart);
   const [draft, setDraft] = useState(symbol);
+  const [browsing, setBrowsing] = useState(false);
+  // Every market of the venue for the symbol box's suggestions (the 8 defaults until it loads).
+  const list = useMarketList(venue, enabled);
+  const suggestions = list.markets?.map((m) => m.symbol) ?? DEFAULT_MARKETS[venue];
   useEffect(() => setDraft(symbol), [symbol]);
   const s = streaming ? status[venue] : undefined;
   const badge = badgeOf(enabled, online, streaming, s);
@@ -103,12 +109,13 @@ export function LiveBar({ settings, onSettings, onShow, status, chart, online, e
     };
   }, [tap, activeKey, enabled]);
 
-  const show = (next: Partial<Pick<LiveSettings, 'venue' | 'symbol' | 'timeframe'>>) => {
+  /** Point the active chart at a market; `start` also switches Live on (a pick from the market browser). */
+  const show = (next: Partial<Pick<LiveSettings, 'venue' | 'symbol' | 'timeframe'>>, start = false) => {
     const v = next.venue ?? venue;
     const sym = next.symbol ?? (next.venue !== undefined && next.venue !== venue ? (DEFAULT_MARKETS[v][0] ?? symbol) : symbol);
     const intervals = liveIntervals(v);
     const tf = intervals.includes(next.timeframe ?? timeframe) ? (next.timeframe ?? timeframe) : '1m';
-    onSettings({ ...settings, venue: v, symbol: sym, timeframe: tf });
+    onSettings({ ...settings, venue: v, symbol: sym, timeframe: tf, enabled: enabled || start });
     onShow(v, sym, tf);
   };
 
@@ -159,11 +166,30 @@ export function LiveBar({ settings, onSettings, onShow, status, chart, online, e
           }}
         />
         <datalist id="live-symbols">
-          {DEFAULT_MARKETS[venue].map((m) => (
+          {suggestions.map((m) => (
             <option key={m} value={m} />
           ))}
         </datalist>
       </form>
+      <button
+        type="button"
+        data-testid="live-markets"
+        title={`Browse every ${VENUE_LABELS[venue]} market${list.markets === null ? '' : ` (${list.markets.length.toLocaleString('en-US')})`}`}
+        className={`${select} hover:bg-panel-edge`}
+        onClick={() => setBrowsing(true)}
+      >
+        Markets
+      </button>
+      {browsing && (
+        <MarketBrowser
+          venue={venue}
+          current={chart === null ? null : `${chart.symbol}@${chart.venue}`}
+          favorites={settings.favorites}
+          onToggleFavorite={(m) => onSettings(toggleFavorite(settings, m))}
+          onPick={(v, sym) => show({ venue: v, symbol: sym }, true)}
+          onClose={() => setBrowsing(false)}
+        />
+      )}
       <button
         type="button"
         data-testid="live-favorite"
