@@ -10,7 +10,7 @@ import {
   parseBinanceFrame,
   parseBinanceKlines,
 } from '../src/live/binance.ts';
-import { hyperliquidCandleRequest, hyperliquidStreams, hyperliquidSubscribe, parseHyperliquidCandles, parseHyperliquidFrame } from '../src/live/hyperliquid.ts';
+import { hyperliquidCandleRequest, hyperliquidStreams, hyperliquidSubscribe, isHyperliquidCoin, parseHyperliquidCandles, parseHyperliquidFrame } from '../src/live/hyperliquid.ts';
 import { LiveParseError, type LiveEvent } from '../src/live/types.ts';
 import { validateNormalizedBar } from '../src/validation.ts';
 import { fixtureFrames, fixtureJson } from './live-helpers.ts';
@@ -96,6 +96,20 @@ describe('Hyperliquid subscriptions and frames', () => {
     expect(JSON.parse(hyperliquidSubscribe(streams[0] as string, 'unsubscribe'))).toEqual({ method: 'unsubscribe', subscription: { type: 'trades', coin: 'BTC' } });
     expect(() => hyperliquidStreams('BTC', { timeframes: ['1s'] })).toThrow(/no 1s candles/);
     expect(hyperliquidCandleRequest('ETH', '15m', 1, 2)).toEqual({ type: 'candleSnapshot', req: { coin: 'ETH', interval: '15m', startTime: 1, endTime: 2 } });
+  });
+
+  it('takes builder-dex coins (dex:COIN) as Hyperliquid names them, and nothing looser', () => {
+    for (const coin of ['BTC', 'kPEPE', 'xyz:SP500', 'xyz:XYZ100', 'flx:OIL']) expect(isHyperliquidCoin(coin), coin).toBe(true);
+    for (const coin of ['', 'xyz:', ':SP500', 'XYZ:SP500', 'xyz:SP 500', 'xyz:sp500:1m', 'a:b:c', 'BTC-PERP', 'PURR/USDC', '@107']) expect(isHyperliquidCoin(coin), coin).toBe(false);
+    expect(hyperliquidStreams('xyz:SP500', { timeframes: ['5m'] }).map((s) => JSON.parse(s) as unknown)).toEqual([
+      { type: 'trades', coin: 'xyz:SP500' },
+      { type: 'bbo', coin: 'xyz:SP500' },
+      { type: 'candle', coin: 'xyz:SP500', interval: '5m' },
+    ]);
+    expect(hyperliquidCandleRequest('xyz:XYZ100', '1h', 1, 2).req.coin).toBe('xyz:XYZ100');
+    const trade = parseHyperliquidFrame('{"channel":"trades","data":[{"coin":"xyz:XYZ100","side":"B","px":"27232.5","sz":"0.05","hash":"0xab","time":1700000000123,"tid":9,"users":["0x1","0x2"]}]}', 10)[0];
+    expect(trade).toMatchObject({ kind: 'trade', trade: { venue: 'hyperliquid', symbol: 'xyz:XYZ100', price: 27232.5 } });
+    expect(() => hyperliquidStreams('XYZ:SP500', { timeframes: ['1m'] })).toThrow(/not a Hyperliquid coin/);
   });
 
   it('parses trades, bbo, l2Book, candles, pong and subscription answers', () => {

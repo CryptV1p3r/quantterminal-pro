@@ -11,7 +11,7 @@ import type { BarUpdate } from '../src/live/candles.ts';
 import { parseHyperliquidCandles } from '../src/live/hyperliquid.ts';
 import { LiveHub, liveKey, type HistoryUpdate, type LiveVenueStatus } from '../src/live/hub.ts';
 import type { NormalizedBar } from '../src/primitives.ts';
-import { FakeTimers, fakeSockets, fixtureFrames, fixtureJson } from './live-helpers.ts';
+import { asHyperliquidCoin, FakeTimers, fakeSockets, fixtureFrames, fixtureJson } from './live-helpers.ts';
 
 const flush = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
@@ -144,28 +144,36 @@ describe('LiveHub on Binance', () => {
 });
 
 describe('LiveHub on Hyperliquid', () => {
-  it('finalizes on the next candle and confirms the close over REST', async () => {
-    const rest = fixtureJson<RestPage>('hyperliquid-btc-rest.json');
-    const page: TimedPage = { ...parseHyperliquidCandles(rest.rows, 'BTC', '1m', rest.recv_ms), window: { fromMs: rest.sent_ms - 2_000, toMs: rest.recv_ms + 2_000 } };
+  // BTC on the first perp dex, and the same session as the Nasdaq-100 perp of the xyz builder dex.
+  it.each(['BTC', 'xyz:XYZ100'])('finalizes %s on the next candle and confirms the close over REST', async (coin) => {
+    const rest = JSON.parse(asHyperliquidCoin(JSON.stringify(fixtureJson<RestPage>('hyperliquid-btc-rest.json')), coin)) as RestPage;
+    const page: TimedPage = { ...parseHyperliquidCandles(rest.rows, coin, '1m', rest.recv_ms), window: { fromMs: rest.sent_ms - 2_000, toMs: rest.recv_ms + 2_000 } };
     const history = new FixtureHistory('hyperliquid', { '1m': page });
-    const frames = fixtureFrames('hyperliquid-btc.jsonl');
+    const frames = fixtureFrames('hyperliquid-btc.jsonl').map((f) => ({ ...f, frame: asHyperliquidCoin(f.frame, coin) }));
     const timers = new FakeTimers((frames[0] as { recv_ms: number }).recv_ms - 1_000);
     const { factory, sockets } = fakeSockets();
     const finals: number[] = [];
+    const keys = new Set<string>();
     const reasons: string[] = [];
     const hub = new LiveHub(
       { sockets: factory, history: { hyperliquid: history }, timers, confirmDelayMs: 1_000 },
       {
-        bars: (_k, updates) => {
-          for (const u of updates) if (u.final) finals.push(u.bar.ts_open);
+        bars: (k, updates) => {
+          keys.add(k);
+          for (const u of updates) {
+            expect(u.bar.symbol).toBe(coin);
+            if (u.final) finals.push(u.bar.ts_open);
+          }
         },
         history: (_k, u) => reasons.push(u.reason),
       },
     );
-    hub.setWants([{ venue: 'hyperliquid', symbol: 'BTC', timeframes: ['1m'], book: true }]);
+    hub.setWants([{ venue: 'hyperliquid', symbol: coin, timeframes: ['1m'], book: true }]);
     await flush();
     sockets[0]?.open();
-    expect(sockets[0]?.sent.map((m) => (JSON.parse(m) as { subscription: { type: string } }).subscription.type)).toEqual(['trades', 'bbo', 'l2Book', 'candle']);
+    const subscriptions = sockets[0]?.sent.map((m) => (JSON.parse(m) as { subscription: { type: string; coin: string } }).subscription) ?? [];
+    expect(subscriptions.map((s) => s.type)).toEqual(['trades', 'bbo', 'l2Book', 'candle']);
+    expect(subscriptions.every((s) => s.coin === coin)).toBe(true);
     for (const f of frames) {
       timers.advance(Math.max(0, f.recv_ms - timers.now()));
       sockets[0]?.push(f.frame);
@@ -173,9 +181,10 @@ describe('LiveHub on Hyperliquid', () => {
     }
     timers.advance(2_000);
     await flush();
+    expect([...keys]).toEqual([liveKey('hyperliquid', coin, '1m')]);
     expect(finals.length).toBeGreaterThanOrEqual(3);
     expect(reasons.filter((r) => r === 'confirm').length).toBeGreaterThanOrEqual(1);
-    expect(history.calls.some((c) => c.startsWith('from BTC 1m'))).toBe(true);
+    expect(history.calls.some((c) => c.startsWith(`from ${coin} 1m`))).toBe(true);
     expect(hub.venueStatus('hyperliquid').latencyKind).toBe('rtt');
     hub.stop();
   });

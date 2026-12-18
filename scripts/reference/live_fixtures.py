@@ -27,10 +27,14 @@ moment is only bracketed), so those checkpoints check prices only.
 
 Market lists (``markets.json``): a Binance ``/api/v3/exchangeInfo`` answer (trading, halted,
 spot-disabled and non-ASCII symbols) with its ``/api/v3/ticker/24hr?type=MINI`` answer (one
-ticker of a delisted pair), a Hyperliquid ``metaAndAssetCtxs`` answer (a delisted coin, null
-mid and impact prices), and the market rows a ``Decimal`` reading of them gives: tradeable
-symbols only, 24 h change, quote volume, volume in dollars (stablecoin and fiat quotes priced
-through their USDT pair) and, for perps, funding and open interest, sorted by dollar volume.
+ticker of a delisted pair), a Hyperliquid ``allPerpMetas`` answer (the first perp dex with a
+delisted coin and null mid and impact prices; builder dexes ``xyz`` with S&P 500 and
+Nasdaq-100 index perps, ``flx`` settling in USDH, ``abc`` settling in a token without a USDC
+pair, and one with no coins yet) with its ``spotMetaAndAssetCtxs`` answer, and the market rows
+a ``Decimal`` reading of them gives: tradeable symbols only, 24 h change, quote volume, volume
+in dollars (stablecoin and fiat quotes priced through their USDT pair on Binance, collateral
+tokens through their USDC pair on Hyperliquid) and, for perps, funding and open interest,
+sorted by dollar volume.
 
 Output: ``fixtures/live/*.jsonl`` (one ``{"recv_ms", "frame"}`` per line) and ``*.json``.
 Regenerate with:
@@ -921,6 +925,7 @@ def markets() -> None:
                     "symbol": name,
                     "base": name,
                     "quote": "USDC",
+                    "dex": None,
                     "price": num(mark),
                     "change_pct": pct(mark, prev),
                     "quote_volume": num(volume),
@@ -930,6 +935,132 @@ def markets() -> None:
                     "max_leverage": lev,
                 }
             )
+
+    # Spot tokens and pairs: USDC is token 0; USDH has a USDC pair, ABCD only a USDH one.
+    spot_tokens = [("USDC", 0), ("PURR", 1), ("USDH", 2), ("HFUN", 3), ("ABCD", 7)]
+    # (pair name, [base, quote], midPx, markPx)
+    spot_pairs: list[tuple[str, list[int], str | None, str]] = [
+        ("PURR/USDC", [1, 0], "0.18215", "0.1821"),
+        ("@3", [3, 0], None, "21.5"),
+        ("@150", [2, 0], "0.9996", "0.9997"),
+        ("@200", [7, 2], "1.02", "1.02"),
+    ]
+    collateral_usd = {0: Decimal(1), 2: Decimal("0.9996"), 7: None}
+    token_name = dict((index, name) for name, index in spot_tokens)
+    spot_answer = [
+        {
+            "tokens": [
+                {
+                    "name": name,
+                    "szDecimals": 2,
+                    "weiDecimals": 8,
+                    "index": index,
+                    "tokenId": "0x" + f"{index:032x}",
+                    "isCanonical": index < 2,
+                    "evmContract": None,
+                    "fullName": None,
+                }
+                for name, index in spot_tokens
+            ],
+            "universe": [
+                {"name": name, "tokens": legs, "index": i, "isCanonical": name == "PURR/USDC"}
+                for i, (name, legs, _mid, _mark) in enumerate(spot_pairs)
+            ],
+        },
+        [
+            {
+                "dayNtlVlm": str(Decimal(rng.randint(0, 9_000_000))),
+                "markPx": mark,
+                "midPx": mid,
+                "prevDayPx": mark,
+                "circulatingSupply": "1000000000",
+                "coin": name,
+                "totalSupply": "1000000000",
+                "dayBaseVlm": "0.0",
+            }
+            for name, _legs, mid, mark in spot_pairs
+        ],
+    ]
+
+    # Builder-deployed dexes: (collateral token, [(coin, szDecimals, maxLeverage, mark, prev)]).
+    builder_dexes: list[tuple[int, list[tuple[str, int, int, Decimal, Decimal]]]] = [
+        (
+            0,
+            [
+                ("xyz:XYZ100", 4, 30, Decimal("27232.5"), Decimal("27010.25")),
+                ("xyz:SP500", 3, 50, Decimal("7173.4"), Decimal("7150.2")),
+                ("xyz:TSLA", 3, 20, Decimal("412.37"), Decimal("405.1")),
+                ("xyz:GOLD", 4, 20, Decimal("4121.3"), Decimal("4130")),
+                ("xyz:OLD", 2, 10, Decimal("5.5"), Decimal("5.6")),
+            ],
+        ),
+        (
+            2,
+            [
+                ("flx:CRCL", 2, 10, Decimal("98.44"), Decimal("101.2")),
+                ("flx:OIL", 3, 10, Decimal("61.85"), Decimal("62.4")),
+            ],
+        ),
+        (7, [("abc:TEST", 0, 5, Decimal("1.5"), Decimal("1.4"))]),
+        (0, []),
+    ]
+    perp_dexes: list[list[object]] = [
+        [{"universe": universe, "marginTables": [], "collateralToken": 0}, ctxs]
+    ]
+    for collateral, dex_coins in builder_dexes:
+        dex_universe = []
+        dex_ctxs = []
+        for name, sz, lev, mark, prev in dex_coins:
+            entry = {
+                "szDecimals": sz,
+                "name": name,
+                "maxLeverage": lev,
+                "marginTableId": lev,
+                "onlyIsolated": True,
+                "marginMode": "strictIsolated",
+                "growthMode": "enabled",
+                "lastGrowthModeChangeTime": "2026-11-02T14:00:00.000",
+            }
+            if name == "xyz:OLD":
+                entry["isDelisted"] = True
+            dex_universe.append(entry)
+            volume = Decimal(rng.randint(0, 900_000_000)) + Decimal(rng.randint(0, 99)) / 100
+            oi = (Decimal(rng.randint(0, 250_000_000)) / mark).quantize(Decimal("1e-3"))
+            funding = Decimal(rng.randint(-300, 900)) / Decimal(100_000_000)
+            dex_ctxs.append(
+                {
+                    "funding": str(funding),
+                    "openInterest": str(oi),
+                    "prevDayPx": str(prev),
+                    "dayNtlVlm": str(volume),
+                    "premium": "0.0001",
+                    "oraclePx": str(mark),
+                    "markPx": str(mark),
+                    "midPx": str(mark),
+                    "impactPxs": [str(mark - TICK), str(mark + TICK)],
+                    "dayBaseVlm": str((volume / mark).quantize(Decimal("1e-2"))),
+                }
+            )
+            if name == "xyz:OLD":
+                continue
+            usd = collateral_usd[collateral]
+            perp_rows.append(
+                {
+                    "symbol": name,
+                    "base": name.split(":", 1)[1],
+                    "quote": token_name[collateral],
+                    "dex": name.split(":", 1)[0],
+                    "price": num(mark),
+                    "change_pct": pct(mark, prev),
+                    "quote_volume": num(volume),
+                    "volume_usd": None if usd is None else num(volume * usd),
+                    "funding": num(funding),
+                    "open_interest_usd": None if usd is None else num(oi * mark * usd),
+                    "max_leverage": lev,
+                }
+            )
+        dex_meta = {"universe": dex_universe, "marginTables": [], "collateralToken": collateral}
+        perp_dexes.append([dex_meta, dex_ctxs])
 
     def by_volume(row: dict) -> tuple[bool, float, str]:
         v = row["volume_usd"]
@@ -954,10 +1085,8 @@ def markets() -> None:
             "tickers_24h": tickers,
         },
         "hyperliquid": {
-            "meta_and_asset_ctxs": [
-                {"universe": universe, "marginTables": [], "collateralToken": 0},
-                ctxs,
-            ]
+            "all_perp_metas": perp_dexes,
+            "spot_meta_and_asset_ctxs": spot_answer,
         },
         "truth": {
             "binance": sorted(binance_rows, key=by_volume),
