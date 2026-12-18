@@ -1,6 +1,7 @@
 import { liveIntervals, type LiveVenue, type LiveVenueStatus } from '@quantterminal/sdk/live';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
+import { listedSymbol } from './browse.ts';
 import { badgeOf, controlsOf, type Badge, type LiveChart } from './controls.ts';
 import { DEFAULT_MARKETS, VENUE_LABELS, liveMarketOf, normalizeSymbol, toggleFavorite, type LiveSettings } from './markets.ts';
 import { MarketBrowser } from './MarketBrowser.tsx';
@@ -67,7 +68,13 @@ export function LiveBar({ settings, onSettings, onShow, status, chart, online, e
   const [browsing, setBrowsing] = useState(false);
   // Every market of the venue for the symbol box's suggestions (the 8 defaults until it loads).
   const list = useMarketList(venue, enabled);
-  const suggestions = list.markets?.map((m) => m.symbol) ?? DEFAULT_MARKETS[venue];
+  const listed = useMemo(() => list.markets?.map((m) => m.symbol) ?? null, [list.markets]);
+  const suggestions = listed ?? DEFAULT_MARKETS[venue];
+  /** The symbol a typed one means, in the venue's spelling (`xyz:sp500` → `xyz:SP500` once the list is in). */
+  const typed = (text: string): string | null => {
+    const sym = normalizeSymbol(venue, text);
+    return sym === null ? null : listedSymbol(sym, listed);
+  };
   useEffect(() => setDraft(symbol), [symbol]);
   const s = streaming ? status[venue] : undefined;
   const badge = badgeOf(enabled, online, streaming, s);
@@ -148,7 +155,7 @@ export function LiveBar({ settings, onSettings, onShow, status, chart, online, e
         className="flex items-center"
         onSubmit={(e) => {
           e.preventDefault();
-          const sym = normalizeSymbol(venue, draft);
+          const sym = typed(draft);
           if (sym !== null) show({ symbol: sym });
         }}
       >
@@ -160,7 +167,7 @@ export function LiveBar({ settings, onSettings, onShow, status, chart, online, e
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onBlur={() => {
-            const sym = normalizeSymbol(venue, draft);
+            const sym = typed(draft);
             if (sym !== null && sym !== symbol) show({ symbol: sym });
             else setDraft(symbol);
           }}

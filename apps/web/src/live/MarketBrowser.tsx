@@ -1,7 +1,7 @@
 import type { LiveMarketInfo, LiveVenue } from '@quantterminal/sdk/live';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
-import { ALL_QUOTES, filterMarkets, formatPct, formatPrice, formatUsd, quotesOf } from './browse.ts';
+import { ALL_GROUPS, filterMarkets, formatPct, formatPrice, formatUsd, groupsOf, MAIN_DEX, marketTitle } from './browse.ts';
 import { VENUE_LABELS } from './markets.ts';
 import { useMarketList } from './useMarketList.ts';
 
@@ -23,26 +23,28 @@ interface MarketBrowserProps {
 const tab = (on: boolean) => `rounded px-2 py-0.5 ${on ? 'bg-accent/20 text-accent' : 'text-ink-muted hover:text-ink'}`;
 
 /**
- * Every market of a live venue: search by symbol or base asset, filter Binance pairs by quote,
- * sorted by 24 h dollar volume, with price, 24 h change and volume (and funding, open interest
- * and leverage for Hyperliquid perps). Picking a row opens it on the active chart; the star
- * adds it to the watchlist. Arrow keys and Enter work from the search box, Escape closes.
+ * Every market of a live venue: search by symbol or base asset (the index perps also by their
+ * futures tickers and index names: ES, NQ, S&P 500, Nasdaq), filter Binance pairs by quote and
+ * Hyperliquid perps by dex, sorted by 24 h dollar volume, with price, 24 h change and volume
+ * (and funding, open interest and leverage for Hyperliquid perps). Picking a row opens it on
+ * the active chart; the star adds it to the watchlist. Arrow keys and Enter work from the
+ * search box, Escape closes.
  */
 export function MarketBrowser({ venue: initialVenue, current, favorites, onToggleFavorite, onPick, onClose }: MarketBrowserProps) {
   const [venue, setVenue] = useState<LiveVenue>(initialVenue);
   const [query, setQuery] = useState('');
-  const [quote, setQuote] = useState(ALL_QUOTES);
+  const [group, setGroup] = useState(ALL_GROUPS);
   const [highlight, setHighlight] = useState(0);
   const list = useMarketList(venue, true);
   const listRef = useRef<HTMLTableSectionElement>(null);
 
   const markets = list.markets ?? [];
-  const quotes = useMemo(() => quotesOf(markets), [markets]);
-  const matches = useMemo(() => filterMarkets(markets, query, quote), [markets, query, quote]);
+  const groups = useMemo(() => groupsOf(markets), [markets]);
+  const matches = useMemo(() => filterMarkets(markets, query, group), [markets, query, group]);
   const shown = matches.slice(0, MARKET_ROWS_SHOWN);
   const perps = venue === 'hyperliquid';
 
-  useEffect(() => setHighlight(0), [query, quote, venue]);
+  useEffect(() => setHighlight(0), [query, group, venue]);
   useEffect(() => {
     listRef.current?.querySelector(`[data-index="${highlight}"]`)?.scrollIntoView({ block: 'nearest' });
   }, [highlight]);
@@ -53,7 +55,7 @@ export function MarketBrowser({ venue: initialVenue, current, favorites, onToggl
   };
   const switchVenue = (v: LiveVenue) => {
     setVenue(v);
-    setQuote(ALL_QUOTES);
+    setGroup(ALL_GROUPS);
   };
 
   return (
@@ -75,7 +77,7 @@ export function MarketBrowser({ venue: initialVenue, current, favorites, onToggl
             data-testid="market-search"
             aria-label="Search markets"
             autoFocus
-            placeholder={perps ? 'Search coins (BTC, HYPE, kPEPE)' : 'Search pairs (BTC, PEPEUSDT, ETH/BTC)'}
+            placeholder={perps ? 'Search perps (BTC, kPEPE, ES, NQ, S&P 500, Nasdaq)' : 'Search pairs (BTC, PEPEUSDT, ETH/BTC)'}
             className="min-w-0 flex-1 rounded border border-panel-edge bg-panel px-2 py-1 outline-none focus:border-accent"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -93,16 +95,21 @@ export function MarketBrowser({ venue: initialVenue, current, favorites, onToggl
               }
             }}
           />
-          {!perps && (
-            <select data-testid="market-quote" aria-label="Quote asset" className="rounded border border-panel-edge bg-panel px-1.5 py-1" value={quote} onChange={(e) => setQuote(e.target.value)}>
-              <option value={ALL_QUOTES}>All quotes</option>
-              {quotes.map((q) => (
-                <option key={q.quote} value={q.quote}>
-                  {q.quote} ({q.count})
-                </option>
-              ))}
-            </select>
-          )}
+          <select
+            data-testid={perps ? 'market-dex' : 'market-quote'}
+            aria-label={perps ? 'Perp dex' : 'Quote asset'}
+            title={perps ? 'Hyperliquid perp dex: the main dex lists the crypto perps; builder dexes (xyz, …) list stocks, indices and commodities' : undefined}
+            className="rounded border border-panel-edge bg-panel px-1.5 py-1"
+            value={group}
+            onChange={(e) => setGroup(e.target.value)}
+          >
+            <option value={ALL_GROUPS}>{perps ? 'All dexes' : 'All quotes'}</option>
+            {groups.map((g) => (
+              <option key={g.group} value={g.group}>
+                {g.group === MAIN_DEX ? 'Main (crypto)' : g.group} ({g.count})
+              </option>
+            ))}
+          </select>
           <button type="button" aria-label="Close" className="px-1 text-ink-muted hover:text-ink" onClick={onClose}>
             ✕
           </button>
@@ -147,6 +154,7 @@ export function MarketBrowser({ venue: initialVenue, current, favorites, onToggl
               {shown.map((m, i) => {
                 const key = `${m.symbol}@${m.venue}`;
                 const starred = favorites.includes(key);
+                const title = marketTitle(m);
                 const change = m.changePct;
                 return (
                   <tr
@@ -179,6 +187,12 @@ export function MarketBrowser({ venue: initialVenue, current, favorites, onToggl
                       {!perps && (
                         <span className="ml-2 text-xs text-ink-muted">
                           {m.base}/{m.quote}
+                        </span>
+                      )}
+                      {perps && m.quote !== 'USDC' && <span className="ml-2 text-xs text-ink-muted">settles in {m.quote}</span>}
+                      {title !== null && (
+                        <span data-testid="market-title" title={title.note} className="ml-2 text-xs text-accent/80">
+                          {title.title}
                         </span>
                       )}
                     </td>
