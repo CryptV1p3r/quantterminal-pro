@@ -94,6 +94,11 @@ brackets use)::
     subject = "mailto:ops@example.com"    # a contact the push services can reach
     ttl_s = 86400
 
+    [live]                                # Phase 7: keyless live bars into the [alerts] lake
+    markets = ["binance:BTCUSDT:1m"]      # streamed always (optional)
+    follow_alerts = true                  # also every enabled smart alert on binance/hyperliquid
+    backfill_bars = 1000
+
     # Phase 6: every table below is on by default; `enabled = false` turns one off.
     [collab]                              # multiplayer chart rooms, workspaces, signaling
     workspace_max_age_s = 86400           # offline paper orders older than this expire
@@ -155,6 +160,7 @@ from .graduation import GraduationLock, GraduationSettings
 from .identity import Identity
 from .keys import KeyVault, Secret, install_redaction
 from .ledger import LedgerSettings, SignalLedger, lake_market
+from .livefeed import LiveFeeder, LiveSettings, parse_market
 from .marketplace import Marketplace, MarketplaceSettings
 from .notify import (
     DEFAULT_PUSH_HOSTS,
@@ -240,7 +246,10 @@ class Built:
     identity: Identity | None = None
     collab: Collab | None = None
     extensions: list[Extension] = field(default_factory=list)
-    """The signal ledger, marketplace, copy router, track records and workspace reconciler."""
+    """The signal ledger, marketplace, copy router, track records, workspace reconciler and
+    live feed."""
+    live: LiveFeeder | None = None
+    """Live bars into the alerts lake, when ``[live]`` is configured."""
     closers: list[Callable[[], None]] = field(default_factory=list)
 
     def close(self) -> None:
@@ -350,6 +359,56 @@ def graduation_of(raw: Mapping[str, Any]) -> GraduationSettings:
         allow_inline_bars=_bool(table, "allow_inline_bars", where, True),
         lake=_path(table, "lake", where, Path()) if "lake" in table else None,
         require_strategy_accounts=frozenset(accounts),
+    )
+
+
+def _live_url(table: Mapping[str, Any], key: str, where: str, default: str, secure: str) -> str:
+    value = _str(table, key, where, default)
+    parsed = urllib.parse.urlsplit(value)
+    plain = {"wss": "ws", "https": "http"}[secure]
+    loopback = parsed.scheme == plain and _is_loopback(parsed.hostname or "")
+    if not parsed.hostname or not (parsed.scheme == secure or loopback):
+        raise ConfigError(f"{where}.{key} must be a {secure}:// URL ({plain}:// only to loopback)")
+    return value
+
+
+def live_of(raw: Mapping[str, Any], alerts: AlertSettings | None) -> LiveSettings | None:
+    """The ``[live]`` table (``None`` without one or with ``enabled = false``)."""
+    if "live" not in raw:
+        return None
+    table = _table(raw, "live", "")
+    where = "live"
+    urls = ("binance_ws", "binance_rest", "hyperliquid_ws", "hyperliquid_info")
+    _known(table, where, {"markets", "follow_alerts", "backfill_bars", "refresh_s", *urls})
+    if not _enabled(table, where):
+        return None
+    if alerts is None or alerts.lake is None:
+        raise ConfigError(f"{where} writes bars into the [alerts] lake: configure [alerts] lake")
+    markets_raw = table.get("markets", [])
+    if not isinstance(markets_raw, list) or not all(isinstance(m, str) for m in markets_raw):
+        raise ConfigError(f"{where}.markets must be a list of strings like 'binance:BTCUSDT:1m'")
+    try:
+        markets = tuple(parse_market(m) for m in markets_raw)
+    except ValueError as error:
+        raise ConfigError(f"{where}.markets: {error}") from None
+    backfill = _int(table, "backfill_bars", where, 1000)
+    if not 1 <= backfill <= 1000:
+        raise ConfigError(f"{where}.backfill_bars must be 1..1000")
+    refresh = _float(table, "refresh_s", where, 5.0)
+    if refresh < 0.1:
+        raise ConfigError(f"{where}.refresh_s must be at least 0.1")
+    defaults = LiveSettings()
+    return LiveSettings(
+        markets=markets,
+        follow_alerts=_bool(table, "follow_alerts", where, True),
+        backfill_bars=backfill,
+        refresh_s=refresh,
+        binance_ws=_live_url(table, "binance_ws", where, defaults.binance_ws, "wss"),
+        binance_rest=_live_url(table, "binance_rest", where, defaults.binance_rest, "https"),
+        hyperliquid_ws=_live_url(table, "hyperliquid_ws", where, defaults.hyperliquid_ws, "wss"),
+        hyperliquid_info=_live_url(
+            table, "hyperliquid_info", where, defaults.hyperliquid_info, "https"
+        ),
     )
 
 
@@ -974,6 +1033,7 @@ def build(
             )
     graduation_settings = graduation_of(raw)
     alert_settings = alerts_of(raw, environ)
+    live_settings = live_of(raw, alert_settings)
     settings.database.parent.mkdir(parents=True, exist_ok=True)
     graduation = GraduationLock(settings.database, graduation_settings)
     engine = Engine(Store(settings.database), venues, clock=clock, graduation=graduation)
@@ -1008,6 +1068,9 @@ def build(
     if built.vault is not None:
         built.closers.append(built.vault.close)
     _phase6(raw, settings, engine, clock, built)
+    if live_settings is not None and alert_settings is not None and alert_settings.lake:
+        built.live = LiveFeeder(live_settings, alert_settings.lake, smart, clock=clock)
+        built.extensions.append(built.live)
     return built
 
 
@@ -1057,6 +1120,16 @@ def describe(built: Built) -> list[str]:
         f"users: {'on' if built.identity is not None else 'off'}; chart rooms and workspaces:"
         f" {'on' if built.collab is not None else 'off'}; services: {', '.join(services) or 'none'}"
     )
+    if built.live is None:
+        lines.append("live bars: off (no [live])")
+    else:
+        live = built.live
+        fixed = len(live.settings.markets)
+        follow = " + smart alert series" if live.settings.follow_alerts else ""
+        lines.append(
+            f"live bars: {fixed} market{'s' if fixed != 1 else ''}{follow} from Binance and"
+            f" Hyperliquid into {live.lake} ({len(live.markets())} streamed now)"
+        )
     if built.smart_alerts is not None:
         a = built.smart_alerts.settings
         armed = sum(

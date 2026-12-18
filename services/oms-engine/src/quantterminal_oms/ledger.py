@@ -179,9 +179,9 @@ def lake_market(lake: Path, timeframe: str, bars: int) -> MarketSource:
     """Recent bars of ``(symbol, venue)`` from a DuckDB lake (opened read-only per call)."""
 
     def window(symbol: str, venue: str) -> dict[str, list[float]] | None:
-        from quantterminal import DataLake
+        from .lakelock import reading
 
-        with DataLake(lake, read_only=True) as opened:
+        with reading(lake) as opened:
             table = opened.bars(symbol, venue, timeframe, -62_135_596_800_000, 253_402_300_800_000)
         if table.num_rows < 2:
             return None

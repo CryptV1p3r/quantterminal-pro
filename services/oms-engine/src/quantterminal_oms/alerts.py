@@ -39,6 +39,7 @@ from pydantic import BaseModel, ConfigDict
 from quantterminal import DataLake, screener
 
 from .keys import Secret
+from .lakelock import reading
 from .notify import PushSettings, post_webhook, webhook_signature
 
 log = logging.getLogger("quantterminal_oms.alerts")
@@ -438,23 +439,19 @@ class ScreenerAlerts:
         if not lake_path.exists():
             return [_Outcome(None, None, f"the lake {lake_path.name} does not exist")] * len(alerts)
         try:
-            lake = DataLake(lake_path, read_only=True)
+            with reading(lake_path) as lake:
+                return [self._scan(lake, alert) for alert in alerts]
         except Exception as error:
-            message = f"cannot open the lake: {error}"
-            return [_Outcome(None, None, message)] * len(alerts)
-        outcomes = []
-        with lake:
-            for alert in alerts:
-                try:
-                    plan = compile_alert_query(alert.query, alert.options)
-                    result = screener.run(lake, plan, now_ms=self.clock())
-                    rows = [
-                        {k: _plain(v) for k, v in row.items()} for row in result.table.to_pylist()
-                    ]
-                    outcomes.append(_Outcome(rows, result.elapsed_ms, None))
-                except Exception as error:
-                    outcomes.append(_Outcome(None, None, str(error) or type(error).__name__))
-        return outcomes
+            return [_Outcome(None, None, f"cannot open the lake: {error}")] * len(alerts)
+
+    def _scan(self, lake: DataLake, alert: Alert) -> _Outcome:
+        try:
+            plan = compile_alert_query(alert.query, alert.options)
+            result = screener.run(lake, plan, now_ms=self.clock())
+            rows = [{k: _plain(v) for k, v in row.items()} for row in result.table.to_pylist()]
+            return _Outcome(rows, result.elapsed_ms, None)
+        except Exception as error:
+            return _Outcome(None, None, str(error) or type(error).__name__)
 
     def _record(self, alert: Alert, outcome: _Outcome) -> AlertEvent | None:
         """Stores the scan's result and returns the event it raises, if any."""

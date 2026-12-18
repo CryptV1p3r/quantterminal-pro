@@ -75,6 +75,11 @@ live_actions = false                  # smart alerts send armed brackets to simu
 # subject = "mailto:ops@example.com"  # a contact the push services can reach (RFC 8292)
 # ttl_s = 86400
 
+[live]                                # live bars (no API keys) written into the [alerts] lake
+markets = ["binance:BTCUSDT:1m"]      # always streamed; VENUE:SYMBOL:TIMEFRAMES (optional)
+follow_alerts = true                  # also each enabled smart alert on binance or hyperliquid
+backfill_bars = 1000                  # closed bars loaded per series when the feed starts
+
 # Phase 6: each table is on by default; `enabled = false` turns one off. The ledger, audit badges
 # and track records are signed with server.attestation_key_file (default: oms-attest.pem beside
 # the database, created mode 600; clients only ever see its public key).

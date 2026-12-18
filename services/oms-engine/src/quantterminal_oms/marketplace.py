@@ -332,9 +332,9 @@ class Marketplace:
             lake = self.engine.graduation.settings.lake
         if lake is None:
             raise MarketplaceError("the server has no lake for marketplace audits and runs")
-        from quantterminal import DataLake
+        from .lakelock import reading
 
-        with DataLake(lake, read_only=True) as opened:
+        with reading(lake) as opened:
             return opened.bars(symbol, venue, timeframe, start, end)
 
     def _graduation(self) -> GraduationLock:
