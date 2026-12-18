@@ -73,8 +73,9 @@ test('runs the mobile workstation: swipeable chart deck, code editor and on-devi
   await page.getByTestId('mobile-tab-strategy').tap();
   const editor = page.getByTestId('mobile-editor');
   await expect(editor.locator('.cm-content')).toContainText('"name"');
-  // Syntax highlighting styles the JSON's property names, strings and numbers.
-  expect(await editor.locator('.cm-content span').count()).toBeGreaterThan(10);
+  // Syntax highlighting styles the JSON's property names, strings and numbers. CodeMirror's
+  // parser runs after the text is shown (in idle time), so the spans can arrive a moment later.
+  await expect.poll(() => editor.locator('.cm-content span').count(), { timeout: 10_000 }).toBeGreaterThan(10);
   await expect(page.getByTestId('mobile-params')).toBeVisible();
   const slider = page.locator('[data-testid^="param-"]').first();
   const before = await slider.inputValue();
