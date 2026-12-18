@@ -12,6 +12,7 @@ import {
 import { OrderFlowStore, type BookColumns, type DataLake, type TradeColumns } from '@quantterminal/sdk';
 import { useCallback, useEffect, useMemo, useState, type ChangeEvent } from 'react';
 
+import type { LiveTapeSource } from '../live/useLiveFeed.ts';
 import { DomLadder } from './DomLadder.tsx';
 import { FootprintChart } from './FootprintChart.tsx';
 import { inferTickSize, parseBookFile, parseTicksJson, snapshotTimes } from './model.ts';
@@ -21,6 +22,8 @@ interface Props {
   coreReady: boolean;
   /** After a write: make it durable. */
   onWritten: () => void;
+  /** The live market's rolling tape (trades and book), when Live is on. */
+  live?: LiveTapeSource | null;
 }
 
 interface Market {
@@ -44,6 +47,10 @@ const TIMEFRAMES = [
   ['15m', 900_000],
 ] as const;
 const TICK_IMPORT = '.csv,.csv.gz,.parquet,.arrow,.arrows,.ipc,.feather,.json';
+/** Market value of the live tape in the market picker. */
+const LIVE_PREFIX = 'live:';
+/** How often the live footprint, CVD and ladder are recomputed. */
+const LIVE_REFRESH_MS = 1_000;
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /**
@@ -52,7 +59,7 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
  * updates stored in the browser lake. Aggressor sides come from the feed, or from the Lee-Ready
  * rule against the replayed book.
  */
-export function OrderFlowPanel({ lake, coreReady, onWritten }: Props) {
+export function OrderFlowPanel({ lake, coreReady, onWritten, live = null }: Props) {
   const [store, setStore] = useState<OrderFlowStore | null>(null);
   const [markets, setMarkets] = useState<Market[]>([]);
   const [market, setMarket] = useState<string>('');
@@ -70,6 +77,35 @@ export function OrderFlowPanel({ lake, coreReady, onWritten }: Props) {
   const [showProfile, setShowProfile] = useState(true);
   const [timeMs, setTimeMs] = useState(0);
   const [version, setVersion] = useState(0);
+  const [follow, setFollow] = useState(true);
+  const liveValue = live === null ? null : `${LIVE_PREFIX}${live.market}`;
+  const showingLive = liveValue !== null && market === liveValue;
+
+  // A live tape appearing takes over the panel; it goes back to stored ticks when Live stops.
+  useEffect(() => {
+    if (liveValue !== null) {
+      setMarket(liveValue);
+      setFollow(true);
+    } else {
+      setMarket((current) => (current.startsWith(LIVE_PREFIX) ? '' : current));
+    }
+  }, [liveValue]);
+
+  useEffect(() => {
+    if (!showingLive || live === null) return undefined;
+    let seen = -1;
+    const refresh = () => {
+      const changes = live.changes();
+      if (changes === seen) return;
+      seen = changes;
+      const trades = live.trades();
+      setTape({ key: `${LIVE_PREFIX}${live.market}#${changes}`, trades, book: live.book() });
+      if (follow) setTimeMs(trades.tsMs[trades.tsMs.length - 1] ?? 0);
+    };
+    refresh();
+    const timer = window.setInterval(refresh, LIVE_REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, [showingLive, live, follow]);
 
   useEffect(() => {
     if (lake === null) return undefined;
@@ -97,7 +133,9 @@ export function OrderFlowPanel({ lake, coreReady, onWritten }: Props) {
       }));
       if (!live) return;
       setMarkets(list);
-      setMarket((current) => (list.some((m) => `${m.symbol}@${m.venue}` === current) ? current : list[0] ? `${list[0].symbol}@${list[0].venue}` : ''));
+      setMarket((current) =>
+        current.startsWith(LIVE_PREFIX) || list.some((m) => `${m.symbol}@${m.venue}` === current) ? current : list[0] ? `${list[0].symbol}@${list[0].venue}` : '',
+      );
     })().catch((e: unknown) => live && setError(message(e)));
     return () => {
       live = false;
@@ -105,7 +143,7 @@ export function OrderFlowPanel({ lake, coreReady, onWritten }: Props) {
   }, [store, version]);
 
   useEffect(() => {
-    if (store === null || market === '') return undefined;
+    if (store === null || market === '' || market.startsWith(LIVE_PREFIX)) return undefined;
     let live = true;
     const [symbol = '', venue = ''] = market.split('@');
     Promise.all([store.trades(symbol, venue), store.book(symbol, venue)])
@@ -170,7 +208,10 @@ export function OrderFlowPanel({ lake, coreReady, onWritten }: Props) {
     }
   }, [classified, tickSize, tape, timeframeMs, rowTicks, imbalance, ratio, minVolume, stacked]);
 
-  const onTime = useCallback((ms: number) => setTimeMs(ms), []);
+  const onTime = useCallback((ms: number) => {
+    setTimeMs(ms);
+    setFollow(false);
+  }, []);
 
   async function importTicks(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
@@ -218,7 +259,8 @@ export function OrderFlowPanel({ lake, coreReady, onWritten }: Props) {
           <input data-testid="orderflow-book-input" type="file" accept=".csv,.json" className="hidden" disabled={store === null} onChange={importBook} />
         </label>
         <select data-testid="orderflow-market" aria-label="Market" className="rounded border border-panel-edge bg-panel px-1 py-0.5" value={market} onChange={(e) => setMarket(e.target.value)}>
-          {markets.length === 0 && <option value="">No ticks in the lake</option>}
+          {liveValue !== null && <option value={liveValue}>● LIVE {live?.market}</option>}
+          {markets.length === 0 && liveValue === null && <option value="">No ticks in the lake</option>}
           {markets.map((m) => (
             <option key={`${m.symbol}@${m.venue}`} value={`${m.symbol}@${m.venue}`}>
               {m.symbol}@{m.venue} ({m.trades} trades, {m.book} book rows)
@@ -255,7 +297,7 @@ export function OrderFlowPanel({ lake, coreReady, onWritten }: Props) {
         </label>
         <select data-testid="orderflow-sides" aria-label="Aggressor sides" className="rounded border border-panel-edge bg-panel px-1 py-0.5" value={sides} onChange={(e) => setSides(e.target.value as 'feed' | 'lee-ready')}>
           <option value="feed">Aggressor from feed</option>
-          <option value="lee-ready" disabled={selected === undefined || selected.book === 0}>
+          <option value="lee-ready" disabled={showingLive ? (tape?.book.tsMs.length ?? 0) === 0 : selected === undefined || selected.book === 0}>
             Aggressor by Lee-Ready (book)
           </option>
         </select>
@@ -270,6 +312,16 @@ export function OrderFlowPanel({ lake, coreReady, onWritten }: Props) {
             {classified?.trades.tsMs.length} trades → {ok.fp.bars.length} bars, {ok.fp.zones.length} stacked zones, {ok.ice.length} icebergs, {ok.absorbed.length} absorptions in{' '}
             {ok.ms.toFixed(1)} ms
             {classified?.agreement != null && ` · Lee-Ready agrees with the feed on ${(classified.agreement * 100).toFixed(1)}%`}
+          </span>
+        )}
+        {showingLive && (
+          <span data-testid="orderflow-live" className="flex items-center gap-1 text-up">
+            ● live tape, last 5 minutes
+            {!follow && (
+              <button type="button" data-testid="orderflow-follow" className="rounded border border-panel-edge px-1.5 text-ink hover:bg-panel-edge" onClick={() => setFollow(true)}>
+                Follow live
+              </button>
+            )}
           </span>
         )}
         {note !== null && (

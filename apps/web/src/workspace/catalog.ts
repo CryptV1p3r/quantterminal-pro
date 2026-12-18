@@ -25,6 +25,23 @@ export interface ResolvedBars {
 
 const duration = (tf: string) => timeframeDurationMs(tf) ?? Number.POSITIVE_INFINITY;
 
+/** Resampled bars per source array, so catalogs rebuilt for other series (live ticks) reuse them. */
+const resampled = new WeakMap<readonly NormalizedBar[], Map<string, NormalizedBar[]>>();
+
+function resampleCached(source: readonly NormalizedBar[], timeframe: string): NormalizedBar[] {
+  let byTimeframe = resampled.get(source);
+  if (byTimeframe === undefined) {
+    byTimeframe = new Map();
+    resampled.set(source, byTimeframe);
+  }
+  let bars = byTimeframe.get(timeframe);
+  if (bars === undefined) {
+    bars = resample(source, timeframe);
+    byTimeframe.set(timeframe, bars);
+  }
+  return bars;
+}
+
 export class SeriesCatalog {
   private readonly byInstrument = new Map<string, BarSeries[]>();
   private readonly cache = new Map<string, ResolvedBars>();
@@ -80,7 +97,7 @@ export class SeriesCatalog {
     } else {
       const source = [...list].reverse().find((s) => canResample(s.bars[0]?.timeframe ?? '', tf));
       if (source !== undefined) {
-        resolved = { key, bars: resample(source.bars, tf), resampledFrom: source.bars[0]?.timeframe ?? null };
+        resolved = { key, bars: resampleCached(source.bars, tf), resampledFrom: source.bars[0]?.timeframe ?? null };
       }
     }
     if (resolved !== null) this.cache.set(key, resolved);

@@ -24,6 +24,7 @@ import { DrawingsPrimitive } from '../drawings/primitive.ts';
 import { breakAtGaps, toLineData } from '../indicators/series.ts';
 import { EMPTY_SCENE, type OverlayLine, type SessionScene } from '../sessions/model.ts';
 import { SessionLayer } from '../sessions/primitive.ts';
+import type { LiveTap } from '../live/store.ts';
 import { indexAtOrBefore, type SyncHub } from '../workspace/sync.ts';
 import { priceDecimals, toCandles, toChartTime, toVolume } from './adapters.ts';
 
@@ -36,7 +37,13 @@ const COLORS = {
   upVolume: 'rgba(38, 166, 154, 0.45)',
   downVolume: 'rgba(239, 83, 80, 0.45)',
   lines: ['#f5a623', '#4fc3f7', '#ba68c8', '#81c784', '#e57373'],
+  live: '#d7dee6',
 } as const;
+
+/** How long the live price line stays green or red after a trade moves it. */
+const FLASH_MS = 300;
+/** Scrolling to within this many bars of the first one asks for older bars. */
+const OLDER_MARGIN_BARS = 3;
 
 /** Milliseconds a pane ignores its own crosshair and range events after a synced change. */
 const SYNC_SETTLE_MS = 150;
@@ -96,6 +103,11 @@ interface ChartPaneProps {
   pickMode?: boolean;
   onPick?: (anchor: Anchor) => void;
   onPinSelect?: (id: string) => void;
+  /** Live ticks for the series `liveKey`, applied per animation frame without a re-render. */
+  liveTap?: LiveTap | null;
+  liveKey?: string | null;
+  /** The view reached the first bar (live series page backward). */
+  onNeedOlder?: () => void;
 }
 
 interface ChartHandles {
@@ -163,6 +175,9 @@ export function ChartPane({
   pickMode = false,
   onPick,
   onPinSelect,
+  liveTap = null,
+  liveKey = null,
+  onNeedOlder,
 }: ChartPaneProps) {
   const wrapperRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -170,6 +185,11 @@ export function ChartPane({
   const linesRef = useRef<ISeriesApi<'Line'>[]>([]);
   const priceLinesRef = useRef<IPriceLine[]>([]);
   const shownRef = useRef<{ key: string; bars: readonly NormalizedBar[] }>({ key: '\u0000', bars: [] });
+  /** `ts_open` of the newest candle the series holds (React data or live ticks). */
+  const lastTimeRef = useRef<number | null>(null);
+  const livePriceRef = useRef<IPriceLine | null>(null);
+  /** Indicator line series and the layout they were made for, reused while it stays the same. */
+  const lineLayoutRef = useRef('');
   const placingRef = useRef<Placing | null>(null);
   const draggingRef = useRef<Dragging | null>(null);
   const settleUntilRef = useRef(0);
@@ -187,8 +207,8 @@ export function ChartPane({
   // Everything the event handlers read, kept current without re-subscribing them.
   const live = useRef({ bars, times, index, instrument, paneId, hub, drawings, selectedDrawing, tool, decimals, pickMode });
   live.current = { bars, times, index, instrument, paneId, hub, drawings, selectedDrawing, tool, decimals, pickMode };
-  const callbacks = useRef({ onActivate, onDrawingCreate, onDrawingChange, onDrawingSelect, onPick, onPinSelect });
-  callbacks.current = { onActivate, onDrawingCreate, onDrawingChange, onDrawingSelect, onPick, onPinSelect };
+  const callbacks = useRef({ onActivate, onDrawingCreate, onDrawingChange, onDrawingSelect, onPick, onPinSelect, onNeedOlder });
+  callbacks.current = { onActivate, onDrawingCreate, onDrawingChange, onDrawingSelect, onPick, onPinSelect, onNeedOlder };
 
   /** Repaints the drawings layer from the props plus any drag or placement in progress. */
   const paintDrawings = () => {
@@ -264,6 +284,7 @@ export function ChartPane({
     const onRange = () => {
       const range = chart.timeScale().getVisibleLogicalRange();
       const { hub: h, index: idx, paneId: id } = live.current;
+      if (range !== null && range.from < OLDER_MARGIN_BARS) callbacks.current.onNeedOlder?.();
       if (range === null || idx === null) return;
       const from = idx.toTime(range.from);
       const to = idx.toTime(range.to);
@@ -280,7 +301,10 @@ export function ChartPane({
       chart.timeScale().unsubscribeVisibleLogicalRangeChange(onRange);
       handlesRef.current = null;
       linesRef.current = [];
+      lineLayoutRef.current = '';
       priceLinesRef.current = [];
+      livePriceRef.current = null;
+      lastTimeRef.current = null;
       shownRef.current = { key: '\u0000', bars: [] };
       chart.remove();
     };
@@ -344,9 +368,11 @@ export function ChartPane({
       bars.length - prev.length <= 1 &&
       (prev.length < 2 || bars[prev.length - 2] === prev[prev.length - 2]);
     const volumeColors = { up: COLORS.upVolume, down: COLORS.downVolume };
-    if (grewByAtMostOne) {
-      // Replay steps: update the forming bar and append the next one without a full reload.
-      const changed = bars.slice(prev.length - 1);
+    const changed = grewByAtMostOne ? bars.slice(prev.length - 1) : [];
+    const firstChanged = changed[0]?.ts_open ?? Number.POSITIVE_INFINITY;
+    // Live ticks may already have drawn a newer candle: `update` cannot go back in time.
+    if (grewByAtMostOne && (lastTimeRef.current === null || firstChanged >= lastTimeRef.current)) {
+      // Replay steps and live bars: update the forming bar and append the next one without a full reload.
       for (const point of toCandles(changed)) handles.candles.update(point);
       for (const point of toVolume(changed, volumeColors)) handles.volume.update(point);
     } else {
@@ -354,14 +380,100 @@ export function ChartPane({
       handles.volume.setData(toVolume(bars, volumeColors));
       if (!sameData) handles.chart.timeScale().fitContent();
     }
+    lastTimeRef.current = bars.at(-1)?.ts_open ?? null;
     shownRef.current = { key: dataKey, bars };
+    // A tick newer than this render's data is drawn again on top of it.
+    const newest = liveTap !== null && liveKey !== null && liveKey === dataKey ? liveTap.latest(liveKey) : null;
+    if (newest !== null && lastTimeRef.current !== null && newest.ts_open >= lastTimeRef.current && newest !== bars.at(-1)) {
+      const [candle] = toCandles([newest]);
+      const [vol] = toVolume([newest], volumeColors);
+      if (candle !== undefined) handles.candles.update(candle);
+      if (vol !== undefined) handles.volume.update(vol);
+      lastTimeRef.current = newest.ts_open;
+    }
     handles.candles.applyOptions({ priceFormat: { type: 'price', precision: decimals, minMove: 10 ** -decimals } });
-  }, [bars, dataKey, decimals]);
+  }, [bars, dataKey, decimals, liveTap, liveKey]);
+
+  // Live ticks: the newest bar, applied once per animation frame however fast trades arrive,
+  // with a price line that flashes green or red when a trade moves the close.
+  useEffect(() => {
+    const handles = handlesRef.current;
+    const wrapper = wrapperRef.current;
+    if (handles === null || liveTap === null || liveKey === null || liveKey !== dataKey) return undefined;
+    const { candles, volume } = handles;
+    // The LIVE line carries the price label: the series' own last-value line and label step aside.
+    candles.applyOptions({ priceLineVisible: false, lastValueVisible: false });
+    const line = candles.createPriceLine({ price: liveTap.latest(liveKey)?.close ?? 0, color: COLORS.live, lineWidth: 1, lineStyle: LineStyle.Solid, axisLabelVisible: true, title: 'LIVE' });
+    livePriceRef.current = line;
+    let previous = liveTap.latest(liveKey)?.close ?? null;
+    let frame = 0;
+    let flash = 0;
+    let updates = 0;
+    const volumeColors = { up: COLORS.upVolume, down: COLORS.downVolume };
+    const apply = () => {
+      frame = 0;
+      const bar = liveTap.latest(liveKey);
+      if (bar === null || handlesRef.current === null) return;
+      if (lastTimeRef.current !== null && bar.ts_open < lastTimeRef.current) return;
+      const [candle] = toCandles([bar]);
+      const [vol] = toVolume([bar], volumeColors);
+      if (candle !== undefined) candles.update(candle);
+      if (vol !== undefined) volume.update(vol);
+      lastTimeRef.current = bar.ts_open;
+      updates += 1;
+      const moved = previous !== null && bar.close !== previous;
+      const up = previous !== null && bar.close > previous;
+      line.applyOptions({ price: bar.close, ...(moved ? { color: up ? COLORS.up : COLORS.down, lineWidth: 2 } : {}) });
+      if (moved) {
+        window.clearTimeout(flash);
+        flash = window.setTimeout(() => line.applyOptions({ color: COLORS.live, lineWidth: 1 }), FLASH_MS);
+      }
+      previous = bar.close;
+      if (wrapper !== null) {
+        wrapper.dataset.liveClose = String(bar.close);
+        wrapper.dataset.liveOpen = String(bar.ts_open);
+        wrapper.dataset.liveUpdates = String(updates);
+        if (moved) wrapper.dataset.liveFlash = up ? 'up' : 'down';
+      }
+    };
+    const unsubscribe = liveTap.subscribe(liveKey, () => {
+      if (frame === 0) frame = requestAnimationFrame(apply);
+    });
+    if (wrapper !== null) wrapper.dataset.live = 'on';
+    return () => {
+      unsubscribe();
+      cancelAnimationFrame(frame);
+      window.clearTimeout(flash);
+      if (wrapper !== null) delete wrapper.dataset.live;
+      if (handlesRef.current !== null) {
+        candles.removePriceLine(line);
+        candles.applyOptions({ priceLineVisible: true, lastValueVisible: true });
+      }
+      livePriceRef.current = null;
+    };
+  }, [liveTap, liveKey, dataKey]);
 
   useEffect(() => {
     const handles = handlesRef.current;
     if (handles === null) return;
     const { chart } = handles;
+    // Same indicators and overlays on new bars (a live tick, a replay step): new data only.
+    const layout =
+      bars.length === 0
+        ? ''
+        : JSON.stringify([
+            overlayLines.map((o) => [o.name, o.color, o.width, o.dashed === true]),
+            indicators.map((i) => [i.spec.id, i.spec.overlay, i.series.map((x) => x.name)]),
+          ]);
+    if (layout !== '' && layout === lineLayoutRef.current) {
+      let k = 0;
+      for (const overlay of overlayLines) {
+        linesRef.current[k++]?.setData(breakAtGaps(toLineData({ name: overlay.name, offset: 0, values: Float64Array.from(overlay.values) }, times, stepMs)));
+      }
+      for (const indicator of indicators) for (const series of indicator.series) linesRef.current[k++]?.setData(toLineData(series, times, stepMs));
+      return;
+    }
+    lineLayoutRef.current = layout;
     for (const line of linesRef.current) chart.removeSeries(line);
     linesRef.current = [];
     while (chart.panes().length > 1) chart.removePane(chart.panes().length - 1);

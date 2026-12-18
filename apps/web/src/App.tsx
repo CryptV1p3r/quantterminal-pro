@@ -9,6 +9,7 @@ import {
   type MacroEvent,
   type NormalizedBar,
 } from '@quantterminal/sdk';
+import { supportsInterval, type LiveVenue, type LiveWant } from '@quantterminal/sdk/live';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type ChangeEvent } from 'react';
 
 import { ChartPane, type ChartIndicator, type ChartMarker, type ChartPriceLine, type NewDrawing } from './chart/ChartPane.tsx';
@@ -42,6 +43,9 @@ import type { BarSource } from './risk/portfolio.ts';
 import { ScreenerPanel } from './screener/ScreenerPanel.tsx';
 import { useScreenerAlerts } from './screener/useScreenerAlerts.ts';
 import { useReplay } from './replay/useReplay.ts';
+import { LiveBar } from './live/LiveBar.tsx';
+import { liveMarketOf, loadSettings, saveSettings, type LiveSettings } from './live/markets.ts';
+import { useLiveFeed } from './live/useLiveFeed.ts';
 import { registerServiceWorker, serviceWorkerAvailable } from './pwa.ts';
 import { AlertTracker, NO_PANE_SESSIONS, paneSessions, type FiredAlert, type PaneSessions } from './sessions/compute.ts';
 import { STORAGE_KEY as SESSIONS_KEY, allTemplates, readSetup, type SessionSetup } from './sessions/model.ts';
@@ -244,6 +248,8 @@ export function App() {
   const alertTracker = useRef(new AlertTracker());
   const mobile = useMobile();
   const trackedSetup = useRef(sessionSetup);
+  const [liveSettings, setLiveSettings] = useState<LiveSettings>(loadSettings);
+  useEffect(() => saveSettings(liveSettings), [liveSettings]);
 
   useEffect(() => {
     try {
@@ -316,8 +322,53 @@ export function App() {
     hub.settings = { crosshair: workspace.sync.crosshair, dateRange: workspace.sync.dateRange };
   }, [hub, workspace.sync]);
 
-  const seriesCatalog = useMemo(() => new SeriesCatalog(result.series), [result]);
-  useEffect(() => dispatch({ type: 'data', available: seriesCatalog.available }), [seriesCatalog]);
+  // Live series: every visible pane on a live venue, plus the order flow market's book.
+  const shownPanes = useMemo(() => visiblePanes(workspace), [workspace.panes, workspace.layoutId]);
+  const activeLiveMarket = liveMarketOf(shownPanes[workspace.active]?.instrument);
+  // The active live market keeps a rolling tape (trades, best bid/ask); its depth streams while the order flow panel is open.
+  const tapeMarket = liveSettings.enabled && activeLiveMarket !== null ? `${activeLiveMarket.symbol}@${activeLiveMarket.venue}` : null;
+  const recordBook = tapeMarket !== null && panel === 'orderflow';
+  const liveWants = useMemo((): LiveWant[] => {
+    if (!liveSettings.enabled) return [];
+    const byMarket = new Map<string, { venue: LiveVenue; symbol: string; timeframes: Set<string>; book: boolean }>();
+    for (const pane of shownPanes) {
+      const m = liveMarketOf(pane.instrument);
+      if (m === null) continue;
+      const tf = pane.timeframe ?? liveSettings.timeframe;
+      if (!supportsInterval(m.venue, tf)) continue;
+      const id = `${m.symbol}@${m.venue}`;
+      const entry = byMarket.get(id) ?? { venue: m.venue, symbol: m.symbol, timeframes: new Set<string>(), book: false };
+      entry.timeframes.add(tf);
+      if (recordBook && id === tapeMarket) entry.book = true;
+      byMarket.set(id, entry);
+    }
+    return [...byMarket.values()].map((e) => ({ venue: e.venue, symbol: e.symbol, timeframes: [...e.timeframes].sort(), book: e.book }));
+  }, [liveSettings.enabled, liveSettings.timeframe, shownPanes, tapeMarket, recordBook]);
+  const liveLake = lakeState.status === 'ready' ? lakeState.lake : null;
+  const onLiveBarsSaved = useCallback(() => {
+    if (liveLake === null) return;
+    liveLake
+      .count('NormalizedBar')
+      .then((storedBars) => setLakeState((s) => (s.status === 'ready' ? { ...s, storedBars } : s)))
+      .catch((error: unknown) => setLakeError(message(error)));
+  }, [liveLake]);
+  const feed = useLiveFeed({
+    enabled: liveSettings.enabled,
+    wants: liveWants,
+    tapeMarket,
+    recordBook,
+    lake: liveLake,
+    persistent: lakeState.status === 'ready' && lakeState.persistent,
+    onBarsSaved: onLiveBarsSaved,
+  });
+  const liveKeys = useMemo(() => new Set(feed.series.map((s) => s.key)), [feed.series]);
+  const allSeries = useMemo(
+    () => (feed.series.length === 0 ? result.series : [...result.series.filter((s) => !liveKeys.has(s.key)), ...feed.series]),
+    [result.series, feed.series, liveKeys],
+  );
+  const pendingLive = useMemo(() => liveWants.map((w) => `${w.symbol}@${w.venue}`), [liveWants]);
+  const seriesCatalog = useMemo(() => new SeriesCatalog(allSeries), [allSeries]);
+  useEffect(() => dispatch({ type: 'data', available: seriesCatalog.available, keep: pendingLive }), [seriesCatalog, pendingLive]);
   // Daily closes for the risk cockpit (native 1d, or resampled from a finer series).
   const riskSource = useMemo<BarSource>(() => {
     const instruments = seriesCatalog.instruments;
@@ -328,7 +379,7 @@ export function App() {
   }, [seriesCatalog]);
 
   const layout = layoutOf(workspace);
-  const panes = useMemo(() => visiblePanes(workspace), [workspace.panes, workspace.layoutId]);
+  const panes = shownPanes;
   const resolved = useMemo(
     () => panes.map((pane) => seriesCatalog.resolve(pane.instrument, pane.timeframe)),
     [panes, seriesCatalog],
@@ -642,12 +693,12 @@ export function App() {
   if (mobile) {
     return (
       <MobileWorkstation
-        series={result.series}
+        series={allSeries}
         catalog={indicatorSpecs}
         indicatorsFor={(bars, ids) => (indicatorSpecs === null ? [] : computeIndicators(indicatorSpecs, bars, ids).indicators)}
         drawings={workspace.drawings}
         onFile={onFile}
-        status={active ? `${result.series.length} series · ${lakeState.status === 'ready' && lakeState.persistent ? 'saved on this device' : 'in memory'}` : 'No data loaded'}
+        status={active ? `${allSeries.length} series · ${lakeState.status === 'ready' && lakeState.persistent ? 'saved on this device' : 'in memory'}` : 'No data loaded'}
         offline={!offline.online}
         oms={screenerOms}
         onOms={setScreenerOms}
@@ -659,6 +710,17 @@ export function App() {
     <div className="flex h-full flex-col">
       <header className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-panel-edge px-4 py-2 text-sm [&>*]:whitespace-nowrap">
         <span className="font-semibold tracking-wide">QuantTerminal Pro</span>
+        <LiveBar
+          settings={liveSettings}
+          onSettings={setLiveSettings}
+          onShow={(venue, symbol, timeframe) => dispatch({ type: 'series', pane: workspace.active, instrument: `${symbol}@${venue}`, timeframe })}
+          status={feed.status}
+          online={feed.online}
+          error={feed.error}
+          tap={feed.tap}
+          activeKey={activeLiveMarket !== null && active !== undefined && liveKeys.has(active.key) ? active.key : null}
+          persisted={feed.persisted}
+        />
         <label className="cursor-pointer rounded border border-panel-edge px-2 py-1 hover:bg-panel-edge">
           Open bars (JSON)
           <input data-testid="file-input" type="file" accept="application/json,.json" className="hidden" onChange={onFile} />
@@ -676,19 +738,19 @@ export function App() {
             onChange={onImport}
           />
         </label>
-        {result.series.length > 1 && (
+        {allSeries.length > 1 && (
           <select
             data-testid="series-select"
             className="rounded border border-panel-edge bg-panel px-2 py-1"
             value={active?.key}
             onChange={(e) => {
-              const bar = result.series.find((x) => x.key === e.target.value)?.bars[0];
+              const bar = allSeries.find((x) => x.key === e.target.value)?.bars[0];
               if (bar !== undefined) {
                 dispatch({ type: 'series', pane: workspace.active, instrument: `${bar.symbol}@${bar.venue}`, timeframe: bar.timeframe });
               }
             }}
           >
-            {result.series.map((s) => (
+            {allSeries.map((s) => (
               <option key={s.key} value={s.key}>
                 {s.key}
               </option>
@@ -825,8 +887,8 @@ export function App() {
         </span>
       </Toolbar>
       <main className="min-h-0 flex-1">
-        {result.series.length === 0 ? (
-          <EmptyState />
+        {allSeries.length === 0 ? (
+          <EmptyState live={liveSettings.enabled} />
         ) : (
           <ChartGrid
             layout={layout}
@@ -874,6 +936,9 @@ export function App() {
                     collab.selectThread(id);
                     setPanel('collab');
                   }}
+                  {...(replaying === null && shown.resampledFrom === null && liveKeys.has(shown.key)
+                    ? { liveTap: feed.tap, liveKey: shown.key, ...(liveSettings.enabled ? { onNeedOlder: () => feed.loadOlder(shown.key) } : {}) }
+                    : {})}
                 />
               );
             }}
@@ -901,7 +966,7 @@ export function App() {
           {panel === 'heatmap' && (
             <HeatmapPanel
               store={market}
-              series={result.series}
+              series={allSeries}
               instruments={seriesCatalog.instruments}
               onSelect={(instrument) => dispatch({ type: 'series', pane: workspace.active, instrument })}
               version={marketVersion}
@@ -990,7 +1055,7 @@ export function App() {
               defaults={active?.bars[0] === undefined ? null : { symbol: active.bars[0].symbol, venue: active.bars[0].venue, timeframe: active.bars[0].timeframe }}
             />
           )}
-          {panel === 'orderflow' && <OrderFlowPanel lake={openedLake} coreReady={core.status === 'ready'} onWritten={onLakeWritten} />}
+          {panel === 'orderflow' && <OrderFlowPanel lake={openedLake} coreReady={core.status === 'ready'} onWritten={onLakeWritten} live={feed.tape} />}
           {panel === 'calendar' && (
             <CalendarPanel
               store={market}
@@ -1008,10 +1073,12 @@ export function App() {
   );
 }
 
-function EmptyState() {
+function EmptyState({ live }: { live: boolean }) {
   return (
-    <div className="flex h-full items-center justify-center text-ink-muted">
-      Open a JSON array of NormalizedBar rows, or import CSV, Parquet or Arrow, to chart it.
+    <div data-testid="empty-state" className="flex h-full items-center justify-center text-ink-muted">
+      {live
+        ? 'Loading live bars…'
+        : 'Turn on Live for streaming crypto bars, open a JSON array of NormalizedBar rows, or import CSV, Parquet or Arrow, to chart it.'}
     </div>
   );
 }
