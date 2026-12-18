@@ -119,7 +119,9 @@ fail in every language until all of them agree.
   `scripts/reference/indicator_fixtures.py` (TA-Lib call, or a naive formula in the
   definitional section), regenerate with `uv run scripts/reference/indicator_fixtures.py`, then
   `cargo test -p quant-core --test indicators`. The tests fail if a catalog id has no reference
-  case, and `verify.sh` fails if the committed fixtures differ from a fresh regeneration.
+  case, and `verify.sh` fails if the committed fixtures differ from a fresh regeneration. A
+  TA-Lib-family id also needs its TA-Lib call in `tests/indicators_talib.rs`, which fails without
+  one.
 
 ## Commands
 
