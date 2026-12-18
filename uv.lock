@@ -2362,6 +2362,7 @@ dependencies = [
     { name = "pyarrow" },
     { name = "pydantic" },
     { name = "quantterminal-core" },
+    { name = "websockets" },
 ]
 
 [package.metadata]
@@ -2372,6 +2373,7 @@ requires-dist = [
     { name = "pyarrow", specifier = ">=18" },
     { name = "pydantic", specifier = ">=2.9,<3" },
     { name = "quantterminal-core", editable = "crates/quant-py" },
+    { name = "websockets", specifier = ">=15" },
 ]
 
 [[package]]
