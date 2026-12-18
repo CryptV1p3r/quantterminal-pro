@@ -181,12 +181,21 @@ importers:
       '@types/node':
         specifier: ^26.6.11
         version: 26.6.11
+      '@types/ws':
+        specifier: ^8.18.1
+        version: 8.18.2
+      https-proxy-agent:
+        specifier: 7.0.6
+        version: 7.0.6
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
       vitest:
         specifier: ^5.1.2
         version: 5.1.2(@types/node@26.6.11)(vite@8.4.2(@types/node@26.6.11)(jiti@2.7.0)(terser@5.51.4))
+      ws:
+        specifier: ^8.23.2
+        version: 8.23.2
 
   services/oms-engine/daemon:
     dependencies:
