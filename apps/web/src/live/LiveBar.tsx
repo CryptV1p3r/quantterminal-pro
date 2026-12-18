@@ -1,6 +1,7 @@
 import { liveIntervals, type LiveVenue, type LiveVenueStatus } from '@quantterminal/sdk/live';
 import { useEffect, useRef, useState } from 'react';
 
+import { badgeOf, controlsOf, type Badge, type LiveChart } from './controls.ts';
 import { DEFAULT_MARKETS, VENUE_LABELS, liveMarketOf, normalizeSymbol, toggleFavorite, type LiveSettings } from './markets.ts';
 import type { LiveTap } from './store.ts';
 import type { LivePersisted } from './useLiveFeed.ts';
@@ -11,6 +12,8 @@ interface LiveBarProps {
   /** Point the active pane at `symbol@venue` in `timeframe`. */
   onShow: (venue: LiveVenue, symbol: string, timeframe: string) => void;
   status: Partial<Record<LiveVenue, LiveVenueStatus>>;
+  /** The active chart's market, when it is on a live venue: the pickers and the badge describe it. */
+  chart: LiveChart | null;
   online: boolean;
   error: string | null;
   tap: LiveTap;
@@ -20,36 +23,48 @@ interface LiveBarProps {
   persisted: LivePersisted;
 }
 
-type Badge = 'off' | 'live' | 'reconnecting' | 'offline';
-
 const BADGE_STYLE: Record<Badge, string> = {
   off: 'border-panel-edge text-ink-muted',
+  idle: 'border-panel-edge text-ink-muted',
+  connecting: 'border-amber-400/60 bg-amber-400/15 text-amber-300',
   live: 'border-up/60 bg-up/15 text-up',
   reconnecting: 'border-amber-400/60 bg-amber-400/15 text-amber-300',
   offline: 'border-down/60 bg-down/15 text-down',
 };
-const BADGE_TEXT: Record<Badge, string> = { off: 'Live off', live: 'Live', reconnecting: 'Reconnecting', offline: 'Offline' };
-
-function badgeOf(enabled: boolean, online: boolean, s: LiveVenueStatus | undefined): Badge {
-  if (!enabled) return 'off';
-  if (!online || s?.state === 'offline') return 'offline';
-  if (s?.state === 'live') return 'live';
-  return 'reconnecting';
-}
+const BADGE_TEXT: Record<Badge, string> = {
+  off: 'Live off',
+  idle: 'Not live',
+  connecting: 'Connecting',
+  live: 'Live',
+  reconnecting: 'Reconnecting',
+  offline: 'Offline',
+};
+const BADGE_DOT: Record<Badge, string> = {
+  off: 'bg-ink-muted',
+  idle: 'bg-ink-muted',
+  connecting: 'bg-amber-300',
+  live: 'animate-pulse bg-up',
+  reconnecting: 'bg-amber-300',
+  offline: 'bg-down',
+};
+const IDLE_TITLE = 'The active chart is not a live market: pick a venue, symbol and timeframe to stream it';
 
 const select = 'rounded border border-panel-edge bg-panel px-1.5 py-0.5';
 
 /**
  * The live controls of the top bar: the On/Off switch, venue and symbol (with a watchlist of
  * favourites), timeframe, the connection badge with the measured latency, and the active
- * pane's last price, which flashes green or red on every trade.
+ * pane's last price, which flashes green or red on every trade. Venue, symbol, timeframe and
+ * badge follow the active chart (`controlsOf`); the saved settings fill them when the active
+ * chart is not on a live venue.
  */
-export function LiveBar({ settings, onSettings, onShow, status, online, error, tap, activeKey, persisted }: LiveBarProps) {
-  const { venue, symbol, timeframe, enabled } = settings;
+export function LiveBar({ settings, onSettings, onShow, status, chart, online, error, tap, activeKey, persisted }: LiveBarProps) {
+  const { enabled } = settings;
+  const { venue, symbol, timeframe, streaming } = controlsOf(settings, chart);
   const [draft, setDraft] = useState(symbol);
   useEffect(() => setDraft(symbol), [symbol]);
-  const s = status[venue];
-  const badge = badgeOf(enabled, online, s);
+  const s = streaming ? status[venue] : undefined;
+  const badge = badgeOf(enabled, online, streaming, s);
   const market = `${symbol}@${venue}`;
   const starred = settings.favorites.includes(market);
 
@@ -108,7 +123,8 @@ export function LiveBar({ settings, onSettings, onShow, status, online, error, t
         title="Stream live market data (no API key)"
         className={`relative h-5 w-9 rounded-full border transition-colors ${enabled ? 'border-up bg-up/40' : 'border-panel-edge bg-panel'}`}
         onClick={() => {
-          onSettings({ ...settings, enabled: !enabled });
+          // Switching on streams what the active chart shows when it is a live market.
+          onSettings(enabled ? { ...settings, enabled: false } : { ...settings, enabled: true, venue, symbol, timeframe });
           if (!enabled) onShow(venue, symbol, timeframe);
         }}
       >
@@ -185,10 +201,10 @@ export function LiveBar({ settings, onSettings, onShow, status, online, error, t
       <span
         data-testid="live-badge"
         data-state={badge}
-        title={error ?? s?.lastError ?? (s ? `${s.connections} connection(s), ${s.streams} streams, ${s.reconnects} reconnects` : '')}
+        title={error ?? s?.lastError ?? (badge === 'idle' ? IDLE_TITLE : s ? `${VENUE_LABELS[venue]}: ${s.connections} connection(s), ${s.streams} streams, ${s.reconnects} reconnects` : '')}
         className={`flex items-center gap-1 rounded border px-1.5 py-0.5 ${BADGE_STYLE[badge]}`}
       >
-        <span className={`inline-block h-1.5 w-1.5 rounded-full ${badge === 'live' ? 'animate-pulse bg-up' : badge === 'off' ? 'bg-ink-muted' : badge === 'offline' ? 'bg-down' : 'bg-amber-300'}`} />
+        <span className={`inline-block h-1.5 w-1.5 rounded-full ${BADGE_DOT[badge]}`} />
         {BADGE_TEXT[badge]}
         {badge === 'live' && latency !== null && latency !== undefined && (
           <span data-testid="live-latency" className="tabular-nums">

@@ -513,6 +513,9 @@ async def test_binance_feed_reconciles_closes_and_fills_the_gap_after_shutdown(
             and any(b.ts_open == last_3m for b in got.get("3m", []))
         )
     )
+    # The last bars can arrive in the reconnect's gap fill, which runs series by series; the
+    # venue turns live once every series is filled, a moment after the last bar is handed over.
+    await until(lambda: feed.status()["binance"]["state"] == "live", timeout=5.0)
     status = feed.status()["binance"]
     assert status["state"] == "live"
     stop.set()

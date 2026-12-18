@@ -371,6 +371,11 @@ y-indexeddb 9.0, pycrdt 0.14 (server), vite-plugin-pwa 2.0 + workbox 7.4, CodeMi
 * Live: a live chart's series is `BTCUSDT` on `binance` (`BTC` on `hyperliquid`); smart alerts
   created from it watch that series, which is what the OMS feeder streams for
   `follow_alerts`. Execution symbols (`BTC-USDT` on `paper`) live in the bracket action.
+* Live: the top bar's venue, symbol and timeframe pickers and the badge describe the active
+  chart (`src/live/controls.ts`); the saved settings fill them only when that chart is not on a
+  live venue. A badge that read the last venue picked showed a streaming Binance chart as
+  "Reconnecting" for a Hyperliquid market nothing streamed. A chart with no stream reads
+  "Not live"; before the first connection (clock sync) it reads "Connecting".
 
 ## Phase 1 status
 
