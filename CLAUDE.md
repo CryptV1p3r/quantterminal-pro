@@ -323,6 +323,11 @@ y-indexeddb 9.0, pycrdt 0.14 (server), vite-plugin-pwa 2.0 + workbox 7.4, CodeMi
   `http://tauri.localhost`) must be in the OMS `cors_origins`.
 * tauri-driver speaks W3C WebDriver: element references come back under the key
   `element-6066-11e4-a52e-4f735466cecf`.
+* WebDriver clicks at coordinates computed before the click, so a layout shift in between (the
+  indicator legend wrapping onto a new header line under the Live bar) lands it on a neighbour.
+  The desktop smoke test clicks only once an element's box is unchanged between two polls
+  (Playwright's "stable" check) and waits for a panel tab's `aria-pressed`; it also waits for
+  tauri-driver to exit before deleting the WebKit profile (helpers still flush it: ENOTEMPTY).
 * The OMS `/health` route needs the bearer token like every other route (start.sh and the E2E
   helpers send it); curl reads the header from a `-K <(…)` config so a token never appears on a
   command line.
