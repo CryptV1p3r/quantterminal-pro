@@ -4,7 +4,7 @@
  * storage, so the picker still offers every market offline or before the first answer.
  */
 
-import { fetchLiveMarkets, type LiveMarketInfo, type LiveVenue } from '@quantterminal/sdk/live';
+import { fetchLiveMarkets, type LiveMarketInfo, type LiveVenue, type UnavailableDex } from '@quantterminal/sdk/live';
 import { useCallback, useEffect, useState } from 'react';
 
 export const MARKET_LIST_TTL_MS = 5 * 60_000;
@@ -14,6 +14,8 @@ const STORAGE_KEY = (venue: LiveVenue) => `qt.live.markets.v2.${venue}`;
 interface Cached {
   fetchedMs: number;
   markets: LiveMarketInfo[];
+  /** Hyperliquid builder dexes the last list could not read. */
+  unavailable: UnavailableDex[];
 }
 
 const memory = new Map<LiveVenue, Cached>();
@@ -28,7 +30,8 @@ function stored(venue: LiveVenue): Cached | null {
     if (raw === null) return null;
     const parsed = JSON.parse(raw) as Partial<Cached>;
     if (typeof parsed.fetchedMs !== 'number' || !Array.isArray(parsed.markets)) return null;
-    const cached = { fetchedMs: parsed.fetchedMs, markets: parsed.markets.filter((m) => m.venue === venue) };
+    const unavailable = Array.isArray(parsed.unavailable) ? parsed.unavailable.filter((u) => typeof u?.dex === 'string' && typeof u?.reason === 'string') : [];
+    const cached = { fetchedMs: parsed.fetchedMs, markets: parsed.markets.filter((m) => m.venue === venue), unavailable };
     memory.set(venue, cached);
     return cached;
   } catch {
@@ -40,8 +43,8 @@ function load(venue: LiveVenue): Promise<Cached> {
   const running = inflight.get(venue);
   if (running !== undefined) return running;
   const next = fetchLiveMarkets(venue)
-    .then((markets) => {
-      const cached = { fetchedMs: Date.now(), markets };
+    .then(({ markets, unavailable }) => {
+      const cached = { fetchedMs: Date.now(), markets, unavailable };
       memory.set(venue, cached);
       try {
         window.localStorage.setItem(STORAGE_KEY(venue), JSON.stringify(cached));
@@ -60,6 +63,8 @@ export interface MarketList {
   /** Every market of the venue, by dollar volume; `null` before the first list. */
   markets: LiveMarketInfo[] | null;
   fetchedMs: number | null;
+  /** Hyperliquid builder dexes missing from `markets` because they could not be read. */
+  unavailable: UnavailableDex[];
   loading: boolean;
   error: string | null;
   refresh: () => void;
@@ -104,5 +109,5 @@ export function useMarketList(venue: LiveVenue, wanted: boolean): MarketList {
     fetchNow(true);
   }, [fetchNow]);
 
-  return { markets: cached?.markets ?? null, fetchedMs: cached?.fetchedMs ?? null, loading, error, refresh };
+  return { markets: cached?.markets ?? null, fetchedMs: cached?.fetchedMs ?? null, unavailable: cached?.unavailable ?? [], loading, error, refresh };
 }

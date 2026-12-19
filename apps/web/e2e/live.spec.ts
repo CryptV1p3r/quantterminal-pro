@@ -34,7 +34,7 @@ const FRAMES = readFileSync(new URL('binance-btcusdt.jsonl', FIXTURES), 'utf8')
   .map((l) => JSON.parse(l) as Frame);
 interface MarketsFixture {
   binance: { exchange_info: unknown; tickers_24h: unknown };
-  hyperliquid: { all_perp_metas: unknown; spot_meta_and_asset_ctxs: unknown };
+  hyperliquid: { perp_dexs: unknown; meta_and_asset_ctxs: Record<string, unknown>; spot_meta_and_asset_ctxs: unknown };
   truth: Record<'binance' | 'hyperliquid', { symbol: string; base: string; quote: string; dex?: string | null }[]>;
 }
 const MARKETS = JSON.parse(readFileSync(new URL('markets.json', FIXTURES), 'utf8')) as MarketsFixture;
@@ -151,11 +151,20 @@ class Replay {
   }
 }
 
-/** Answers a Hyperliquid info request: the market lists, and `candles` for `candleSnapshot`. */
-function hyperliquidInfo(route: Route, candles: (req: { coin: string; interval: string; startTime: number; endTime: number }) => unknown[] = () => []): Promise<void> {
+/**
+ * Answers a Hyperliquid info request: the market lists (`perpDexs`, `metaAndAssetCtxs` of each
+ * dex, `spotMetaAndAssetCtxs`), and `candles` for `candleSnapshot`. Dexes in `down` answer 503.
+ */
+function hyperliquidInfo(
+  route: Route,
+  candles: (req: { coin: string; interval: string; startTime: number; endTime: number }) => unknown[] = () => [],
+  down: ReadonlySet<string> = new Set(),
+): Promise<void> {
   if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { ...CORS, 'access-control-allow-headers': 'content-type' } });
-  const body = JSON.parse(route.request().postData() ?? '{}') as { type?: string; req?: { coin: string; interval: string; startTime: number; endTime: number } };
-  if (body.type === 'allPerpMetas') return route.fulfill({ headers: CORS, body: JSON.stringify(MARKETS.hyperliquid.all_perp_metas) });
+  const body = JSON.parse(route.request().postData() ?? '{}') as { type?: string; dex?: string; req?: { coin: string; interval: string; startTime: number; endTime: number } };
+  if (body.type === 'perpDexs') return route.fulfill({ headers: CORS, body: JSON.stringify(MARKETS.hyperliquid.perp_dexs) });
+  const dex = body.type === 'metaAndAssetCtxs' ? MARKETS.hyperliquid.meta_and_asset_ctxs[body.dex ?? ''] : undefined;
+  if (dex !== undefined && body.dex !== '' && !down.has(body.dex ?? '')) return route.fulfill({ headers: CORS, body: JSON.stringify(dex) });
   if (body.type === 'spotMetaAndAssetCtxs') return route.fulfill({ headers: CORS, body: JSON.stringify(MARKETS.hyperliquid.spot_meta_and_asset_ctxs) });
   if (body.type === 'candleSnapshot' && body.req !== undefined) return route.fulfill({ headers: CORS, body: JSON.stringify(candles(body.req)) });
   return route.fulfill({ status: 503, headers: CORS, body: '{}' });
@@ -177,7 +186,11 @@ class HyperliquidReplay {
   private cursor = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(readonly coin: string) {
+  /** `down`: builder dexes whose market list requests fail. */
+  constructor(
+    readonly coin: string,
+    private readonly down: ReadonlySet<string> = new Set(),
+  ) {
     this.frames = HL_FRAMES.filter((f) => !f.frame.includes('"subscriptionResponse"')).map((f) => ({ recv_ms: f.recv_ms, frame: this.moved(f.frame) }));
   }
 
@@ -196,10 +209,14 @@ class HyperliquidReplay {
 
   async install(page: Page): Promise<void> {
     await page.route('https://api.hyperliquid.xyz/**', (route: Route) =>
-      hyperliquidInfo(route, (req) => {
-        this.candleRequests.push(req);
-        return req.coin === this.coin ? HL_REST.rows.map((r) => this.row(r)).filter((r) => r.t >= req.startTime && r.t <= req.endTime) : [];
-      }),
+      hyperliquidInfo(
+        route,
+        (req) => {
+          this.candleRequests.push(req);
+          return req.coin === this.coin ? HL_REST.rows.map((r) => this.row(r)).filter((r) => r.t >= req.startTime && r.t <= req.endTime) : [];
+        },
+        this.down,
+      ),
     );
     await page.routeWebSocket(/^wss:\/\/api\.hyperliquid\.xyz/, (ws) => this.connect(ws));
   }
@@ -459,7 +476,8 @@ test('an index perp on a Hyperliquid builder dex streams live from the market br
   await page.setViewportSize({ width: 1600, height: 1000 });
   const binance = new Replay();
   await binance.install(page);
-  const replay = new HyperliquidReplay('xyz:XYZ100');
+  // The abc dex does not answer its market list: the other dexes are listed and abc is named.
+  const replay = new HyperliquidReplay('xyz:XYZ100', new Set(['abc']));
   await replay.install(page);
   await page.goto('/');
   await expect(page.getByTestId('lake-status')).toContainText('Lake:', { timeout: 60_000 });
@@ -467,7 +485,10 @@ test('an index perp on a Hyperliquid builder dex streams live from the market br
   // Search NQ on the Hyperliquid tab and press Enter: the Nasdaq-100 perp opens and Live comes on.
   await page.getByTestId('live-markets').click();
   await page.getByTestId('market-venue-hyperliquid').click();
-  await expect(page.getByTestId('market-count')).toHaveAttribute('data-total', String(MARKETS.truth.hyperliquid.length), { timeout: 15_000 });
+  const listed = MARKETS.truth.hyperliquid.filter((t) => !t.symbol.startsWith('abc:'));
+  await expect(page.getByTestId('market-count')).toHaveAttribute('data-total', String(listed.length), { timeout: 15_000 });
+  await expect(page.getByTestId('market-unavailable')).toHaveText('· dex not loaded: abc');
+  await expect(page.getByTestId('market-error')).toHaveCount(0);
   const search = page.getByTestId('market-search');
   await search.fill('NQ');
   await expect(page.getByTestId('market-row').first()).toHaveAttribute('data-symbol', 'xyz:XYZ100');

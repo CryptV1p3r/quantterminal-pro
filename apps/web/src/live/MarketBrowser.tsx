@@ -123,6 +123,11 @@ export function MarketBrowser({ venue: initialVenue, current, favorites, onToggl
               : `${markets.length.toLocaleString('en-US')} markets${matches.length !== markets.length ? ` · ${matches.length.toLocaleString('en-US')} match` : ''}${matches.length > shown.length ? ` · showing the top ${shown.length} by volume` : ''}`}
           </span>
           {list.fetchedMs !== null && <span>· updated {new Date(list.fetchedMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>}
+          {list.unavailable.length > 0 && (
+            <span data-testid="market-unavailable" className="text-amber-400" title={list.unavailable.map((u) => `${u.dex}: ${u.reason}`).join('\n')}>
+              · {list.unavailable.length === 1 ? 'dex' : `${list.unavailable.length} dexes`} not loaded: {list.unavailable.map((u) => u.dex).join(', ')}
+            </span>
+          )}
           {list.error !== null && (
             <span data-testid="market-error" className="text-down" title={list.error}>
               · {list.markets === null ? 'could not load the list' : 'could not refresh'}: {list.error}
