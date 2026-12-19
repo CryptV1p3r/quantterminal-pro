@@ -78,9 +78,9 @@ async function main(): Promise<number> {
   const proxy = process.env['HTTPS_PROXY'] ?? process.env['https_proxy'];
   const agent = proxy === undefined || proxy === '' ? undefined : new HttpsProxyAgent(proxy);
   const tallies: Record<LiveVenue, VenueTally> = { binance: tally(), hyperliquid: tally() };
-  const listed: Record<LiveVenue, { count: number; has: boolean; error: string | null }> = {
-    binance: { count: 0, has: false, error: null },
-    hyperliquid: { count: 0, has: false, error: null },
+  const listed: Record<LiveVenue, { count: number; has: boolean; unavailable: string[]; error: string | null }> = {
+    binance: { count: 0, has: false, unavailable: [], error: null },
+    hyperliquid: { count: 0, has: false, unavailable: [], error: null },
   };
   const recorded: Record<LiveVenue, string[]> = { binance: [], hyperliquid: [] };
   const restLog: Record<LiveVenue, unknown[]> = { binance: [], hyperliquid: [] };
@@ -151,8 +151,9 @@ async function main(): Promise<number> {
 
   for (const venue of options.venues) {
     try {
-      const markets = await fetchLiveMarkets(venue, { fetch: fetcher });
-      listed[venue] = { count: markets.length, has: markets.some((m) => m.symbol === symbolOf(venue)), error: null };
+      const { markets, unavailable } = await fetchLiveMarkets(venue, { fetch: fetcher });
+      const skipped = unavailable.map((u) => `${u.dex} (${u.reason})`);
+      listed[venue] = { count: markets.length, has: markets.some((m) => m.symbol === symbolOf(venue)), unavailable: skipped, error: null };
     } catch (error) {
       listed[venue].error = (error as Error).message;
     }
@@ -200,7 +201,8 @@ async function main(): Promise<number> {
       checks.push({ venue, check, ok, detail: String(detail) });
     };
     const l = listed[venue];
-    add('market list names the symbol', l.error === null && l.has, l.error ?? `${l.count} markets, ${symbolOf(venue)} ${l.has ? 'listed' : 'missing'}`);
+    const gaps = l.unavailable.length === 0 ? '' : `; dexes unavailable: ${l.unavailable.join(', ')}`;
+    add('market list names the symbol', l.error === null && l.has, l.error ?? `${l.count} markets, ${symbolOf(venue)} ${l.has ? 'listed' : 'missing'}${gaps}`);
     add('initial backfill', venue === 'binance' ? t.initialBars === 1000 : t.initialBars > 0, t.initialBars);
     add('older page', t.olderBars > 0, t.olderBars);
     add('trades', t.trades > 0, t.trades);
