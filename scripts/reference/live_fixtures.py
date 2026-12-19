@@ -27,10 +27,12 @@ moment is only bracketed), so those checkpoints check prices only.
 
 Market lists (``markets.json``): a Binance ``/api/v3/exchangeInfo`` answer (trading, halted,
 spot-disabled and non-ASCII symbols) with its ``/api/v3/ticker/24hr?type=MINI`` answer (one
-ticker of a delisted pair), a Hyperliquid ``allPerpMetas`` answer (the first perp dex with a
-delisted coin and null mid and impact prices; builder dexes ``xyz`` with S&P 500 and
-Nasdaq-100 index perps, ``flx`` settling in USDH, ``abc`` settling in a token without a USDC
-pair, and one with no coins yet) with its ``spotMetaAndAssetCtxs`` answer, and the market rows
+ticker of a delisted pair), a Hyperliquid ``perpDexs`` answer with the ``metaAndAssetCtxs``
+answer of each dex (the first perp dex with a delisted coin and null mid and impact prices;
+builder dexes ``xyz`` with S&P 500 and Nasdaq-100 index perps, ``flx`` settling in USDH,
+``abc`` settling in a token without a USDC pair, and one with no coins yet) and its
+``spotMetaAndAssetCtxs`` answer (contexts named by ``coin``, more of them than pairs and in
+another order, as the venue answers), and the market rows
 a ``Decimal`` reading of them gives: tradeable symbols only, 24 h change, quote volume, volume
 in dollars (stablecoin and fiat quotes priced through their USDT pair on Binance, collateral
 tokens through their USDC pair on Hyperliquid) and, for perps, funding and open interest,
@@ -946,6 +948,30 @@ def markets() -> None:
         ("@200", [7, 2], "1.02", "1.02"),
     ]
     collateral_usd = {0: Decimal(1), 2: Decimal("0.9996"), 7: None}
+    # The venue names each context's pair in ``coin`` and answers contexts for more pairs than its
+    # universe lists, not in universe order: contexts must be matched by name, never by position.
+    # Their own generator keeps the other values as they were before contexts were shuffled.
+    spot_rng = random.Random(1_209)
+
+    def spot_ctx(name: str, mid: str | None, mark: str, volume: int) -> dict[str, object]:
+        return {
+            "dayNtlVlm": str(Decimal(volume)),
+            "markPx": mark,
+            "midPx": mid,
+            "prevDayPx": mark,
+            "circulatingSupply": "1000000000",
+            "coin": name,
+            "totalSupply": "1000000000",
+            "dayBaseVlm": "0.0",
+        }
+
+    spot_ctxs = [
+        spot_ctx(name, mid, mark, rng.randint(0, 9_000_000))
+        for name, _legs, mid, mark in spot_pairs
+    ]
+    for name, mid, mark in [("@9", None, "3.1"), ("@512", "0.5", "0.5"), ("@1024", None, "77.0")]:
+        spot_ctxs.append(spot_ctx(name, mid, mark, spot_rng.randint(0, 9_000_000)))
+    spot_rng.shuffle(spot_ctxs)
     token_name = dict((index, name) for name, index in spot_tokens)
     spot_answer = [
         {
@@ -967,24 +993,14 @@ def markets() -> None:
                 for i, (name, legs, _mid, _mark) in enumerate(spot_pairs)
             ],
         },
-        [
-            {
-                "dayNtlVlm": str(Decimal(rng.randint(0, 9_000_000))),
-                "markPx": mark,
-                "midPx": mid,
-                "prevDayPx": mark,
-                "circulatingSupply": "1000000000",
-                "coin": name,
-                "totalSupply": "1000000000",
-                "dayBaseVlm": "0.0",
-            }
-            for name, _legs, mid, mark in spot_pairs
-        ],
+        spot_ctxs,
     ]
 
-    # Builder-deployed dexes: (collateral token, [(coin, szDecimals, maxLeverage, mark, prev)]).
-    builder_dexes: list[tuple[int, list[tuple[str, int, int, Decimal, Decimal]]]] = [
+    # Builder-deployed dexes: (name, collateral token, [(coin, szDecimals, maxLeverage, mark,
+    # prev)]).
+    builder_dexes: list[tuple[str, int, list[tuple[str, int, int, Decimal, Decimal]]]] = [
         (
+            "xyz",
             0,
             [
                 ("xyz:XYZ100", 4, 30, Decimal("27232.5"), Decimal("27010.25")),
@@ -995,19 +1011,33 @@ def markets() -> None:
             ],
         ),
         (
+            "flx",
             2,
             [
                 ("flx:CRCL", 2, 10, Decimal("98.44"), Decimal("101.2")),
                 ("flx:OIL", 3, 10, Decimal("61.85"), Decimal("62.4")),
             ],
         ),
-        (7, [("abc:TEST", 0, 5, Decimal("1.5"), Decimal("1.4"))]),
-        (0, []),
+        ("abc", 7, [("abc:TEST", 0, 5, Decimal("1.5"), Decimal("1.4"))]),
+        ("zero", 0, []),
     ]
-    perp_dexes: list[list[object]] = [
-        [{"universe": universe, "marginTables": [], "collateralToken": 0}, ctxs]
-    ]
-    for collateral, dex_coins in builder_dexes:
+    # ``perpDexs``: the first perp dex as null, then each builder dex.
+    perp_dexs: list[dict[str, object] | None] = [None]
+    # ``metaAndAssetCtxs`` of each dex by its ``dex`` parameter ("" for the first perp dex).
+    dex_answers: dict[str, list[object]] = {
+        "": [{"universe": universe, "marginTables": [], "collateralToken": 0}, ctxs]
+    }
+    for dex_name, collateral, dex_coins in builder_dexes:
+        perp_dexs.append(
+            {
+                "name": dex_name,
+                "fullName": dex_name.upper() + " markets",
+                "deployer": "0x" + f"{len(perp_dexs):040x}",
+                "oracleUpdater": None,
+                "feeRecipient": None,
+                "assetToStreamingOiCap": [],
+            }
+        )
         dex_universe = []
         dex_ctxs = []
         for name, sz, lev, mark, prev in dex_coins:
@@ -1060,7 +1090,7 @@ def markets() -> None:
                 }
             )
         dex_meta = {"universe": dex_universe, "marginTables": [], "collateralToken": collateral}
-        perp_dexes.append([dex_meta, dex_ctxs])
+        dex_answers[dex_name] = [dex_meta, dex_ctxs]
 
     def by_volume(row: dict) -> tuple[bool, float, str]:
         v = row["volume_usd"]
@@ -1085,7 +1115,8 @@ def markets() -> None:
             "tickers_24h": tickers,
         },
         "hyperliquid": {
-            "all_perp_metas": perp_dexes,
+            "perp_dexs": perp_dexs,
+            "meta_and_asset_ctxs": dex_answers,
             "spot_meta_and_asset_ctxs": spot_answer,
         },
         "truth": {

@@ -10,22 +10,25 @@
  * (delisted) is ignored. Dollar volume prices each quote through its USDT pair (`EURUSDT`, or
  * `1 / USDTTRY`), USDT itself at 1, so pairs in BTC, euros or lira sort with the dollar ones.
  *
- * Hyperliquid perpetuals, on every perp dex: `POST /info {"type": "allPerpMetas"}` returns one
- * `[meta, ctxs]` pair per dex, the first perp dex first, the asset contexts aligned with
- * `meta.universe` by index (decimal strings, some `null`). Builder-deployed (HIP-3) dexes name
+ * Hyperliquid perpetuals, on every perp dex: `POST /info {"type": "perpDexs"}` names the dexes
+ * (`[null, {name, ...}, ...]`, the first perp dex as `null`), and `{"type": "metaAndAssetCtxs",
+ * "dex": name}` (no `dex` for the first one) answers each as `[meta, ctxs]`, the asset contexts
+ * aligned with `meta.universe` by index (decimal strings, some `null`). `allPerpMetas` is not
+ * used: it returns every dex's meta but no asset contexts. Builder-deployed (HIP-3) dexes name
  * their coins `dex:COIN` (`xyz:SP500`, `xyz:XYZ100`: Trade[XYZ]'s S&P 500 and Nasdaq-100
- * perps), which stream like any other coin; every coin of one entry must carry the same dex
- * and the first entry none, or the answer is refused as misaligned. Each dex settles in its
- * `collateralToken`, a spot token: `POST /info {"type": "spotMetaAndAssetCtxs"}` names it and
- * prices it through its spot pair against USDC (token 0, at 1), so volumes of dexes that
- * settle in other stablecoins sort with the rest; a collateral without a USDC pair has no
- * dollar volume. Delisted coins, and names outside `[a-z0-9]:` + `[A-Za-z0-9]` the stream
- * client does not take, are left out. Prices are mark prices, volume `dayNtlVlm` in the
- * collateral, funding the hourly rate, open interest in coins (shown in dollars at the mark).
+ * perps), which stream like any other coin; a dex answering coins without its prefix is refused.
+ * Each dex settles in its `collateralToken`, a spot token: `POST /info {"type":
+ * "spotMetaAndAssetCtxs"}` names it and prices it through its spot pair against USDC (token 0,
+ * at 1), so volumes of dexes that settle in other stablecoins sort with the rest; a collateral
+ * without a USDC pair has no dollar volume. Spot contexts are matched to pairs by their `coin`
+ * name (real answers hold more contexts than pairs). Delisted coins, and names outside
+ * `[a-z0-9]:` + `[A-Za-z0-9]` the stream client does not take, are left out. Prices are mark
+ * prices, volume `dayNtlVlm` in the collateral, funding the hourly rate, open interest in coins
+ * (shown in dollars at the mark). A builder dex that cannot be read is reported, not fatal.
  */
 
 import { BINANCE_REST_BASE, isBinanceSymbol } from './binance.ts';
-import { readJson, type FetchLike } from './backfill.ts';
+import { RateLimitedError, readJson, type FetchLike } from './backfill.ts';
 import { HYPERLIQUID_INFO_URL, isHyperliquidCoin } from './hyperliquid.ts';
 import { finiteNumber, integer, LiveParseError, record, text, type LiveVenue } from './types.ts';
 
@@ -56,8 +59,14 @@ export interface LiveMarketInfo {
 
 export const BINANCE_EXCHANGE_INFO_PATH = '/api/v3/exchangeInfo?symbolStatus=TRADING&showPermissionSets=false';
 export const BINANCE_TICKERS_24H_PATH = '/api/v3/ticker/24hr?type=MINI';
-/** Meta and asset contexts of every perp dex, the first dex first. */
-export const HYPERLIQUID_MARKETS_REQUEST = { type: 'allPerpMetas' } as const;
+/** Names of every perp dex, the first perp dex (`null`) first. */
+export const HYPERLIQUID_PERP_DEXS_REQUEST = { type: 'perpDexs' } as const;
+/** Meta and asset contexts of one perp dex; the first perp dex is asked without `dex`. */
+export function hyperliquidMarketsRequest(dex: string | null): { type: 'metaAndAssetCtxs'; dex?: string } {
+  return dex === null ? { type: 'metaAndAssetCtxs' } : { type: 'metaAndAssetCtxs', dex };
+}
+/** Perp dexes read at once: each request weighs 20 of the 1,200 an IP may spend per minute. */
+export const HYPERLIQUID_DEX_CONCURRENCY = 4;
 /** Spot tokens and pairs: names and USDC prices of the dexes' collateral tokens. */
 export const HYPERLIQUID_SPOT_REQUEST = { type: 'spotMetaAndAssetCtxs' } as const;
 
@@ -179,7 +188,26 @@ function pairOf(value: unknown, field: string): [unknown, unknown] {
   return [value[0], value[1]];
 }
 
-/** Spot tokens of a `spotMetaAndAssetCtxs` answer by index, priced in USDC (token 0) through their USDC pair. */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** The asset context of each spot pair by its position in `universe`, `undefined` for a pair without one. */
+function spotContexts(names: readonly string[], ctxs: readonly unknown[]): (i: number) => Record<string, unknown> | undefined {
+  if (ctxs.every((c) => isRecord(c) && typeof c.coin === 'string')) {
+    const byCoin = new Map((ctxs as Record<string, unknown>[]).map((c) => [c.coin as string, c]));
+    return (i) => byCoin.get(names[i] ?? '');
+  }
+  if (ctxs.length !== names.length) throw new LiveParseError(`${names.length} spot pairs but ${ctxs.length} asset contexts without pair names`);
+  return (i) => record(ctxs[i], `spot contexts[${i}]`);
+}
+
+/**
+ * Spot tokens of a `spotMetaAndAssetCtxs` answer by index, priced in USDC (token 0) through their
+ * USDC pair. Real answers name each context's pair in `coin` (`PURR/USDC`, `@150`) and hold more
+ * contexts than `universe` has pairs, in another order, so contexts are matched by that name; the
+ * documented example has no `coin` and one context per pair, matched by position.
+ */
 export function parseHyperliquidSpotTokens(body: unknown): Map<number, HyperliquidCollateral> {
   const [metaValue, ctxs] = pairOf(body, 'spotMetaAndAssetCtxs');
   const meta = record(metaValue, 'spot meta');
@@ -188,17 +216,21 @@ export function parseHyperliquidSpotTokens(body: unknown): Map<number, Hyperliqu
   if (!Array.isArray(tokens)) throw new LiveParseError('spot meta.tokens is not an array');
   if (!Array.isArray(universe)) throw new LiveParseError('spot meta.universe is not an array');
   if (!Array.isArray(ctxs)) throw new LiveParseError('spot asset contexts are not an array');
-  if (ctxs.length !== universe.length) throw new LiveParseError(`${universe.length} spot pairs but ${ctxs.length} asset contexts`);
+  const pairs = universe.map((value: unknown, i) => record(value, `spot universe[${i}]`));
+  const contextOf = spotContexts(
+    pairs.map((pair, i) => text(pair.name, `spot universe[${i}].name`)),
+    ctxs,
+  );
   const usdOf = new Map<number, number>([[0, 1]]);
-  universe.forEach((value: unknown, i) => {
-    const pair = record(value, `spot universe[${i}]`);
+  pairs.forEach((pair, i) => {
     const legs = pair.tokens;
     if (!Array.isArray(legs) || legs.length !== 2) throw new LiveParseError(`spot universe[${i}].tokens is not [base, quote]`);
     const base = integer(legs[0], `spot universe[${i}].tokens[0]`);
     const quote = integer(legs[1], `spot universe[${i}].tokens[1]`);
     if (quote !== 0 || base === 0 || usdOf.has(base)) return;
-    const c = record(ctxs[i], `spot contexts[${i}]`);
-    const price = optionalNumber(c.midPx, `spot contexts[${i}].midPx`) ?? optionalNumber(c.markPx, `spot contexts[${i}].markPx`);
+    const c = contextOf(i);
+    if (c === undefined) return;
+    const price = optionalNumber(c.midPx, `spot contexts of ${String(pair.name)}.midPx`) ?? optionalNumber(c.markPx, `spot contexts of ${String(pair.name)}.markPx`);
     if (price !== null && price > 0) usdOf.set(base, price);
   });
   const out = new Map<number, HyperliquidCollateral>();
@@ -216,66 +248,94 @@ export function hyperliquidDexOf(name: string): string | null {
   return colon < 0 ? null : name.slice(0, colon);
 }
 
+/** Dex names the stream client takes as a coin prefix. */
+const DEX_NAME = /^[a-z0-9]{1,16}$/;
+
 /**
- * Hyperliquid perpetuals of every dex in an `allPerpMetas` answer, with their collateral from
- * `parseHyperliquidSpotTokens`: delisted coins left out, sorted by dollar volume.
+ * Builder-deployed perp dexes of a `perpDexs` answer (`[null, {name, fullName, ...}, ...]`, the
+ * first perp dex as `null`), in the venue's order. Names the stream client cannot take as a coin
+ * prefix, and repeats, are left out.
  */
-export function parseHyperliquidMarkets(body: unknown, tokens: ReadonlyMap<number, HyperliquidCollateral>): LiveMarketInfo[] {
-  if (!Array.isArray(body) || body.length === 0) throw new LiveParseError('allPerpMetas is not a list of perp dexes');
+export function parseHyperliquidPerpDexs(body: unknown): string[] {
+  if (!Array.isArray(body) || body.length === 0 || body[0] !== null) throw new LiveParseError('perpDexs is not [null, {name}, ...]');
+  const names: string[] = [];
+  body.slice(1).forEach((value: unknown, i) => {
+    const name = text(record(value, `perpDexs[${i + 1}]`).name, `perpDexs[${i + 1}].name`);
+    if (DEX_NAME.test(name) && !names.includes(name)) names.push(name);
+  });
+  return names;
+}
+
+/**
+ * Perpetuals of one dex from its `metaAndAssetCtxs` answer (`[meta, ctxs]`, contexts aligned with
+ * `meta.universe`), with the dex's collateral from `parseHyperliquidSpotTokens`; delisted coins
+ * left out, in the venue's order. Every coin must carry the dex's prefix (none on the first dex).
+ */
+export function parseHyperliquidDexMarkets(dex: string | null, body: unknown, tokens: ReadonlyMap<number, HyperliquidCollateral>): LiveMarketInfo[] {
+  const label = dex === null ? 'the first perp dex' : `perp dex ${dex}`;
+  const [metaValue, ctxs] = pairOf(body, `metaAndAssetCtxs of ${label}`);
+  const meta = record(metaValue, `${label} meta`);
+  const universe = meta.universe;
+  if (!Array.isArray(universe)) throw new LiveParseError(`${label} universe is not an array`);
+  if (!Array.isArray(ctxs)) throw new LiveParseError(`${label} asset contexts are not an array`);
+  if (ctxs.length !== universe.length) throw new LiveParseError(`${label}: ${universe.length} coins but ${ctxs.length} asset contexts`);
+  if (universe.length === 0) return [];
+  const coins = universe.map((value: unknown, i) => record(value, `${label} universe[${i}]`));
+  const names = coins.map((u, i) => text(u.name, `${label} universe[${i}].name`));
+  const stray = names.find((n) => hyperliquidDexOf(n) !== dex);
+  if (stray !== undefined) throw new LiveParseError(`${label} answered ${stray}, a coin of another dex`);
+  const collateralIndex = integer(meta.collateralToken, `${label} collateralToken`);
+  const collateral = tokens.get(collateralIndex);
+  if (collateral === undefined) throw new LiveParseError(`${label} settles in spot token ${collateralIndex}, which the spot meta does not list`);
   const out: LiveMarketInfo[] = [];
-  const seen = new Set<string | null>();
-  body.forEach((entry: unknown, d) => {
-    const [metaValue, ctxs] = pairOf(entry, `perp dex ${d}`);
-    const meta = record(metaValue, `perp dex ${d} meta`);
-    const universe = meta.universe;
-    if (!Array.isArray(universe)) throw new LiveParseError(`perp dex ${d} universe is not an array`);
-    if (!Array.isArray(ctxs)) throw new LiveParseError(`perp dex ${d} asset contexts are not an array`);
-    if (ctxs.length !== universe.length) throw new LiveParseError(`perp dex ${d}: ${universe.length} coins but ${ctxs.length} asset contexts`);
-    if (universe.length === 0) return;
-    const names = universe.map((value: unknown, i) => text(record(value, `perp dex ${d} universe[${i}]`).name, `perp dex ${d} universe[${i}].name`));
-    const dex = hyperliquidDexOf(names[0] ?? '');
-    if (names.some((n) => hyperliquidDexOf(n) !== dex) || (d === 0) !== (dex === null) || seen.has(dex)) {
-      throw new LiveParseError(`perp dex ${d} mixes or repeats dex prefixes (${JSON.stringify(names.slice(0, 3))})`);
-    }
-    seen.add(dex);
-    const collateralIndex = integer(meta.collateralToken, `perp dex ${d} collateralToken`);
-    const collateral = tokens.get(collateralIndex);
-    if (collateral === undefined) throw new LiveParseError(`perp dex ${d} settles in spot token ${collateralIndex}, which the spot meta does not list`);
-    universe.forEach((value: unknown, i) => {
-      const u = record(value, `perp dex ${d} universe[${i}]`);
-      const name = names[i] ?? '';
-      const maxLeverage = finiteNumber(u.maxLeverage, `perp dex ${d} universe[${i}].maxLeverage`);
-      if (u.isDelisted === true || !isHyperliquidCoin(name)) return;
-      const field = `perp dex ${d} contexts[${i}]`;
-      const c = record(ctxs[i], field);
-      const mark = optionalNumber(c.markPx, `${field}.markPx`);
-      const prev = optionalNumber(c.prevDayPx, `${field}.prevDayPx`);
-      const volume = optionalNumber(c.dayNtlVlm, `${field}.dayNtlVlm`);
-      const openInterest = optionalNumber(c.openInterest, `${field}.openInterest`);
-      const usd = collateral.usd;
-      out.push({
-        venue: 'hyperliquid',
-        symbol: name,
-        base: dex === null ? name : name.slice(dex.length + 1),
-        quote: collateral.name,
-        price: mark,
-        changePct: mark === null || prev === null ? null : changePct(mark, prev),
-        quoteVolume: volume,
-        volumeUsd: volume === null || usd === null ? null : volume * usd,
-        funding: optionalNumber(c.funding, `${field}.funding`),
-        openInterestUsd: openInterest === null || mark === null || usd === null ? null : openInterest * mark * usd,
-        maxLeverage,
-        dex,
-      });
+  coins.forEach((u, i) => {
+    const name = names[i] ?? '';
+    const maxLeverage = finiteNumber(u.maxLeverage, `${label} universe[${i}].maxLeverage`);
+    if (u.isDelisted === true || !isHyperliquidCoin(name)) return;
+    const field = `${label} contexts[${i}]`;
+    const c = record(ctxs[i], field);
+    const mark = optionalNumber(c.markPx, `${field}.markPx`);
+    const prev = optionalNumber(c.prevDayPx, `${field}.prevDayPx`);
+    const volume = optionalNumber(c.dayNtlVlm, `${field}.dayNtlVlm`);
+    const openInterest = optionalNumber(c.openInterest, `${field}.openInterest`);
+    const usd = collateral.usd;
+    out.push({
+      venue: 'hyperliquid',
+      symbol: name,
+      base: dex === null ? name : name.slice(dex.length + 1),
+      quote: collateral.name,
+      price: mark,
+      changePct: mark === null || prev === null ? null : changePct(mark, prev),
+      quoteVolume: volume,
+      volumeUsd: volume === null || usd === null ? null : volume * usd,
+      funding: optionalNumber(c.funding, `${field}.funding`),
+      openInterestUsd: openInterest === null || mark === null || usd === null ? null : openInterest * mark * usd,
+      maxLeverage,
+      dex,
     });
   });
-  return out.sort(compareByVolume);
+  return out;
 }
 
 export interface MarketListOptions {
   fetch?: FetchLike;
   /** Binance REST base, or the Hyperliquid info URL. */
   base?: string;
+  /** Wait before the one retry of a failed Hyperliquid dex request, unless the venue asks for longer (default 1 s). */
+  retryDelayMs?: number;
+}
+
+/** A Hyperliquid builder dex left out of a market list, and why. */
+export interface UnavailableDex {
+  dex: string;
+  reason: string;
+}
+
+export interface LiveMarketList {
+  /** Every market read, sorted by dollar volume. */
+  markets: LiveMarketInfo[];
+  /** Builder dexes whose markets could not be read after a retry (their perps are not in `markets`), by name. */
+  unavailable: UnavailableDex[];
 }
 
 function defaultFetch(): FetchLike {
@@ -284,16 +344,59 @@ function defaultFetch(): FetchLike {
   return f.bind(globalThis);
 }
 
-/** Every market of `venue`, sorted by dollar volume (two REST calls on each venue). */
-export async function fetchLiveMarkets(venue: LiveVenue, options: MarketListOptions = {}): Promise<LiveMarketInfo[]> {
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Every market of `venue`. Binance: two REST calls. Hyperliquid: `perpDexs` and
+ * `spotMetaAndAssetCtxs`, then `metaAndAssetCtxs` of each perp dex, at most
+ * `HYPERLIQUID_DEX_CONCURRENCY` at a time. A dex request that fails over the network is retried
+ * once; a builder dex that still fails (or answers something unreadable) is listed in
+ * `unavailable` instead of failing the list, while a failure of the first perp dex, the dex list
+ * or the spot meta fails it.
+ */
+export async function fetchLiveMarkets(venue: LiveVenue, options: MarketListOptions = {}): Promise<LiveMarketList> {
   const fetcher = options.fetch ?? defaultFetch();
   if (venue === 'binance') {
     const base = options.base ?? BINANCE_REST_BASE;
     const [info, tickers] = await Promise.all([readJson(fetcher, `${base}${BINANCE_EXCHANGE_INFO_PATH}`), readJson(fetcher, `${base}${BINANCE_TICKERS_24H_PATH}`)]);
-    return binanceMarkets(parseBinanceExchangeInfo(info), parseBinanceTickers24h(tickers));
+    return { markets: binanceMarkets(parseBinanceExchangeInfo(info), parseBinanceTickers24h(tickers)), unavailable: [] };
   }
   const url = options.base ?? HYPERLIQUID_INFO_URL;
+  const retryDelayMs = options.retryDelayMs ?? 1_000;
   const post = (request: object) => readJson(fetcher, url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request) });
-  const [perps, spot] = await Promise.all([post(HYPERLIQUID_MARKETS_REQUEST), post(HYPERLIQUID_SPOT_REQUEST)]);
-  return parseHyperliquidMarkets(perps, parseHyperliquidSpotTokens(spot));
+  const [dexList, spot] = await Promise.all([post(HYPERLIQUID_PERP_DEXS_REQUEST), post(HYPERLIQUID_SPOT_REQUEST)]);
+  const dexes = parseHyperliquidPerpDexs(dexList);
+  const tokens = parseHyperliquidSpotTokens(spot);
+  const read = async (dex: string | null): Promise<LiveMarketInfo[]> => {
+    const ask = () => post(hyperliquidMarketsRequest(dex));
+    let body: unknown;
+    try {
+      body = await ask();
+    } catch (error) {
+      // A rate limit waits as long as the venue asks, up to 5 s: the list is not worth a longer stall.
+      await sleep(error instanceof RateLimitedError ? Math.max(retryDelayMs, Math.min(error.retryAfterMs, 5_000)) : retryDelayMs);
+      body = await ask();
+    }
+    return parseHyperliquidDexMarkets(dex, body, tokens);
+  };
+  const builder: LiveMarketInfo[][] = [];
+  const unavailable: UnavailableDex[] = [];
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < dexes.length) {
+      const dex = dexes[next] as string;
+      next += 1;
+      try {
+        builder.push(await read(dex));
+      } catch (error) {
+        unavailable.push({ dex, reason: error instanceof Error ? error.message : String(error) });
+      }
+    }
+  };
+  const workers = Array.from({ length: Math.min(HYPERLIQUID_DEX_CONCURRENCY - 1, dexes.length) }, worker);
+  const [first] = await Promise.all([read(null), ...workers]);
+  return {
+    markets: [first, ...builder].flat().sort(compareByVolume),
+    unavailable: unavailable.sort((a, b) => (a.dex < b.dex ? -1 : a.dex > b.dex ? 1 : 0)),
+  };
 }
