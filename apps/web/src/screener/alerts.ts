@@ -204,7 +204,7 @@ function big(x: number): string {
 
 /** A metric value in its unit. */
 export function formatValue(value: unknown, unit: ScreenerUnit): string {
-  if (value === null || value === undefined) return '–';
+  if (value === null || value === undefined) return '—';
   const x = typeof value === 'number' ? value : Number(value);
   if (!Number.isFinite(x)) return String(value);
   switch (unit) {

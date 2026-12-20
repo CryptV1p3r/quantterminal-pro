@@ -94,7 +94,7 @@ describe('screener display', () => {
     expect(formatValue(28.4567, 'index')).toBe('28.46');
     expect(formatValue(97_123.456, 'price')).toBe('97,123.46');
     expect(formatValue(0.000012346, 'price')).toBe('0.00001235');
-    expect(formatValue(null, 'price')).toBe('–');
+    expect(formatValue(null, 'price')).toBe('—');
   });
 
   it('highlights compile errors by character, not UTF-16 unit', () => {

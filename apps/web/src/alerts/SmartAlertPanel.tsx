@@ -365,8 +365,8 @@ export function SmartAlertPanel({ coreReady, target, onMarkers }: SmartAlertPane
             <span className="col-span-3 flex flex-wrap items-center gap-1">
               {action.targets.map((t, i) => (
                 <span key={i} className="flex items-center gap-0.5 rounded border border-panel-edge px-1">
-                  <input type="number" min={0} step="any" value={t.r} onChange={(e) => setTarget(i, { r: Number(e.target.value) })} className={`${input} w-12`} />R
-                  <input type="number" min={0} max={100} value={Math.round(t.qty_fraction * 100)} onChange={(e) => setTarget(i, { qty_fraction: Number(e.target.value) / 100 })} className={`${input} w-12`} />%
+                  <input type="number" min={0} step="any" value={t.r} onChange={(e) => setTarget(i, { r: Number(e.target.value) })} className={`${input} w-14`} />R
+                  <input type="number" min={0} max={100} value={Math.round(t.qty_fraction * 100)} onChange={(e) => setTarget(i, { qty_fraction: Number(e.target.value) / 100 })} className={`${input} w-14`} />%
                   <button type="button" className="px-1 text-ink-muted hover:text-down" aria-label="Remove target" disabled={action.targets.length === 1} onClick={() => setAction({ ...action, targets: action.targets.filter((_, j) => j !== i) })}>
                     ×
                   </button>

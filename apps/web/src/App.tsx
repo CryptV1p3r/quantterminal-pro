@@ -806,6 +806,7 @@ export function App() {
       : liveVenueStatus !== undefined
         ? `${VENUE_LABELS[liveControls.venue]}: ${liveVenueStatus.connections} connection(s), ${liveVenueStatus.streams} streams, ${liveVenueStatus.reconnects} reconnects`
         : '');
+  const liveLatency = liveControls.streaming && badge === 'live' ? (liveVenueStatus?.latencyMs ?? null) : null;
   const toggleLive = () => {
     if (liveSettings.enabled) {
       setLiveSettings({ ...liveSettings, enabled: false });
@@ -995,6 +996,11 @@ export function App() {
           Saved from live: {feed.persisted.bars} bars, {feed.persisted.ticks} ticks{feed.persisted.book > 0 ? `, ${feed.persisted.book} book rows` : ''}
         </p>
       )}
+      {liveLatency !== null && (
+        <p data-testid="live-latency-line" className="tnum">
+          {liveVenueStatus?.latencyKind === 'event-age' ? 'Trade age on arrival' : 'Round trip'}: <span data-testid="live-latency">{Math.max(0, Math.round(liveLatency))} ms</span>
+        </p>
+      )}
       {activity !== null && <p data-testid="lake-activity">{activity}</p>}
       {lakeError !== null && (
         <p data-testid="lake-error" className="text-down">
@@ -1041,7 +1047,8 @@ export function App() {
             live={{
               enabled: liveSettings.enabled,
               badge,
-              latencyMs: liveControls.streaming ? (liveVenueStatus?.latencyMs ?? null) : null,
+              latencyMs: liveLatency,
+              latencyKind: liveVenueStatus?.latencyKind ?? 'rtt',
               detail: liveDetail,
               onToggle: toggleLive,
             }}

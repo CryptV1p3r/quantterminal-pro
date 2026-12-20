@@ -42,7 +42,7 @@ type Run = { rows: SqlRow[]; elapsedMs: number; totalMs: number; plan: ScreenerP
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const clock = (ms: number) => new Date(ms).toISOString().slice(11, 19);
-const stamp = (ms: unknown) => (typeof ms === 'number' && Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 16).replace('T', ' ') : '–');
+const stamp = (ms: unknown) => (typeof ms === 'number' && Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 16).replace('T', ' ') : '—');
 
 function compile(query: string, options: ScreenOptions): Compiled | null {
   if (query.trim() === '') return null;
@@ -238,17 +238,27 @@ export function ScreenerPanel({ lake, coreReady, alerts, instruments, onSelect }
             </span>
           )}
         </div>
-        <div>
+        <div className="min-h-0 overflow-auto">
           {run !== null && run.rows.length > 0 && (
             <table data-testid="screener-results" className="w-full border-collapse text-right tabular-nums">
-              <thead className="sticky top-0 bg-panel-raised text-ink-muted">
+              <thead className="sticky top-0 z-10 bg-panel-raised text-ink-muted">
+                <tr className="text-[10.5px] text-ink-faint">
+                  <th colSpan={4} className="border-b border-panel-edge px-2 pt-1 pb-0.5 text-left font-medium">
+                    Instrument
+                  </th>
+                  {columns.length > 0 && (
+                    <th colSpan={columns.length} className="border-b border-l border-panel-edge px-2 pt-1 pb-0.5 text-right font-medium">
+                      Matched on
+                    </th>
+                  )}
+                </tr>
                 <tr>
                   <th className="px-2 py-1 text-left font-normal">Symbol</th>
                   <th className="px-2 py-1 text-left font-normal">Venue</th>
                   <th className="px-2 py-1 text-left font-normal">Class</th>
                   <th className="px-2 py-1 font-normal">Bar (UTC)</th>
-                  {columns.map((c) => (
-                    <th key={c.name} className="px-2 py-1 font-normal">
+                  {columns.map((c, i) => (
+                    <th key={c.name} className={`px-2 py-1 font-normal whitespace-nowrap ${i === 0 ? 'border-l border-panel-edge' : ''}`}>
                       {c.label}
                     </th>
                   ))}
@@ -272,7 +282,7 @@ export function ScreenerPanel({ lake, coreReady, alerts, instruments, onSelect }
                       <td className="px-2 py-0.5 text-left text-ink-muted">{String(row.asset_class)}</td>
                       <td className="px-2 py-0.5 text-ink-muted">{stamp(row.ts_ms)}</td>
                       {rowValues(row, columns).map((v, i) => (
-                        <td key={columns[i]?.name ?? i} data-column={columns[i]?.name} className="px-2 py-0.5 text-ink">
+                        <td key={columns[i]?.name ?? i} data-column={columns[i]?.name} className={`px-2 py-0.5 ${v === '—' ? 'text-ink-faint' : 'text-ink'} ${i === 0 ? 'border-l border-panel-edge' : ''}`}>
                           {v}
                         </td>
                       ))}

@@ -33,10 +33,11 @@ export const CHART_TYPE_ICONS: Record<ChartType, LucideIcon> = {
   area: AreaChart,
 };
 
-/** `1m` → minutes, `4h` → hours, `1d`/`1w`/`1M` → days and up. */
-function unitOf(tf: string): 'Seconds' | 'Minutes' | 'Hours' | 'Days' {
-  const unit = tf.at(-1);
-  return unit === 's' ? 'Seconds' : unit === 'm' ? 'Minutes' : unit === 'h' ? 'Hours' : 'Days';
+const UNIT_GROUPS: Record<string, string> = { s: 'Seconds', m: 'Minutes', h: 'Hours', d: 'Days', w: 'Weeks', M: 'Months' };
+
+/** `30s` → Seconds, `1m` → Minutes, `4h` → Hours, `1d` → Days, `1w` → Weeks, `1M` → Months. */
+function unitOf(tf: string): string {
+  return UNIT_GROUPS[tf.at(-1) ?? ''] ?? 'Other';
 }
 
 const BADGE_TEXT: Record<Badge, string> = {
@@ -60,6 +61,8 @@ export interface LiveControl {
   enabled: boolean;
   badge: Badge;
   latencyMs: number | null;
+  /** `event-age`: trade arrival minus the exchange's event stamp (Binance); `rtt`: ping round trip. */
+  latencyKind: 'event-age' | 'rtt';
   /** Connection details or the last error, for the tooltip. */
   detail: string;
   onToggle: () => void;
@@ -97,7 +100,8 @@ interface TopToolbarProps {
 }
 
 /**
- * The one toolbar above the charts: Live switch with its status dot and latency, symbol search,
+ * The one toolbar above the charts: Live switch with its status dot (latency in its tooltip and the
+ * `⋯` menu's status lines), symbol search,
  * compare, timeframe, chart type, indicators, alert, replay, undo and redo, the layout picker,
  * the `⋯` menu and the Trade button.
  */
@@ -108,9 +112,22 @@ export function TopToolbar(p: TopToolbarProps) {
   const groups = new Map<string, typeof p.timeframes>();
   for (const t of p.timeframes) groups.set(unitOf(t.tf), [...(groups.get(unitOf(t.tf)) ?? []), t]);
   const layout = LAYOUTS.find((l) => l.id === p.layoutId) ?? LAYOUTS[0];
+  const latency = p.live.badge === 'live' && p.live.latencyMs !== null ? Math.max(0, Math.round(p.live.latencyMs)) : null;
   return (
     <div data-testid="toolbar" role="toolbar" aria-label="Chart toolbar" className="flex h-10 shrink-0 items-center gap-0.5 border-b border-panel-edge bg-panel px-1.5">
-      <Tip label={<span>{BADGE_TEXT[p.live.badge]}{p.live.detail ? <span className="block max-w-72 text-ink-muted">{p.live.detail}</span> : null}</span>}>
+      <Tip
+        label={
+          <span data-testid="live-tooltip" className="block max-w-72">
+            {BADGE_TEXT[p.live.badge]}
+            {latency !== null && (
+              <span className="tnum block text-ink-muted">
+                {p.live.latencyKind === 'event-age' ? `Trades arrive ${latency} ms after the exchange stamps them` : `${latency} ms round trip to the exchange`}
+              </span>
+            )}
+            {p.live.detail ? <span className="block text-ink-muted">{p.live.detail}</span> : null}
+          </span>
+        }
+      >
         <div className="flex h-8 items-center gap-2 rounded-md px-2 hover:bg-panel-hover">
           <button
             type="button"
@@ -125,11 +142,6 @@ export function TopToolbar(p: TopToolbarProps) {
           </button>
           <span className="text-[13px] text-ink">Live</span>
           <span data-testid="live-badge" data-state={p.live.badge} aria-label={BADGE_TEXT[p.live.badge]} className={cn('size-1.5 rounded-full', BADGE_DOT[p.live.badge])} />
-          {p.live.badge === 'live' && p.live.latencyMs !== null && (
-            <span data-testid="live-latency" className="tnum text-[12px] text-ink-muted">
-              {Math.max(0, Math.round(p.live.latencyMs))} ms
-            </span>
-          )}
         </div>
       </Tip>
       <Sep />
@@ -180,7 +192,12 @@ export function TopToolbar(p: TopToolbarProps) {
                 {i > 0 && <MenuSeparator />}
                 <MenuLabel>{unit}</MenuLabel>
                 {list.map((t) => (
-                  <MenuRadioItem key={t.tf} value={t.tf} data-testid={`timeframe-option-${t.tf}`} className="tnum">
+                  <MenuRadioItem
+                    key={t.tf}
+                    value={t.tf}
+                    data-testid={`timeframe-option-${t.tf}`}
+                    className="tnum data-[state=checked]:bg-accent/12 data-[state=checked]:font-medium data-[state=checked]:shadow-[inset_2px_0_0_var(--color-accent)]"
+                  >
                     <span className="flex-1">{t.tf}</span>
                     {t.live && <span className="text-[11px] text-up">live</span>}
                     {!t.live && t.loaded && <span className="text-[11px] text-ink-faint">lake</span>}

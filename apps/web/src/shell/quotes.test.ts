@@ -3,7 +3,7 @@ import type { LiveMarketInfo } from '@quantterminal/sdk/live';
 import { describe, expect, it } from 'vitest';
 
 import type { LiveTap } from '../live/store.ts';
-import { DAY_MS, dayRange, formatChangePct, formatQuote, quoteOf, referenceClose, spanRange, type QuoteSource } from './quotes.ts';
+import { DAY_MS, dayRange, formatChangePct, formatQuote, performance, quoteOf, referenceClose, spanRange, type QuoteSource } from './quotes.ts';
 
 const HOUR = 3_600_000;
 const bar = (ts: number, close: number, high = close + 1, low = close - 1): NormalizedBar => ({
@@ -62,5 +62,37 @@ describe('quotes', () => {
     expect(formatQuote(null)).toBe('—');
     expect(formatChangePct(-0.4)).toBe('−0.40%');
     expect(formatChangePct(1.234)).toBe('+1.23%');
+  });
+});
+
+describe('performance', () => {
+  // Daily closes from 2025-01-01 to 2026-03-15: close = 100 + day index.
+  const start = Date.UTC(2025, 0, 1);
+  const days = Math.round((Date.UTC(2026, 2, 15) - start) / DAY_MS) + 1;
+  const daily = Array.from({ length: days }, (_, i) => bar(start + i * DAY_MS, 100 + i));
+  const closeOn = (y: number, m: number, d: number) => 100 + Math.round((Date.UTC(y, m, d) - start) / DAY_MS);
+
+  it('measures each period from the close of the bar open at its start', () => {
+    const price = 600;
+    const p = performance(daily, price);
+    expect(p['1W']).toBeCloseTo(price / closeOn(2026, 2, 8) - 1, 12);
+    expect(p['1M']).toBeCloseTo(price / closeOn(2026, 1, 15) - 1, 12);
+    expect(p['3M']).toBeCloseTo(price / closeOn(2025, 11, 15) - 1, 12);
+    expect(p['6M']).toBeCloseTo(price / closeOn(2025, 8, 15) - 1, 12);
+    expect(p['1Y']).toBeCloseTo(price / closeOn(2025, 2, 15) - 1, 12);
+    // YTD runs from the last close of 2025.
+    expect(p.YTD).toBeCloseTo(price / closeOn(2025, 11, 31) - 1, 12);
+  });
+
+  it('leaves periods the bars do not reach as null', () => {
+    const recent = daily.slice(-40);
+    const p = performance(recent, 500);
+    expect(p['1W']).not.toBeNull();
+    expect(p['1M']).not.toBeNull();
+    expect(p['3M']).toBeNull();
+    expect(p['1Y']).toBeNull();
+    expect(p.YTD).toBeNull();
+    expect(performance([], 1)['1W']).toBeNull();
+    expect(performance(daily, null)['1W']).toBeNull();
   });
 });

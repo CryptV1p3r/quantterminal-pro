@@ -52,6 +52,7 @@ import { SessionLayer } from '../sessions/primitive.ts';
 import type { LiveTap } from '../live/store.ts';
 import { indexAtOrBefore, type SyncHub } from '../workspace/sync.ts';
 import { priceDecimals, toCandles, toChartTime, toVolume } from './adapters.ts';
+import { groupedPriceFormat } from './priceFormat.ts';
 
 const COLORS = {
   background: '#0f0f0f',
@@ -624,7 +625,7 @@ export function ChartPane({
       updateDisplay(newest);
       lastTimeRef.current = newest.ts_open;
     }
-    const format = { type: 'price' as const, precision: decimals, minMove: 10 ** -decimals };
+    const format = groupedPriceFormat(decimals);
     handles.candles.applyOptions({ priceFormat: format });
     handles.display?.applyOptions({ priceFormat: format });
     if (hoverRef.current !== null && hoverRef.current >= bars.length) hoverRef.current = null;
@@ -659,7 +660,7 @@ export function ChartPane({
       display.setSeriesOrder(0);
       const { bars: list, decimals: d } = live.current;
       display.setData(displayData(chartType, list, haRef.current));
-      display.applyOptions({ priceFormat: { type: 'price', precision: d, minMove: 10 ** -d } });
+      display.applyOptions({ priceFormat: groupedPriceFormat(d) });
       const newest = newestBar();
       if (newest !== null && newest !== list.at(-1)) updateDisplay(newest);
     }

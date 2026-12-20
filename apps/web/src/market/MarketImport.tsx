@@ -11,7 +11,7 @@ interface MarketImportProps {
   onImported: (table: MarketTable) => void;
 }
 
-/** A file button importing market Parquet/CSV (or an iShares holdings CSV) into the lake. */
+/** A file button importing market Parquet/CSV (or an iShares holdings CSV) into the lake. Its input's id is `testId`, so an empty state's `<label htmlFor>` can open it. */
 export function MarketImport({ store, label, testId, onImported }: MarketImportProps) {
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -32,7 +32,7 @@ export function MarketImport({ store, label, testId, onImported }: MarketImportP
     <span className="flex items-center gap-2">
       <label className={`rounded border border-panel-edge px-2 py-0.5 ${store === null ? 'opacity-40' : 'cursor-pointer hover:bg-panel-edge'}`}>
         {label}
-        <input data-testid={testId} type="file" accept=".csv,.parquet" className="hidden" disabled={store === null} onChange={onFile} />
+        <input id={testId} data-testid={testId} type="file" accept=".csv,.parquet" className="hidden" disabled={store === null} onChange={onFile} />
       </label>
       {note !== null && (
         <span data-testid={`${testId}-note`} className={note.ok ? 'text-ink-muted' : 'text-down'}>

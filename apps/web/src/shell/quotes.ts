@@ -97,6 +97,42 @@ export function spanRange(bars: readonly NormalizedBar[], spanMs: number): { low
 }
 
 /** The quote of `instrument` from the newest tick, the market list and the bars. */
+export const PERFORMANCE_PERIODS = ['1W', '1M', '3M', '6M', 'YTD', '1Y'] as const;
+export type PerformancePeriod = (typeof PERFORMANCE_PERIODS)[number];
+
+/** Where a period starts, counted back from `ms` in UTC calendar terms. */
+function periodStart(period: PerformancePeriod, ms: number): number {
+  const d = new Date(ms);
+  switch (period) {
+    case '1W':
+      return ms - 7 * DAY_MS;
+    case 'YTD':
+      return Date.UTC(d.getUTCFullYear(), 0, 1);
+    default: {
+      const months = period === '1M' ? 1 : period === '3M' ? 3 : period === '6M' ? 6 : 12;
+      return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - months, d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes());
+    }
+  }
+}
+
+/**
+ * Change over each period: `price / reference − 1`, where the reference is the close of the
+ * bar open at the period's start (counted back from the newest bar), and for YTD the last close
+ * before 1 January UTC. `null` where the bars do not reach back to the start.
+ */
+export function performance(bars: readonly NormalizedBar[], price: number | null): Record<PerformancePeriod, number | null> {
+  const out = { '1W': null, '1M': null, '3M': null, '6M': null, YTD: null, '1Y': null } as Record<PerformancePeriod, number | null>;
+  const newest = bars.at(-1);
+  if (newest === undefined || price === null) return out;
+  for (const period of PERFORMANCE_PERIODS) {
+    const start = periodStart(period, newest.ts_open);
+    const i = lastAtOrBefore(bars, period === 'YTD' ? start - 1 : start);
+    const reference = i < 0 ? null : bars[i]?.close;
+    if (reference !== undefined && reference !== null && reference !== 0) out[period] = price / reference - 1;
+  }
+  return out;
+}
+
 export function quoteOf(source: QuoteSource, instrument: string): Quote {
   const key = source.liveKeyOf(instrument);
   const tick = key === null ? null : source.tap.latest(key);

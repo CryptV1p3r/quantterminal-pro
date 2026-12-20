@@ -88,7 +88,7 @@ export function listedSymbol(typed: string, listed: readonly string[] | null): s
 
 /** A price with about six significant digits, never in exponent form. */
 export function formatPrice(price: number | null): string {
-  if (price === null) return '–';
+  if (price === null) return '—';
   const abs = Math.abs(price);
   if (abs >= 1_000) return price.toLocaleString('en-US', { maximumFractionDigits: 2 });
   if (abs >= 1) return price.toLocaleString('en-US', { maximumFractionDigits: 4 });
@@ -99,7 +99,7 @@ export function formatPrice(price: number | null): string {
 
 /** `$1.23B`, `$456.7M`, `$12.3K`, `$950`. */
 export function formatUsd(value: number | null): string {
-  if (value === null) return '–';
+  if (value === null) return '—';
   const abs = Math.abs(value);
   const units: [number, string][] = [
     [1e12, 'T'],
@@ -115,7 +115,7 @@ export function formatUsd(value: number | null): string {
 
 /** `+1.23%`, `−0.50%`, `0.00%`. */
 export function formatPct(value: number | null, digits = 2): string {
-  if (value === null) return '–';
+  if (value === null) return '—';
   const fixed = Math.abs(value).toFixed(digits);
   if (Number(fixed) === 0) return `${(0).toFixed(digits)}%`;
   return `${value > 0 ? '+' : '−'}${fixed}%`;

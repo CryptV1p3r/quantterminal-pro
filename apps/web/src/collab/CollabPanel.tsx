@@ -56,7 +56,15 @@ export function CollabPanel({ collab, activePane }: CollabPanelProps) {
                 Signed in as <span className="text-ink">{collab.me.name}</span>
                 {collab.me.admin ? ' (administrator)' : ''}
               </span>
-              <button type="button" aria-label="Refresh rooms" title="Refresh rooms" className={button} data-testid="collab-refresh" disabled={collab.busy} onClick={() => void collab.refresh()}>
+              <button
+                type="button"
+                aria-label="Refresh rooms"
+                title="Refresh rooms"
+                className={button}
+                data-testid="collab-refresh"
+                disabled={collab.busy}
+                onClick={() => void collab.refresh()}
+              >
                 <RefreshCw className="size-3.5" />
               </button>
             </div>
@@ -77,7 +85,14 @@ export function CollabPanel({ collab, activePane }: CollabPanelProps) {
                   void collab.create(roomName.trim()).then(() => setRoomName(''));
                 }}
               >
-                <input aria-label="New room name" data-testid="collab-room-name" className={`${input} flex-1`} placeholder="Trading desk" value={roomName} onChange={(e) => setRoomName(e.target.value)} />
+                <input
+                  aria-label="New room name"
+                  data-testid="collab-room-name"
+                  className={`${input} flex-1`}
+                  placeholder="Trading desk"
+                  value={roomName}
+                  onChange={(e) => setRoomName(e.target.value)}
+                />
                 <button type="submit" className={button} data-testid="collab-create" disabled={collab.busy}>
                   Create
                 </button>
@@ -88,7 +103,10 @@ export function CollabPanel({ collab, activePane }: CollabPanelProps) {
                   return (
                     <li key={r.room_id} data-testid="collab-room" data-room={r.room_id} className="flex items-center gap-1">
                       <span className="flex-1 truncate">
-                        {r.name} <span className="text-ink-muted">· {r.members.length} · you {ROLE_LABEL[r.role]}</span>
+                        {r.name}{' '}
+                        <span className="text-ink-muted">
+                          · {r.members.length} · you {ROLE_LABEL[r.role]}
+                        </span>
                       </span>
                       {joined ? (
                         <button type="button" className={button} data-testid="collab-leave" onClick={collab.leave}>
@@ -237,13 +255,7 @@ export function CollabPanel({ collab, activePane }: CollabPanelProps) {
           <div className="flex items-center gap-1">
             <span className="flex-1 font-semibold">Comments</span>
             {room !== null && collab.role === 'edit' && (
-              <button
-                type="button"
-                className={button}
-                data-testid="comment-pick"
-                aria-pressed={collab.pickMode}
-                onClick={() => collab.setPickMode(!collab.pickMode)}
-              >
+              <button type="button" className={button} data-testid="comment-pick" aria-pressed={collab.pickMode} onClick={() => collab.setPickMode(!collab.pickMode)}>
                 {collab.pickMode ? 'Click the chart…' : 'Comment on chart'}
               </button>
             )}

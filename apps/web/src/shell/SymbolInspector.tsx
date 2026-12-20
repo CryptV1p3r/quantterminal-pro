@@ -4,7 +4,7 @@ import { useContext, useEffect, useState } from 'react';
 
 import { formatPct, formatUsd, marketTitle } from '../live/browse.ts';
 import { cn } from '../ui/cn.ts';
-import { DAY_MS, dayRange, formatChange, formatChangePct, formatQuote, QuoteContext, spanRange, toneOf, useQuote } from './quotes.ts';
+import { DAY_MS, dayRange, formatChange, formatChangePct, formatQuote, performance, PERFORMANCE_PERIODS, QuoteContext, spanRange, toneOf, useQuote } from './quotes.ts';
 import { SymbolMark, useDescription } from './Watchlist.tsx';
 
 const YEAR_MS = 365 * DAY_MS;
@@ -22,7 +22,7 @@ interface SymbolInspectorProps {
 
 /**
  * The selected symbol: last price and 24 h change, best bid and ask, the day's range and the
- * 52-week range as bars with the price marked, and key figures (24 h volume; funding, open
+ * 52-week range as bars with the price marked, performance over 1W to 1Y, and key figures (24 h volume; funding, open
  * interest and leverage for perps; what the lake holds).
  */
 export function SymbolInspector({ instrument, daily, best, streaming, starred, onStar }: SymbolInspectorProps) {
@@ -63,6 +63,8 @@ export function SymbolInspector({ instrument, daily, best, streaming, starred, o
   const dayVolume = bars === null || newest === null ? null : bars.filter((b) => b.ts_open > newest.ts_open - DAY_MS).reduce((sum, b) => sum + b.quote_volume, 0);
   const spread = book !== null && book.bid !== null && book.ask !== null ? book.ask - book.bid : null;
   const alias = market === null ? null : marketTitle(market);
+  const perf = yearSource === null ? null : performance(yearSource, price);
+  const hasPerf = perf !== null && PERFORMANCE_PERIODS.some((p) => perf[p] !== null);
 
   return (
     <section data-testid="symbol-inspector" data-instrument={instrument} className="shrink-0 border-t border-panel-edge px-3 pt-3 pb-3">
@@ -131,7 +133,33 @@ export function SymbolInspector({ instrument, daily, best, streaming, starred, o
         />
       )}
 
-      <dl className="tnum mt-3 grid grid-cols-2 gap-x-4 gap-y-1.5 text-[12px]">
+      {hasPerf && (
+        <div data-testid="inspector-performance" className="mt-3">
+          <div className="mb-1.5 text-[11px] text-ink-faint">Performance</div>
+          <div className="tnum grid grid-cols-3 gap-1">
+            {PERFORMANCE_PERIODS.map((period) => {
+              const v = perf[period];
+              return (
+                <div
+                  key={period}
+                  data-testid="inspector-performance-cell"
+                  data-period={period}
+                  data-value={v ?? ''}
+                  className={cn(
+                    'flex flex-col items-center rounded py-1 leading-tight',
+                    v === null ? 'bg-panel-raised text-ink-faint' : v > 0 ? 'bg-up/10 text-up' : v < 0 ? 'bg-down/10 text-down' : 'bg-panel-raised text-ink-muted',
+                  )}
+                >
+                  <span className="text-[12px] font-medium">{v === null ? '—' : formatChangePct(v * 100)}</span>
+                  <span className="text-[10px] text-ink-faint">{period}</span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      <dl className="tnum mt-3 grid grid-cols-2 gap-x-4 text-[12px]">
         <Stat label="Volume 24 h" value={market?.volumeUsd != null ? formatUsd(market.volumeUsd) : dayVolume !== null && dayVolume > 0 ? formatQuote(dayVolume, 0) : '—'} />
         {market?.funding != null && <Stat label="Funding / h" value={formatPct(market.funding * 100, 4)} />}
         {market?.openInterestUsd != null && <Stat label="Open interest" value={formatUsd(market.openInterestUsd)} />}
@@ -145,7 +173,7 @@ export function SymbolInspector({ instrument, daily, best, streaming, starred, o
 
 function Stat({ label, value }: { label: string; value: string }) {
   return (
-    <div className="flex items-baseline justify-between gap-2">
+    <div className="flex items-baseline justify-between gap-2 border-b border-panel-edge/80 py-1.5">
       <dt className="text-ink-faint">{label}</dt>
       <dd className="text-ink">{value}</dd>
     </div>

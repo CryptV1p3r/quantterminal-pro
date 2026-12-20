@@ -122,9 +122,7 @@ export function WorkspacePanel({ offline, collab, symbol, lastPrice, drawingCoun
           </span>
           <div className="border-t border-panel-edge pt-1.5">
             {me === null ? (
-              <ConnectOms panel="workspace">
-                Sign in to the OMS to sync this workspace with your account.
-              </ConnectOms>
+              <ConnectOms panel="workspace">Sign in to the OMS to sync this workspace with your account.</ConnectOms>
             ) : (
               <span data-testid="workspace-me">Signed in as {me.name}; the workspace syncs with your account.</span>
             )}
@@ -142,7 +140,13 @@ export function WorkspacePanel({ offline, collab, symbol, lastPrice, drawingCoun
           <span className="font-semibold">Paper ticket {symbol === null ? '' : `· ${symbol}`}</span>
           <label className="flex items-center gap-1">
             <span className="w-16 text-ink-muted">Account</span>
-            <input data-testid="ticket-account" className={`${input} flex-1`} value={ticket.account} onChange={(e) => setTicket({ ...ticket, account: e.target.value })} list="ticket-accounts" />
+            <input
+              data-testid="ticket-account"
+              className={`${input} flex-1`}
+              value={ticket.account}
+              onChange={(e) => setTicket({ ...ticket, account: e.target.value })}
+              list="ticket-accounts"
+            />
             <datalist id="ticket-accounts">
               {me?.accounts.map((a) => (
                 <option key={a} value={a} />
@@ -166,7 +170,13 @@ export function WorkspacePanel({ offline, collab, symbol, lastPrice, drawingCoun
                 {side === 'BUY' ? 'Buy' : 'Sell'}
               </button>
             ))}
-            <select aria-label="Entry type" data-testid="ticket-type" className={input} value={ticket.entryType} onChange={(e) => setTicket({ ...ticket, entryType: e.target.value as 'MARKET' | 'LIMIT' })}>
+            <select
+              aria-label="Entry type"
+              data-testid="ticket-type"
+              className={input}
+              value={ticket.entryType}
+              onChange={(e) => setTicket({ ...ticket, entryType: e.target.value as 'MARKET' | 'LIMIT' })}
+            >
               <option value="LIMIT">Limit</option>
               <option value="MARKET">Market</option>
             </select>

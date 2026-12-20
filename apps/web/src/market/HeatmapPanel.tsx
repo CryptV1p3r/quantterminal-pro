@@ -1,7 +1,10 @@
 import { coinGeckoMarketsUrl, parseCoinGeckoMarkets, type MarketStore, type SnapshotRow, type UniverseSummary } from '@quantterminal/sdk';
+import { LayoutGrid } from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import type { BarSeries } from '../data/loadBars.ts';
+import { cn } from '../ui/cn.ts';
+import { EMPTY_ACTION, EmptyState } from '../ui/EmptyState.tsx';
 import { formatCompact, formatNumber, formatPercent, formatTime } from '../ui/format.ts';
 import { changeColor, changeRange } from './colors.ts';
 import { MarketImport } from './MarketImport.tsx';
@@ -116,6 +119,8 @@ export function HeatmapPanel({ store, series, instruments, onSelect, version, on
   }
 
   const summary = universe === 'lake' ? null : universes.find((u) => u.universe === universe);
+  // One lake series would fill the panel with a single tile: explain instead.
+  const sparse = universe === 'lake' ? rows.length < 2 : rows.length === 0;
   const options = ['lake', ...universes.map((u) => u.universe).filter((u) => u !== 'lake')];
 
   return (
@@ -170,12 +175,41 @@ export function HeatmapPanel({ store, series, instruments, onSelect, version, on
         </span>
       )}
       <div ref={ref} data-testid="heatmap" data-universe={universe} className="relative min-h-40 flex-1 overflow-hidden rounded bg-panel">
-        {rows.length === 0 && (
-          <div className="flex h-full items-center justify-center text-ink-muted">
-            {universe === 'lake' ? 'Load bars to see the lake heatmap.' : 'No snapshot stored for this universe.'}
+        {sparse && (
+          <div className="absolute inset-0 grid place-items-center overflow-auto">
+            {universe === 'lake' ? (
+              <EmptyState
+                icon={LayoutGrid}
+                title={rows.length === 0 ? 'No series to compare yet' : 'A heatmap needs more than one series'}
+                testId="heatmap-empty"
+                action={
+                  <button type="button" className={EMPTY_ACTION} disabled={store === null || refreshing} onClick={refreshCrypto}>
+                    {refreshing ? 'Loading…' : 'Load the crypto top 100'}
+                  </button>
+                }
+              >
+                {rows.length === 0
+                  ? 'Open bars for a few instruments to compare their last 24 hours, or load a market snapshot.'
+                  : `${rows[0]?.symbol ?? 'One series'} is the only series loaded. Open more symbols, or load the crypto top 100 from CoinGecko.`}
+              </EmptyState>
+            ) : (
+              <EmptyState
+                icon={LayoutGrid}
+                title={`No ${UNIVERSE_LABELS[universe] ?? universe} snapshot stored`}
+                testId="heatmap-empty"
+                cli="uv run quantterminal market LAKE sp500 --export sp500.parquet"
+                action={
+                  <label htmlFor="heatmap-import" aria-disabled={store === null} className={cn(EMPTY_ACTION, store === null && 'pointer-events-none opacity-45')}>
+                    Import snapshot
+                  </label>
+                }
+              >
+                Import an iShares holdings CSV or a snapshot Parquet file.
+              </EmptyState>
+            )}
           </div>
         )}
-        {groups.map((g) => (
+        {!sparse && groups.map((g) => (
           <div key={g.label} data-testid="heatmap-group" data-sector={g.label} className="absolute border border-panel" style={{ left: g.rect.x, top: g.rect.y, width: g.rect.w, height: g.rect.h }}>
             {g.rect.h > 48 && g.rect.w > 40 && <div className="truncate px-1 text-[10px] uppercase leading-4 tracking-wide text-ink-muted">{g.label}</div>}
             {g.tiles.map(({ item, rect }) => {

@@ -236,8 +236,13 @@ y-indexeddb 9.0, pycrdt 0.14 (server), vite-plugin-pwa 2.0 + workbox 7.4, CodeMi
   drops those outside the bars (calendar events, fills, tester trades share this path).
 * The web app's market tables open after the browser lake; import buttons stay disabled until
   then (E2E specs wait for them to be enabled).
-* The OMS token in the web Strategy Tester lives in React state only, never in storage. The
-  OMS accepts browser calls only from origins listed in `server.cors_origins` (no `*`).
+* The OMS token lives in React state only, never in storage. The web app has one OMS session
+  (`apps/web/src/oms/session.tsx`, `OmsProvider`/`useOms`), signed in from the top bar's account
+  menu (`src/shell/AccountMenu.tsx`); only the address is remembered (`qt.oms.url`). Panels never
+  take a URL or token: they read the session and show `ConnectOms` (opens the menu) when signed
+  out. E2E specs sign in with `signInOms` (a real OMS) or `mockOmsSignIn` + `signInOms` (routed
+  `/v1/me` and `/health`). The OMS accepts browser calls only from origins listed in
+  `server.cors_origins` (no `*`).
 * DuckDB-WASM crashes ("memory access out of bounds") on one multi-megabyte JSON parameter
   (about 6,000 bars). `DataLake` sends wire JSON in pieces of at most `INGEST_CHUNK_CHARS`
   inside one transaction (rolled back whole) and serializes its writes; subscribers hear once,
@@ -381,6 +386,16 @@ y-indexeddb 9.0, pycrdt 0.14 (server), vite-plugin-pwa 2.0 + workbox 7.4, CodeMi
   `live-persisted`, …) live in the closed Data menu: `toHaveText` reads them, but `waitFor` needs `{ state: 'attached' }`.
   The open right panel and its width persist (`qt.shell.right-panel`, `qt.shell.panel-widths`) and its rail button
   toggles, so after a reload use `openPanel`, never a bare click.
+* Shell: price scales use `groupedPriceFormat` (`src/chart/priceFormat.ts`, a per-series LWC custom format with
+  thousands separators); the order flow profile labels (POC, VAH, VAL) are price-axis views of the overlay primitive,
+  never canvas text over the footprint. Market panel empty states use `src/ui/EmptyState.tsx`: one action (a
+  `<label htmlFor>` opening the panel's import input, whose id is its test id), CLI commands only in the collapsed
+  "Advanced: CLI command" disclosure. The live latency figure sits in the Live tooltip and the Data menu
+  (`live-latency`), not on the toolbar.
+* Repo code is hand-formatted at about 180 columns, not prettier-formatted: never run prettier over existing files
+  (it rewrites thousands of lines); format only new files or a single JSX block (`--print-width 180 --single-quote`).
+* Live: `BinanceHistory.syncClock` keeps the fastest of `CLOCK_SAMPLES` `/api/v3/time` round trips (NTP style). One
+  cold sample includes DNS/TCP/TLS before the server stamps its time and overstated trade ages by ~300 ms.
 * Shell: charts hide the Lightweight Charts logo (`attributionLogo: false`); the licence's attribution and link sit in
   the Data menu's About line instead, so keep them there. Canvas text names the fonts (`"IBM Plex Sans"`, `"IBM Plex
   Mono"`) and the service worker precaches the `woff2` files, so offline reloads keep the type.

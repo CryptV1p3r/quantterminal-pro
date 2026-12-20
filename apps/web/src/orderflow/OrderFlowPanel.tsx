@@ -10,6 +10,7 @@ import {
   type FootprintConfig,
 } from '@quantterminal/quant-wasm';
 import { OrderFlowStore, type BookColumns, type DataLake, type TradeColumns } from '@quantterminal/sdk';
+import { Upload } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState, type ChangeEvent } from 'react';
 
 import type { LiveTapeSource } from '../live/useLiveFeed.ts';
@@ -52,6 +53,9 @@ const LIVE_PREFIX = 'live:';
 /** How often the live footprint, CVD and ladder are recomputed. */
 const LIVE_REFRESH_MS = 1_000;
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+const CONTROL = 'h-7 rounded border border-panel-edge bg-panel px-1.5';
+const NUMBER = 'h-6 rounded border border-panel-edge bg-panel px-1 text-ink tnum';
 
 /**
  * The order flow workspace: footprint candles with imbalances and stacked zones, CVD, the
@@ -250,15 +254,7 @@ export function OrderFlowPanel({ lake, coreReady, onWritten, live = null }: Prop
   return (
     <div data-testid="orderflow-panel" className="flex h-full min-h-0 flex-col gap-2 p-3 text-xs">
       <div className="flex flex-wrap items-center gap-2">
-        <label className={`rounded border border-panel-edge px-2 py-0.5 ${lake === null ? 'opacity-50' : 'cursor-pointer hover:bg-panel-edge'}`}>
-          Import ticks
-          <input data-testid="orderflow-ticks-input" type="file" accept={TICK_IMPORT} className="hidden" disabled={lake === null} onChange={importTicks} />
-        </label>
-        <label className={`rounded border border-panel-edge px-2 py-0.5 ${store === null ? 'opacity-50' : 'cursor-pointer hover:bg-panel-edge'}`}>
-          Import book updates
-          <input data-testid="orderflow-book-input" type="file" accept=".csv,.json" className="hidden" disabled={store === null} onChange={importBook} />
-        </label>
-        <select data-testid="orderflow-market" aria-label="Market" className="rounded border border-panel-edge bg-panel px-1 py-0.5" value={market} onChange={(e) => setMarket(e.target.value)}>
+        <select data-testid="orderflow-market" aria-label="Market" className={`${CONTROL} max-w-[16rem] font-medium`} value={market} onChange={(e) => setMarket(e.target.value)}>
           {liveValue !== null && <option value={liveValue}>● LIVE {live?.market}</option>}
           {markets.length === 0 && liveValue === null && <option value="">No ticks in the lake</option>}
           {markets.map((m) => (
@@ -267,56 +263,17 @@ export function OrderFlowPanel({ lake, coreReady, onWritten, live = null }: Prop
             </option>
           ))}
         </select>
-        <select data-testid="orderflow-timeframe" aria-label="Footprint timeframe" className="rounded border border-panel-edge bg-panel px-1 py-0.5" value={timeframeMs} onChange={(e) => setTimeframeMs(Number(e.target.value))}>
+        <select data-testid="orderflow-timeframe" aria-label="Footprint timeframe" className={CONTROL} value={timeframeMs} onChange={(e) => setTimeframeMs(Number(e.target.value))}>
           {TIMEFRAMES.map(([label, ms]) => (
             <option key={ms} value={ms}>
               {label}
             </option>
           ))}
         </select>
-        <label className="flex items-center gap-1 text-ink-muted">
-          rows of
-          <input data-testid="orderflow-row-ticks" type="number" min={1} max={1000} className="w-12 rounded border border-panel-edge bg-panel px-1 py-0.5 text-ink" value={rowTicks} onChange={(e) => setRowTicks(Math.max(1, Math.round(Number(e.target.value) || 1)))} />
-          ticks{tickSize !== null && ` (${tickSize})`}
-        </label>
-        <select data-testid="orderflow-imbalance" aria-label="Imbalance" className="rounded border border-panel-edge bg-panel px-1 py-0.5" value={imbalance} onChange={(e) => setImbalance(e.target.value as FootprintConfig['imbalance'])}>
-          <option value="diagonal">Diagonal imbalance</option>
-          <option value="horizontal">Horizontal imbalance</option>
-        </select>
-        <label className="flex items-center gap-1 text-ink-muted">
-          ratio
-          <input data-testid="orderflow-ratio" type="number" min={1} step={0.5} className="w-12 rounded border border-panel-edge bg-panel px-1 py-0.5 text-ink" value={ratio} onChange={(e) => setRatio(Math.max(1, Number(e.target.value) || 1))} />
-        </label>
-        <label className="flex items-center gap-1 text-ink-muted">
-          min vol
-          <input data-testid="orderflow-min-volume" type="number" min={0} className="w-14 rounded border border-panel-edge bg-panel px-1 py-0.5 text-ink" value={minVolume} onChange={(e) => setMinVolume(Math.max(0, Number(e.target.value) || 0))} />
-        </label>
-        <label className="flex items-center gap-1 text-ink-muted">
-          stacked
-          <input data-testid="orderflow-stacked" type="number" min={2} max={20} className="w-12 rounded border border-panel-edge bg-panel px-1 py-0.5 text-ink" value={stacked} onChange={(e) => setStacked(Math.max(2, Math.round(Number(e.target.value) || 2)))} />
-        </label>
-        <select data-testid="orderflow-sides" aria-label="Aggressor sides" className="rounded border border-panel-edge bg-panel px-1 py-0.5" value={sides} onChange={(e) => setSides(e.target.value as 'feed' | 'lee-ready')}>
-          <option value="feed">Aggressor from feed</option>
-          <option value="lee-ready" disabled={showingLive ? (tape?.book.tsMs.length ?? 0) === 0 : selected === undefined || selected.book === 0}>
-            Aggressor by Lee-Ready (book)
-          </option>
-        </select>
-        <label className="flex items-center gap-1 text-ink-muted">
-          <input type="checkbox" checked={showZones} onChange={(e) => setShowZones(e.target.checked)} /> zones
-        </label>
-        <label className="flex items-center gap-1 text-ink-muted">
-          <input type="checkbox" checked={showProfile} onChange={(e) => setShowProfile(e.target.checked)} /> profile
-        </label>
-        {ok !== null && (
-          <span data-testid="orderflow-summary" className="text-ink-muted">
-            {classified?.trades.tsMs.length} trades → {ok.fp.bars.length} bars, {ok.fp.zones.length} stacked zones, {ok.ice.length} icebergs, {ok.absorbed.length} absorptions in{' '}
-            {ok.ms.toFixed(1)} ms
-            {classified?.agreement != null && ` · Lee-Ready agrees with the feed on ${(classified.agreement * 100).toFixed(1)}%`}
-          </span>
-        )}
         {showingLive && (
-          <span data-testid="orderflow-live" className="flex items-center gap-1 text-up">
-            ● live tape, last 5 minutes
+          <span data-testid="orderflow-live" className="flex items-center gap-1.5 text-up">
+            <span className="size-1.5 rounded-full bg-up" />
+            Live tape, last 5 minutes
             {!follow && (
               <button type="button" data-testid="orderflow-follow" className="rounded border border-panel-edge px-1.5 text-ink hover:bg-panel-edge" onClick={() => setFollow(true)}>
                 Follow live
@@ -324,22 +281,84 @@ export function OrderFlowPanel({ lake, coreReady, onWritten, live = null }: Prop
             )}
           </span>
         )}
-        {note !== null && (
-          <span data-testid="orderflow-note" className="text-ink-muted">
-            {note}
-          </span>
-        )}
-        {(error ?? analysis?.error ?? null) !== null && (
-          <span data-testid="orderflow-error" className="text-down">
-            {error ?? analysis?.error}
-          </span>
-        )}
+        <span className="ml-auto flex items-center gap-1.5">
+          <label className={`${CONTROL} flex items-center gap-1.5 ${lake === null ? 'opacity-50' : 'cursor-pointer hover:bg-panel-edge'}`}>
+            <Upload className="size-3.5 text-ink-muted" />
+            Ticks
+            <input data-testid="orderflow-ticks-input" type="file" accept={TICK_IMPORT} className="hidden" disabled={lake === null} onChange={importTicks} />
+          </label>
+          <label className={`${CONTROL} flex items-center gap-1.5 ${store === null ? 'opacity-50' : 'cursor-pointer hover:bg-panel-edge'}`}>
+            <Upload className="size-3.5 text-ink-muted" />
+            Book updates
+            <input data-testid="orderflow-book-input" type="file" accept=".csv,.json" className="hidden" disabled={store === null} onChange={importBook} />
+          </label>
+        </span>
       </div>
+      <div className="-mx-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 border-y border-panel-edge bg-panel-raised/40 px-3 py-1.5 whitespace-nowrap text-ink-muted">
+        <label className="flex shrink-0 items-center gap-1">
+          Rows of
+          <input data-testid="orderflow-row-ticks" type="number" min={1} max={1000} className={`${NUMBER} w-12`} value={rowTicks} onChange={(e) => setRowTicks(Math.max(1, Math.round(Number(e.target.value) || 1)))} />
+          ticks{tickSize !== null && ` (${tickSize})`}
+        </label>
+        <span className="h-4 w-px shrink-0 bg-panel-edge" />
+        <select data-testid="orderflow-imbalance" aria-label="Imbalance" className={`${CONTROL} shrink-0 text-ink`} value={imbalance} onChange={(e) => setImbalance(e.target.value as FootprintConfig['imbalance'])}>
+          <option value="diagonal">Diagonal imbalances</option>
+          <option value="horizontal">Horizontal imbalances</option>
+        </select>
+        <label className="flex shrink-0 items-center gap-1">
+          Ratio
+          <input data-testid="orderflow-ratio" type="number" min={1} step={0.5} className={`${NUMBER} w-12`} value={ratio} onChange={(e) => setRatio(Math.max(1, Number(e.target.value) || 1))} />
+        </label>
+        <label className="flex shrink-0 items-center gap-1">
+          Min vol
+          <input data-testid="orderflow-min-volume" type="number" min={0} className={`${NUMBER} w-14`} value={minVolume} onChange={(e) => setMinVolume(Math.max(0, Number(e.target.value) || 0))} />
+        </label>
+        <label className="flex shrink-0 items-center gap-1">
+          Stacked
+          <input data-testid="orderflow-stacked" type="number" min={2} max={20} className={`${NUMBER} w-12`} value={stacked} onChange={(e) => setStacked(Math.max(2, Math.round(Number(e.target.value) || 2)))} />
+        </label>
+        <span className="h-4 w-px shrink-0 bg-panel-edge" />
+        <select data-testid="orderflow-sides" aria-label="Aggressor sides" className={`${CONTROL} shrink-0 text-ink`} value={sides} onChange={(e) => setSides(e.target.value as 'feed' | 'lee-ready')}>
+          <option value="feed">Sides from the feed</option>
+          <option value="lee-ready" disabled={showingLive ? (tape?.book.tsMs.length ?? 0) === 0 : selected === undefined || selected.book === 0}>
+            Sides by Lee-Ready (book)
+          </option>
+        </select>
+        <span className="h-4 w-px shrink-0 bg-panel-edge" />
+        <label className="flex shrink-0 items-center gap-1">
+          <input type="checkbox" checked={showZones} onChange={(e) => setShowZones(e.target.checked)} /> Zones
+        </label>
+        <label className="flex shrink-0 items-center gap-1">
+          <input type="checkbox" checked={showProfile} onChange={(e) => setShowProfile(e.target.checked)} /> Profile
+        </label>
+      </div>
+      {(ok !== null || note !== null || (error ?? analysis?.error ?? null) !== null) && (
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
+          {ok !== null && (
+            <span data-testid="orderflow-summary" className="tnum text-ink-muted">
+              {classified?.trades.tsMs.length} trades → {ok.fp.bars.length} bars, {ok.fp.zones.length} stacked zones, {ok.ice.length} icebergs, {ok.absorbed.length} absorptions in{' '}
+              {ok.ms.toFixed(1)} ms
+              {classified?.agreement != null && ` · Lee-Ready agrees with the feed on ${(classified.agreement * 100).toFixed(1)}%`}
+            </span>
+          )}
+          {note !== null && (
+            <span data-testid="orderflow-note" className="text-ink-muted">
+              {note}
+            </span>
+          )}
+          {(error ?? analysis?.error ?? null) !== null && (
+            <span data-testid="orderflow-error" className="text-down">
+              {error ?? analysis?.error}
+            </span>
+          )}
+        </div>
+      )}
       <div className="flex min-h-0 flex-1 gap-2">
         <div className="min-w-0 flex-1">
           {ok === null ? (
-            <div className="flex h-full items-center justify-center text-ink-muted">
-              Import ticks (NormalizedTick: CSV, Parquet, Arrow or JSON) and, for the DOM ladder, level-2 book updates.
+            <div className="flex h-full flex-col items-center justify-center gap-1 text-center text-ink-muted">
+              <span className="text-[13px] font-medium text-ink">No trades to build a footprint from</span>
+              <span>Turn on Live for a crypto market, or import ticks (CSV, Parquet, Arrow or JSON) and, for the DOM ladder, level-2 book updates.</span>
             </div>
           ) : (
             <FootprintChart footprint={ok.fp} delta={ok.delta} profile={ok.profile} showZones={showZones} showProfile={showProfile} onPickTime={onTime} cursorMs={timeMs} />

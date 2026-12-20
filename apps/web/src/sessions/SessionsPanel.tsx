@@ -30,7 +30,12 @@ const describe = (t: SessionTemplate) =>
   `${t.start}–${t.end}${t.days > 0 ? ` (+${t.days}d)` : ''} ${t.time_zone === 'UTC' ? 'UTC' : t.time_zone.split('/').pop()?.replaceAll('_', ' ')} · opens ${describeDays(t.weekdays)}`;
 
 const time = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
-const price = (x: number | null) => (x === null ? '–' : formatPrice(x));
+const price = (x: number | null) => (x === null ? '—' : formatPrice(x));
+
+const CARD = 'flex min-w-0 flex-col gap-2.5 rounded-md border border-panel-edge p-3';
+const HEADING = 'text-[12px] font-semibold text-ink';
+const LABEL = 'flex min-w-0 flex-col gap-1 text-ink-muted';
+const FIELD = 'h-7 w-full rounded border border-panel-edge bg-panel px-1.5 text-ink';
 
 /**
  * The session template manager: which sessions shade the charts (built-in templates and the
@@ -83,221 +88,279 @@ export function SessionsPanel({ setup, onSetup, active, activeLabel, fired, onCl
   const history = active?.alerts ?? [];
 
   return (
-    <div data-testid="sessions-panel" className="grid h-full min-h-0 grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)_minmax(0,1fr)] gap-3 p-3 text-xs">
-      <section className="flex min-h-0 flex-col gap-2">
-        <h3 className="font-semibold text-ink">Session templates</h3>
-        <ul className="min-h-0 flex-1 space-y-1 overflow-auto pr-1">
-          {templates.map((t) => (
-            <li key={t.id} data-testid="session-template" data-id={t.id} className="flex items-center gap-2">
-              <input
-                type="checkbox"
-                data-testid={`session-shade-${t.id}`}
-                aria-label={`Shade ${t.name}`}
-                checked={setup.shaded.includes(t.id)}
-                onChange={(e) => toggleShade(t.id, e.target.checked)}
-              />
-              <input
-                type="color"
-                aria-label={`${t.name} colour`}
-                className="h-4 w-5 cursor-pointer border-0 bg-transparent p-0"
-                value={t.color.slice(0, 7)}
-                onChange={(e) => update({ colors: { ...setup.colors, [t.id]: e.target.value } })}
-              />
-              <span className="min-w-0 flex-1">
-                <span className="text-ink">{t.name}</span> <span className="text-ink-muted">{describe(t)}</span>
+    <div data-testid="sessions-panel" className="@container h-full min-h-0 overflow-y-auto text-xs">
+      <div className="grid gap-4 p-4 @3xl:grid-cols-2">
+        <div className="flex min-w-0 flex-col gap-4">
+          <section className={CARD}>
+            <h3 className={HEADING}>Session templates</h3>
+            <ul className="divide-y divide-panel-edge">
+              {templates.map((t) => (
+                <li key={t.id} data-testid="session-template" data-id={t.id} className="flex items-center gap-2.5 py-1.5">
+                  <input
+                    type="checkbox"
+                    data-testid={`session-shade-${t.id}`}
+                    aria-label={`Shade ${t.name}`}
+                    checked={setup.shaded.includes(t.id)}
+                    onChange={(e) => toggleShade(t.id, e.target.checked)}
+                  />
+                  <input
+                    type="color"
+                    aria-label={`${t.name} colour`}
+                    className="h-4 w-5 cursor-pointer border-0 bg-transparent p-0"
+                    value={t.color.slice(0, 7)}
+                    onChange={(e) => update({ colors: { ...setup.colors, [t.id]: e.target.value } })}
+                  />
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <span className="text-ink">{t.name}</span>
+                    <span className="text-[11px] text-ink-muted">{describe(t)}</span>
+                  </span>
+                  {!BUILT_IN.has(t.id) && (
+                    <button type="button" data-testid={`session-remove-${t.id}`} className="text-ink-muted hover:text-down" onClick={() => removeSession(t.id)}>
+                      Remove
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </section>
+
+          <section className={CARD}>
+            <h3 className={HEADING}>New session</h3>
+            <form data-testid="session-form" className="grid grid-cols-2 gap-x-3 gap-y-2.5" onSubmit={addSession}>
+              <label className={`${LABEL} col-span-2`}>
+                Name
+                <input
+                  data-testid="session-name"
+                  aria-label="Session name"
+                  placeholder="New York cash"
+                  className={FIELD}
+                  value={form.name}
+                  onChange={(e) => setForm({ ...form, name: e.target.value })}
+                />
+              </label>
+              <label className={LABEL}>
+                Opens
+                <input
+                  data-testid="session-start"
+                  aria-label="Opens"
+                  type="time"
+                  className={`${FIELD} tnum`}
+                  value={form.start}
+                  onChange={(e) => setForm({ ...form, start: e.target.value })}
+                />
+              </label>
+              <label className={LABEL}>
+                Closes
+                <input
+                  data-testid="session-end"
+                  aria-label="Closes"
+                  type="time"
+                  className={`${FIELD} tnum`}
+                  value={form.end}
+                  onChange={(e) => setForm({ ...form, end: e.target.value })}
+                />
+              </label>
+              <label className={`${LABEL} col-span-2`}>
+                Time zone
+                <select data-testid="session-zone" aria-label="Time zone" className={FIELD} value={form.timeZone} onChange={(e) => setForm({ ...form, timeZone: e.target.value })}>
+                  {ZONES.map((z) => (
+                    <option key={z} value={z}>
+                      {z}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <span className={`${LABEL} col-span-2`}>
+                Opens on
+                <span className="flex items-center gap-1" role="group" aria-label="Opens on">
+                  {WEEKDAYS.map((d, i) => {
+                    const on = form.weekdays.includes(i + 1);
+                    return (
+                      <button
+                        key={d}
+                        type="button"
+                        aria-pressed={on}
+                        className={`h-7 flex-1 rounded border ${on ? 'border-accent/50 bg-accent/15 text-accent' : 'border-panel-edge text-ink-muted hover:bg-panel-edge'}`}
+                        onClick={() => setForm({ ...form, weekdays: on ? form.weekdays.filter((x) => x !== i + 1) : [...form.weekdays, i + 1] })}
+                      >
+                        {d.slice(0, 2)}
+                      </button>
+                    );
+                  })}
+                </span>
               </span>
-              {!BUILT_IN.has(t.id) && (
-                <button type="button" data-testid={`session-remove-${t.id}`} className="text-ink-muted hover:text-down" onClick={() => removeSession(t.id)}>
-                  Remove
+              <div className="col-span-2 flex items-center gap-3">
+                <label className="flex items-center gap-2 text-ink-muted">
+                  Colour
+                  <input
+                    type="color"
+                    aria-label="New session colour"
+                    className="h-5 w-7 cursor-pointer border-0 bg-transparent p-0"
+                    value={form.color}
+                    onChange={(e) => setForm({ ...form, color: e.target.value })}
+                  />
+                </label>
+                <button type="submit" data-testid="session-add" className="ml-auto h-7 rounded-md bg-accent px-3 font-semibold text-[#0b1218] hover:bg-accent-strong">
+                  Add session
+                </button>
+              </div>
+              {formError !== null && (
+                <span data-testid="session-form-error" className="col-span-2 text-down">
+                  {formError}
+                </span>
+              )}
+            </form>
+          </section>
+        </div>
+
+        <div className="flex min-w-0 flex-col gap-4">
+          <section className={CARD}>
+            <h3 className={HEADING}>Session analytics</h3>
+            <label className="flex items-center gap-2 text-ink-muted">
+              Session
+              <select
+                data-testid="session-analytics"
+                className="rounded border border-panel-edge bg-panel px-1 py-0.5 text-ink"
+                value={setup.analytics ?? ''}
+                onChange={(e) => update({ analytics: e.target.value === '' ? null : e.target.value })}
+              >
+                <option value="">None</option>
+                {templates.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div className="flex flex-wrap items-center gap-3 text-ink-muted">
+              <label className="flex items-center gap-1">
+                σ bands
+                <input
+                  data-testid="session-bands"
+                  className="w-16 rounded border border-panel-edge bg-panel px-1 py-0.5 text-ink"
+                  value={bandsText}
+                  onChange={(e) => onBands(e.target.value)}
+                />
+              </label>
+              <label className="flex items-center gap-1">
+                IB minutes
+                <input
+                  data-testid="session-ib-minutes"
+                  type="number"
+                  min={1}
+                  max={1440}
+                  className="w-14 rounded border border-panel-edge bg-panel px-1 py-0.5 text-ink"
+                  value={setup.ibMinutes}
+                  onChange={(e) => update({ ibMinutes: Math.min(1440, Math.max(1, Math.round(Number(e.target.value) || 1))) })}
+                />
+              </label>
+              <label className="flex items-center gap-1">
+                Profile rows
+                <input
+                  type="number"
+                  min={4}
+                  max={200}
+                  className="w-14 rounded border border-panel-edge bg-panel px-1 py-0.5 text-ink"
+                  value={setup.profileRows}
+                  onChange={(e) => update({ profileRows: Math.min(200, Math.max(4, Math.round(Number(e.target.value) || 4))) })}
+                />
+              </label>
+            </div>
+            <div className="flex flex-wrap gap-3 text-ink-muted">
+              {(
+                [
+                  ['showVwap', 'VWAP'],
+                  ['showBands', 'Bands'],
+                  ['showIb', 'Initial balance'],
+                  ['showProfiles', 'Volume profiles'],
+                  ['showMarkers', 'Alert markers'],
+                ] as const
+              ).map(([key, label]) => (
+                <label key={key} className="flex items-center gap-1">
+                  <input type="checkbox" data-testid={`session-${key}`} checked={setup[key]} onChange={(e) => update({ [key]: e.target.checked })} />
+                  {label}
+                </label>
+              ))}
+            </div>
+            <div data-testid="session-summary" className="rounded border border-panel-edge p-2 text-ink-muted">
+              {active === null || activeLabel === null ? (
+                'No chart selected.'
+              ) : active.note !== null ? (
+                <span data-testid="session-note">{active.note}</span>
+              ) : active.summary === null ? (
+                setup.analytics === null ? (
+                  `Choose a session to anchor VWAP, bands, the initial balance and profiles on ${activeLabel}.`
+                ) : (
+                  'Loading the core…'
+                )
+              ) : (
+                <>
+                  <div className="text-ink">
+                    {active.summary.name} on {activeLabel}: {active.summary.sessions} sessions
+                  </div>
+                  <div>
+                    Last session VWAP{' '}
+                    <span data-testid="session-last-vwap" className="text-ink">
+                      {price(active.summary.lastVwap)}
+                    </span>
+                    {active.summary.lastIb !== null && (
+                      <>
+                        {' '}
+                        · IB <span className="text-ink">{price(active.summary.lastIb[0])}</span>–<span className="text-ink">{price(active.summary.lastIb[1])}</span>
+                      </>
+                    )}
+                  </div>
+                  <div>
+                    {active.scene.shading.length} shaded windows · {active.lines.length} lines · {active.scene.profiles.length} profiles · {active.scene.ib.length} IB ranges
+                  </div>
+                </>
+              )}
+            </div>
+          </section>
+
+          <section className={CARD}>
+            <h3 className={HEADING}>Session alerts</h3>
+            <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-ink-muted">
+              {EVENT_KINDS.map((kind) => (
+                <label key={kind} className="flex items-center gap-1">
+                  <input
+                    type="checkbox"
+                    data-testid={`session-alert-${kind}`}
+                    checked={setup.alerts.includes(kind)}
+                    onChange={(e) => update({ alerts: e.target.checked ? [...setup.alerts, kind] : setup.alerts.filter((k) => k !== kind) })}
+                  />
+                  {EVENT_LABELS[kind]}
+                </label>
+              ))}
+            </div>
+            <div className="flex items-center justify-between border-t border-panel-edge pt-1">
+              <span className="text-ink-muted">
+                Fired <span data-testid="session-fired-count">{fired.length}</span> · on this chart <span data-testid="session-history-count">{history.length}</span>
+              </span>
+              {fired.length > 0 && (
+                <button type="button" className="text-ink-muted hover:text-ink" onClick={onClearFired}>
+                  Clear
                 </button>
               )}
-            </li>
-          ))}
-        </ul>
-        <form data-testid="session-form" className="flex flex-wrap items-center gap-1 border-t border-panel-edge pt-2" onSubmit={addSession}>
-          <input
-            data-testid="session-name"
-            aria-label="Session name"
-            placeholder="New session"
-            className="w-28 rounded border border-panel-edge bg-panel px-1 py-0.5"
-            value={form.name}
-            onChange={(e) => setForm({ ...form, name: e.target.value })}
-          />
-          <input data-testid="session-start" aria-label="Opens" type="time" className="rounded border border-panel-edge bg-panel px-1 py-0.5" value={form.start} onChange={(e) => setForm({ ...form, start: e.target.value })} />
-          <span className="text-ink-muted">to</span>
-          <input data-testid="session-end" aria-label="Closes" type="time" className="rounded border border-panel-edge bg-panel px-1 py-0.5" value={form.end} onChange={(e) => setForm({ ...form, end: e.target.value })} />
-          <select data-testid="session-zone" aria-label="Time zone" className="rounded border border-panel-edge bg-panel px-1 py-0.5" value={form.timeZone} onChange={(e) => setForm({ ...form, timeZone: e.target.value })}>
-            {ZONES.map((z) => (
-              <option key={z} value={z}>
-                {z}
-              </option>
-            ))}
-          </select>
-          <span className="flex items-center gap-0.5" role="group" aria-label="Opens on">
-            {WEEKDAYS.map((d, i) => {
-              const on = form.weekdays.includes(i + 1);
-              return (
-                <button
-                  key={d}
-                  type="button"
-                  aria-pressed={on}
-                  className={`rounded px-1 ${on ? 'bg-accent/20 text-accent' : 'text-ink-muted hover:bg-panel-edge'}`}
-                  onClick={() => setForm({ ...form, weekdays: on ? form.weekdays.filter((x) => x !== i + 1) : [...form.weekdays, i + 1] })}
-                >
-                  {d.slice(0, 2)}
-                </button>
-              );
-            })}
-          </span>
-          <input type="color" aria-label="New session colour" className="h-4 w-5 cursor-pointer border-0 bg-transparent p-0" value={form.color} onChange={(e) => setForm({ ...form, color: e.target.value })} />
-          <button type="submit" data-testid="session-add" className="rounded border border-panel-edge px-2 py-0.5 hover:bg-panel-edge">
-            Add session
-          </button>
-          {formError !== null && (
-            <span data-testid="session-form-error" className="w-full text-down">
-              {formError}
-            </span>
-          )}
-        </form>
-      </section>
-
-      <section className="flex min-h-0 flex-col gap-2 overflow-auto">
-        <h3 className="font-semibold text-ink">Session analytics</h3>
-        <label className="flex items-center gap-2 text-ink-muted">
-          Session
-          <select
-            data-testid="session-analytics"
-            className="rounded border border-panel-edge bg-panel px-1 py-0.5 text-ink"
-            value={setup.analytics ?? ''}
-            onChange={(e) => update({ analytics: e.target.value === '' ? null : e.target.value })}
-          >
-            <option value="">None</option>
-            {templates.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <div className="flex flex-wrap items-center gap-3 text-ink-muted">
-          <label className="flex items-center gap-1">
-            σ bands
-            <input data-testid="session-bands" className="w-16 rounded border border-panel-edge bg-panel px-1 py-0.5 text-ink" value={bandsText} onChange={(e) => onBands(e.target.value)} />
-          </label>
-          <label className="flex items-center gap-1">
-            IB minutes
-            <input
-              data-testid="session-ib-minutes"
-              type="number"
-              min={1}
-              max={1440}
-              className="w-14 rounded border border-panel-edge bg-panel px-1 py-0.5 text-ink"
-              value={setup.ibMinutes}
-              onChange={(e) => update({ ibMinutes: Math.min(1440, Math.max(1, Math.round(Number(e.target.value) || 1))) })}
-            />
-          </label>
-          <label className="flex items-center gap-1">
-            Profile rows
-            <input
-              type="number"
-              min={4}
-              max={200}
-              className="w-14 rounded border border-panel-edge bg-panel px-1 py-0.5 text-ink"
-              value={setup.profileRows}
-              onChange={(e) => update({ profileRows: Math.min(200, Math.max(4, Math.round(Number(e.target.value) || 4))) })}
-            />
-          </label>
+            </div>
+            <ul data-testid="session-alert-log" className="max-h-64 space-y-0.5 overflow-auto">
+              {fired.map((a) => (
+                <li key={`${a.pane}:${a.series}:${a.key}`} data-testid="session-fired" className="text-ink">
+                  <span className="text-accent">●</span> {time(a.time)} {a.text}
+                </li>
+              ))}
+              {history
+                .slice(-100)
+                .reverse()
+                .map((a) => (
+                  <li key={a.key} data-testid="session-history" className="text-ink-muted">
+                    {time(a.time)} {a.text}
+                  </li>
+                ))}
+            </ul>
+          </section>
         </div>
-        <div className="flex flex-wrap gap-3 text-ink-muted">
-          {(
-            [
-              ['showVwap', 'VWAP'],
-              ['showBands', 'Bands'],
-              ['showIb', 'Initial balance'],
-              ['showProfiles', 'Volume profiles'],
-              ['showMarkers', 'Alert markers'],
-            ] as const
-          ).map(([key, label]) => (
-            <label key={key} className="flex items-center gap-1">
-              <input type="checkbox" data-testid={`session-${key}`} checked={setup[key]} onChange={(e) => update({ [key]: e.target.checked })} />
-              {label}
-            </label>
-          ))}
-        </div>
-        <div data-testid="session-summary" className="rounded border border-panel-edge p-2 text-ink-muted">
-          {active === null || activeLabel === null ? (
-            'No chart selected.'
-          ) : active.note !== null ? (
-            <span data-testid="session-note">{active.note}</span>
-          ) : active.summary === null ? (
-            setup.analytics === null ? (
-              `Choose a session to anchor VWAP, bands, the initial balance and profiles on ${activeLabel}.`
-            ) : (
-              'Loading the core…'
-            )
-          ) : (
-            <>
-              <div className="text-ink">
-                {active.summary.name} on {activeLabel}: {active.summary.sessions} sessions
-              </div>
-              <div>
-                Last session VWAP <span data-testid="session-last-vwap" className="text-ink">{price(active.summary.lastVwap)}</span>
-                {active.summary.lastIb !== null && (
-                  <>
-                    {' '}
-                    · IB <span className="text-ink">{price(active.summary.lastIb[0])}</span>–<span className="text-ink">{price(active.summary.lastIb[1])}</span>
-                  </>
-                )}
-              </div>
-              <div>
-                {active.scene.shading.length} shaded windows · {active.lines.length} lines · {active.scene.profiles.length} profiles · {active.scene.ib.length} IB ranges
-              </div>
-            </>
-          )}
-        </div>
-      </section>
-
-      <section className="flex min-h-0 flex-col gap-2">
-        <h3 className="font-semibold text-ink">Session alerts</h3>
-        <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-ink-muted">
-          {EVENT_KINDS.map((kind) => (
-            <label key={kind} className="flex items-center gap-1">
-              <input
-                type="checkbox"
-                data-testid={`session-alert-${kind}`}
-                checked={setup.alerts.includes(kind)}
-                onChange={(e) => update({ alerts: e.target.checked ? [...setup.alerts, kind] : setup.alerts.filter((k) => k !== kind) })}
-              />
-              {EVENT_LABELS[kind]}
-            </label>
-          ))}
-        </div>
-        <div className="flex items-center justify-between border-t border-panel-edge pt-1">
-          <span className="text-ink-muted">
-            Fired <span data-testid="session-fired-count">{fired.length}</span> · on this chart <span data-testid="session-history-count">{history.length}</span>
-          </span>
-          {fired.length > 0 && (
-            <button type="button" className="text-ink-muted hover:text-ink" onClick={onClearFired}>
-              Clear
-            </button>
-          )}
-        </div>
-        <ul data-testid="session-alert-log" className="min-h-0 flex-1 space-y-0.5 overflow-auto">
-          {fired.map((a) => (
-            <li key={`${a.pane}:${a.series}:${a.key}`} data-testid="session-fired" className="text-ink">
-              <span className="text-accent">●</span> {time(a.time)} {a.text}
-            </li>
-          ))}
-          {history
-            .slice(-100)
-            .reverse()
-            .map((a) => (
-              <li key={a.key} data-testid="session-history" className="text-ink-muted">
-                {time(a.time)} {a.text}
-              </li>
-            ))}
-        </ul>
-      </section>
+      </div>
     </div>
   );
 }

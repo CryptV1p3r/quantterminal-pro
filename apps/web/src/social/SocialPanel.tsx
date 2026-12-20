@@ -42,7 +42,7 @@ type Tab = (typeof TABS)[number]['id'];
 
 const REFRESH_MS = 5_000;
 
-const fmt = (v: number | null | undefined, digits = 2) => (v === null || v === undefined || !Number.isFinite(v) ? '–' : v.toFixed(digits));
+const fmt = (v: number | null | undefined, digits = 2) => (v === null || v === undefined || !Number.isFinite(v) ? '—' : v.toFixed(digits));
 const short = (hash: string) => `${hash.slice(0, 8)}…`;
 const when = (ms: number) => new Date(ms).toISOString().replace('T', ' ').slice(0, 19);
 
@@ -371,7 +371,7 @@ export function SocialPanel() {
                 Score {fmt(selected.score, 1)} from raw {fmt(selected.raw, 3)} × confidence {fmt(selected.confidence, 3)} × decay {fmt(selected.decay, 3)}
               </span>
               <span className="text-ink-muted">
-                {selected.calls} resolved of {selected.published} published · win rate {selected.win_rate === null ? '–' : `${(selected.win_rate * 100).toFixed(0)} %`} · total{' '}
+                {selected.calls} resolved of {selected.published} published · win rate {selected.win_rate === null ? '—' : `${(selected.win_rate * 100).toFixed(0)} %`} · total{' '}
                 {fmt(selected.total_r)} R · max drawdown {fmt(selected.max_drawdown_r)} R · inactive {fmt(selected.inactive_days, 1)} days
               </span>
             </div>

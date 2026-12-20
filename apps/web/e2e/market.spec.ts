@@ -174,7 +174,8 @@ test('macro calendar lists releases and marks them on every chart', async ({ pag
   await expect(page.getByTestId('calendar-import-note')).toHaveText('Imported 9 calendar rows from calendar.csv');
   await expect(page.getByTestId('calendar-event')).toHaveCount(9);
   // The +01:00 offset is honoured: 14:15 in Frankfurt is 13:15 UTC.
-  await expect(page.locator('[data-id="ecb-2024-12"] td').first()).toHaveText('2024-12-12 13:15');
+  await expect(page.locator('[data-id="ecb-2024-12"]')).toHaveAttribute('data-utc', '2024-12-12 13:15');
+  await expect(page.locator('[data-id="ecb-2024-12"] td').first()).toHaveText('13:15');
   await expect(page.locator('[data-id="nfp-2024-10"] td').last()).toHaveText('-101.00');
 
   await page.getByTestId('calendar-show').click();

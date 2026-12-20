@@ -111,7 +111,7 @@ describe('formats', () => {
     expect(formatPrice(0.0000214)).toBe('0.0000214');
     expect(formatPrice(0.021402)).toBe('0.021402');
     expect(formatPrice(0)).toBe('0');
-    expect(formatPrice(null)).toBe('–');
+    expect(formatPrice(null)).toBe('—');
   });
 
   it('prints dollar volumes compactly', () => {
@@ -119,7 +119,7 @@ describe('formats', () => {
     expect(formatUsd(456_700_000)).toBe('$457M');
     expect(formatUsd(12_300)).toBe('$12.3K');
     expect(formatUsd(950)).toBe('$950');
-    expect(formatUsd(null)).toBe('–');
+    expect(formatUsd(null)).toBe('—');
   });
 
   it('signs percentages', () => {
@@ -127,6 +127,6 @@ describe('formats', () => {
     expect(formatPct(-0.5)).toBe('−0.50%');
     expect(formatPct(-0.001)).toBe('0.00%');
     expect(formatPct(0.001161, 4)).toBe('+0.0012%');
-    expect(formatPct(null)).toBe('–');
+    expect(formatPct(null)).toBe('—');
   });
 });

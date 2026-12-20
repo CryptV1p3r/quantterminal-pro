@@ -82,13 +82,14 @@ export function IndicatorDialog({ open, onOpenChange, catalog, onChart, onAdd, o
       type="button"
       data-testid={`indicator-category-${id}`}
       aria-pressed={category === id}
-      className="flex h-8 w-full items-center justify-between rounded px-2.5 text-left text-[13px] text-ink-muted hover:bg-panel-hover hover:text-ink aria-pressed:bg-panel-hover aria-pressed:text-ink"
+      className="flex min-h-8 w-full items-center gap-3 rounded px-2.5 py-1.5 text-left text-[13px] leading-snug text-ink-muted hover:bg-panel-hover hover:text-ink aria-pressed:bg-panel-hover aria-pressed:text-ink"
       onClick={() => setCategory(id)}
     >
-      <span className="truncate">{label}</span>
-      <span className="tnum text-[11px] text-ink-faint">{count}</span>
+      <span className="min-w-0 flex-1">{label}</span>
+      <span className="tnum min-w-6 shrink-0 rounded bg-panel-edge/70 px-1.5 text-center text-[11px] leading-[18px] text-ink-faint">{count}</span>
     </button>
   );
+  const section = (label: string) => <p className="px-2.5 pt-3 pb-1 text-[10.5px] font-medium tracking-[0.08em] text-ink-faint uppercase first:pt-1">{label}</p>;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -111,10 +112,11 @@ export function IndicatorDialog({ open, onOpenChange, catalog, onChart, onAdd, o
           />
         </div>
         <div className="flex min-h-0 flex-1">
-          <nav aria-label="Categories" className="w-52 shrink-0 overflow-y-auto border-r border-panel-edge p-2">
+          <nav aria-label="Categories" className="w-[224px] shrink-0 overflow-y-auto border-r border-panel-edge p-2">
+            {section('Personal')}
             {tab('favorites', 'Favorites', favorites.length)}
+            {section('Built-in')}
             {tab('all', 'All indicators', catalog.length)}
-            <div className="mx-2 my-2 h-px bg-panel-edge" />
             {groups.map(([c, specs]) => tab(c, labelOf(c), specs.length))}
           </nav>
           <div role="list" aria-label="Indicators" className="min-w-0 flex-1 overflow-y-auto py-1">
