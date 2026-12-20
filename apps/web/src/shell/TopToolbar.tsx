@@ -92,6 +92,8 @@ interface TopToolbarProps {
   onTrade: () => void;
   /** The `⋯` menu. */
   dataMenu: ReactNode;
+  /** The OMS connection menu (sign-in, status and workstation-wide actions). */
+  account: ReactNode;
 }
 
 /**
@@ -270,10 +272,11 @@ export function TopToolbar(p: TopToolbarProps) {
       </Menu>
       {p.dataMenu}
       <Sep />
+      {p.account}
       <button
         type="button"
         data-testid="trade-button"
-        className="ml-0.5 h-8 rounded-full bg-accent px-4 text-[13px] font-semibold text-[#0b1218] hover:bg-accent-strong"
+        className="ml-1.5 h-8 rounded-full bg-accent px-4 text-[13px] font-semibold text-[#0b1218] hover:bg-accent-strong"
         onClick={p.onTrade}
       >
         Trade

@@ -6,6 +6,7 @@ import { type Browser, expect, type Page, test } from '@playwright/test';
 
 import { SCREENSHOT_DIR, swingDaily } from './fixtures.ts';
 import { type Oms, type OmsUser, ROOT, startOms } from './oms.ts';
+import { signInOms } from './shell.ts';
 
 /**
  * The creator marketplace and copy trading on a real OMS: a creator lists compiled WASM modules
@@ -51,9 +52,7 @@ async function marketplace(browser: Browser, who: OmsUser): Promise<Page> {
   await page.getByTestId('file-input').setInputFiles({ name: 'swing.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(BARS)) });
   await expect(page.getByTestId('status')).toContainText('1500 bars');
   await page.getByTestId('panel-market').click();
-  await page.getByTestId('market-oms-url').fill(oms.url);
-  await page.getByTestId('market-oms-token').fill(who.token);
-  await page.getByTestId('market-connect').click();
+  await signInOms(page, oms.url, who.token);
   await expect(page.getByTestId('market-key')).toHaveAttribute('data-key-id', /^[0-9a-f]{16}$/);
   return page;
 }
@@ -193,7 +192,7 @@ test('lists sandboxed modules with signed audits, runs them, copies a strategy a
   // strategy graduates to live.
   await oms.book(SYMBOL, [[110, 5]], [[110.5, 5]]);
   await expect.poll(async () => (await oms.request<{ terminal: boolean }>('GET', '/v1/brackets/lead-1', undefined, carol.token)).terminal).toBe(true);
-  await c.getByTestId('market-connect').click();
+  await c.getByTestId('market-refresh').click();
   await expect(c.getByTestId('market-promote')).toBeEnabled();
   await c.getByTestId('market-promote').click();
   await expect(c.getByTestId('market-stage')).toHaveText('live');

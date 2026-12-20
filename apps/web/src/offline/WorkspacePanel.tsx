@@ -8,9 +8,9 @@
 import { useEffect, useState } from 'react';
 
 import type { Collab } from '../collab/useCollab.ts';
-import type { OmsConnection } from '../screener/omsAlerts.ts';
+import { ConnectOms } from '../ui/ConnectOms.tsx';
 import { formatTime } from '../ui/format.ts';
-import { button, card, input, OmsFields } from '../ui/OmsFields.tsx';
+import { button, card, input } from '../ui/panelStyles.ts';
 import { initialOfflineState, watchOffline, type OfflineState } from '../pwa.ts';
 import type { OfflineWorkspaceState } from './useOfflineWorkspace.ts';
 import type { PaperBracket } from './workspace.ts';
@@ -18,8 +18,6 @@ import type { PaperBracket } from './workspace.ts';
 interface WorkspacePanelProps {
   offline: OfflineWorkspaceState;
   collab: Collab;
-  oms: OmsConnection;
-  onOms: (oms: OmsConnection) => void;
   /** The active chart's symbol and last close, to prefill the ticket. */
   symbol: string | null;
   lastPrice: number | null;
@@ -45,7 +43,7 @@ const OFFLINE_TEXT: Record<OfflineState, string> = {
 /** Rounds to the price's own precision. */
 const tidy = (x: number) => Number(x.toPrecision(8));
 
-export function WorkspacePanel({ offline, collab, oms, onOms, symbol, lastPrice, drawingCount, alertCount }: WorkspacePanelProps) {
+export function WorkspacePanel({ offline, collab, symbol, lastPrice, drawingCount, alertCount }: WorkspacePanelProps) {
   const [pwa, setPwa] = useState<OfflineState>(initialOfflineState);
   useEffect(() => watchOffline(setPwa), []);
   const me = collab.me;
@@ -106,133 +104,137 @@ export function WorkspacePanel({ offline, collab, oms, onOms, symbol, lastPrice,
   }
 
   return (
-    <div data-testid="workspace-panel" className="grid h-full grid-cols-[minmax(16rem,1fr)_minmax(18rem,1.2fr)_minmax(20rem,1.6fr)] gap-2 overflow-hidden p-2 text-xs">
-      <div className={`${card} overflow-auto`}>
-        <span className="font-semibold">Offline</span>
-        <span data-testid="pwa-state" data-state={pwa}>
-          App: {OFFLINE_TEXT[pwa]}
-        </span>
-        <span data-testid="network-state" data-online={offline.online} className={offline.online ? 'text-up' : 'text-down'}>
-          Network: {offline.online ? 'online' : 'offline'}
-        </span>
-        <span data-testid="workspace-sync" data-state={offline.sync} data-loaded={offline.loaded}>
-          Workspace{offline.workspace === null ? '' : ` (${offline.workspace.key})`}: {offline.loaded ? SYNC_TEXT[offline.sync] : 'opening…'}
-        </span>
-        <span className="text-ink-muted">
-          {drawingCount} drawings and {alertCount} browser alerts kept in the workspace; orders below queue in it.
-        </span>
-        <div className="flex flex-wrap items-center gap-1 border-t border-panel-edge pt-1.5">
-          <OmsFields oms={oms} onOms={onOms} testId="workspace" />
-          <button type="button" className={button} data-testid="workspace-connect" disabled={collab.busy} onClick={() => void collab.connect()}>
-            {me === null ? 'Sign in' : 'Refresh'}
-          </button>
-        </div>
-        {me !== null && <span data-testid="workspace-me">Signed in as {me.name}; the workspace syncs with your account.</span>}
-        {collab.error !== null && <span className="text-down">{collab.error}</span>}
-      </div>
-
-      <form
-        className={`${card} overflow-auto`}
-        onSubmit={(e) => {
-          e.preventDefault();
-          queue();
-        }}
-      >
-        <span className="font-semibold">Paper ticket {symbol === null ? '' : `· ${symbol}`}</span>
-        <label className="flex items-center gap-1">
-          <span className="w-16 text-ink-muted">Account</span>
-          <input data-testid="ticket-account" className={`${input} flex-1`} value={ticket.account} onChange={(e) => setTicket({ ...ticket, account: e.target.value })} list="ticket-accounts" />
-          <datalist id="ticket-accounts">
-            {me?.accounts.map((a) => (
-              <option key={a} value={a} />
-            ))}
-          </datalist>
-        </label>
-        <label className="flex items-center gap-1">
-          <span className="w-16 text-ink-muted">Venue</span>
-          <input data-testid="ticket-venue" className={`${input} flex-1`} value={ticket.venue} onChange={(e) => setTicket({ ...ticket, venue: e.target.value })} />
-        </label>
-        <span className="flex gap-1">
-          {(['BUY', 'SELL'] as const).map((side) => (
-            <button
-              key={side}
-              type="button"
-              data-testid={`ticket-${side.toLowerCase()}`}
-              aria-pressed={ticket.side === side}
-              className={`${button} flex-1 ${ticket.side === side ? (side === 'BUY' ? 'border-up text-up' : 'border-down text-down') : ''}`}
-              onClick={() => setTicket({ ...ticket, side })}
-            >
-              {side === 'BUY' ? 'Buy' : 'Sell'}
-            </button>
-          ))}
-          <select aria-label="Entry type" data-testid="ticket-type" className={input} value={ticket.entryType} onChange={(e) => setTicket({ ...ticket, entryType: e.target.value as 'MARKET' | 'LIMIT' })}>
-            <option value="LIMIT">Limit</option>
-            <option value="MARKET">Market</option>
-          </select>
-        </span>
-        {(
-          [
-            ['qty', 'Quantity'],
-            ['entry', 'Entry'],
-            ['stop', 'Stop'],
-            ['target', 'Target'],
-          ] as const
-        ).map(([field, label]) => (
-          <label key={field} className="flex items-center gap-1">
-            <span className="w-16 text-ink-muted">{label}</span>
-            <input
-              data-testid={`ticket-${field}`}
-              inputMode="decimal"
-              className={`${input} flex-1 tabular-nums`}
-              value={ticket[field]}
-              onChange={(e) => setTicket({ ...ticket, [field]: e.target.value })}
-            />
-          </label>
-        ))}
-        <button type="submit" className={button} data-testid="ticket-queue" disabled={!offline.loaded}>
-          {offline.sync === 'synced' ? 'Place paper bracket' : 'Queue paper bracket'}
-        </button>
-        {note !== null && (
-          <span data-testid="ticket-note" className="text-ink-muted">
-            {note}
+    <div data-testid="workspace-panel" className="@container h-full overflow-y-auto text-xs">
+      <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] gap-2 p-2 @6xl:h-full @6xl:grid-cols-[minmax(16rem,1fr)_minmax(18rem,1.2fr)_minmax(20rem,1.6fr)] @6xl:overflow-hidden">
+        <div className={`${card} @6xl:overflow-auto`}>
+          <span className="font-semibold">Offline</span>
+          <span data-testid="pwa-state" data-state={pwa}>
+            App: {OFFLINE_TEXT[pwa]}
           </span>
-        )}
-        <span className="text-ink-muted">Orders queued offline only ever go to simulated venues; a live venue is refused on reconnect.</span>
-      </form>
-
-      <div className={`${card} overflow-auto`}>
-        <span className="font-semibold">Queued orders</span>
-        <table className="w-full">
-          <thead>
-            <tr className="text-ink-muted">
-              <th className="text-left font-normal">Queued</th>
-              <th className="text-left font-normal">Order</th>
-              <th className="text-left font-normal">Status</th>
-            </tr>
-          </thead>
-          <tbody data-testid="queued-orders">
-            {offline.orders.map((o) => (
-              <tr key={o.id} data-testid="queued-order" data-status={o.result?.status ?? 'queued'} data-order-id={o.result?.order_id ?? ''} className="align-top">
-                <td className="pr-2 tabular-nums">{formatTime(o.queuedAt)}</td>
-                <td className="pr-2">
-                  {o.order.side} {o.order.qty} {o.order.symbol} @ {o.order.entry_type === 'MARKET' ? 'market' : o.order.entry_price} · {o.order.venue}/{o.order.account_id}
-                </td>
-                <td className={o.result === null ? 'text-ink-muted' : o.result.status === 'placed' ? 'text-up' : 'text-down'}>
-                  {o.result === null ? 'queued' : o.result.status}
-                  {o.result?.order_id != null ? ` · ${o.result.order_id}` : ''}
-                  {o.result?.reason != null ? ` · ${o.result.reason}` : ''}
-                </td>
-              </tr>
-            ))}
-            {offline.orders.length === 0 && (
-              <tr>
-                <td colSpan={3} className="text-ink-muted">
-                  No orders queued.
-                </td>
-              </tr>
+          <span data-testid="network-state" data-online={offline.online} className={offline.online ? 'text-up' : 'text-down'}>
+            Network: {offline.online ? 'online' : 'offline'}
+          </span>
+          <span data-testid="workspace-sync" data-state={offline.sync} data-loaded={offline.loaded}>
+            Workspace{offline.workspace === null ? '' : ` (${offline.workspace.key})`}: {offline.loaded ? SYNC_TEXT[offline.sync] : 'opening…'}
+          </span>
+          <span className="text-ink-muted">
+            {drawingCount} drawings and {alertCount} browser alerts kept in the workspace; orders below queue in it.
+          </span>
+          <div className="border-t border-panel-edge pt-1.5">
+            {me === null ? (
+              <ConnectOms panel="workspace">
+                Sign in to the OMS to sync this workspace with your account.
+              </ConnectOms>
+            ) : (
+              <span data-testid="workspace-me">Signed in as {me.name}; the workspace syncs with your account.</span>
             )}
-          </tbody>
-        </table>
+          </div>
+          {collab.error !== null && <span className="text-down">{collab.error}</span>}
+        </div>
+
+        <form
+          className={`${card} @6xl:overflow-auto`}
+          onSubmit={(e) => {
+            e.preventDefault();
+            queue();
+          }}
+        >
+          <span className="font-semibold">Paper ticket {symbol === null ? '' : `· ${symbol}`}</span>
+          <label className="flex items-center gap-1">
+            <span className="w-16 text-ink-muted">Account</span>
+            <input data-testid="ticket-account" className={`${input} flex-1`} value={ticket.account} onChange={(e) => setTicket({ ...ticket, account: e.target.value })} list="ticket-accounts" />
+            <datalist id="ticket-accounts">
+              {me?.accounts.map((a) => (
+                <option key={a} value={a} />
+              ))}
+            </datalist>
+          </label>
+          <label className="flex items-center gap-1">
+            <span className="w-16 text-ink-muted">Venue</span>
+            <input data-testid="ticket-venue" className={`${input} flex-1`} value={ticket.venue} onChange={(e) => setTicket({ ...ticket, venue: e.target.value })} />
+          </label>
+          <span className="flex gap-1">
+            {(['BUY', 'SELL'] as const).map((side) => (
+              <button
+                key={side}
+                type="button"
+                data-testid={`ticket-${side.toLowerCase()}`}
+                aria-pressed={ticket.side === side}
+                className={`${button} flex-1 ${ticket.side === side ? (side === 'BUY' ? 'border-up text-up' : 'border-down text-down') : ''}`}
+                onClick={() => setTicket({ ...ticket, side })}
+              >
+                {side === 'BUY' ? 'Buy' : 'Sell'}
+              </button>
+            ))}
+            <select aria-label="Entry type" data-testid="ticket-type" className={input} value={ticket.entryType} onChange={(e) => setTicket({ ...ticket, entryType: e.target.value as 'MARKET' | 'LIMIT' })}>
+              <option value="LIMIT">Limit</option>
+              <option value="MARKET">Market</option>
+            </select>
+          </span>
+          {(
+            [
+              ['qty', 'Quantity'],
+              ['entry', 'Entry'],
+              ['stop', 'Stop'],
+              ['target', 'Target'],
+            ] as const
+          ).map(([field, label]) => (
+            <label key={field} className="flex items-center gap-1">
+              <span className="w-16 text-ink-muted">{label}</span>
+              <input
+                data-testid={`ticket-${field}`}
+                inputMode="decimal"
+                className={`${input} flex-1 tabular-nums`}
+                value={ticket[field]}
+                onChange={(e) => setTicket({ ...ticket, [field]: e.target.value })}
+              />
+            </label>
+          ))}
+          <button type="submit" className={button} data-testid="ticket-queue" disabled={!offline.loaded}>
+            {offline.sync === 'synced' ? 'Place paper bracket' : 'Queue paper bracket'}
+          </button>
+          {note !== null && (
+            <span data-testid="ticket-note" className="text-ink-muted">
+              {note}
+            </span>
+          )}
+          <span className="text-ink-muted">Orders queued offline only ever go to simulated venues; a live venue is refused on reconnect.</span>
+        </form>
+
+        <div className={`${card} col-span-2 @6xl:col-span-1 @6xl:overflow-auto`}>
+          <span className="font-semibold">Queued orders</span>
+          <table className="w-full">
+            <thead>
+              <tr className="text-ink-muted">
+                <th className="text-left font-normal">Queued</th>
+                <th className="text-left font-normal">Order</th>
+                <th className="text-left font-normal">Status</th>
+              </tr>
+            </thead>
+            <tbody data-testid="queued-orders">
+              {offline.orders.map((o) => (
+                <tr key={o.id} data-testid="queued-order" data-status={o.result?.status ?? 'queued'} data-order-id={o.result?.order_id ?? ''} className="align-top">
+                  <td className="pr-2 tabular-nums">{formatTime(o.queuedAt)}</td>
+                  <td className="pr-2">
+                    {o.order.side} {o.order.qty} {o.order.symbol} @ {o.order.entry_type === 'MARKET' ? 'market' : o.order.entry_price} · {o.order.venue}/{o.order.account_id}
+                  </td>
+                  <td className={o.result === null ? 'text-ink-muted' : o.result.status === 'placed' ? 'text-up' : 'text-down'}>
+                    {o.result === null ? 'queued' : o.result.status}
+                    {o.result?.order_id != null ? ` · ${o.result.order_id}` : ''}
+                    {o.result?.reason != null ? ` · ${o.result.reason}` : ''}
+                  </td>
+                </tr>
+              ))}
+              {offline.orders.length === 0 && (
+                <tr>
+                  <td colSpan={3} className="text-ink-muted">
+                    No orders queued.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   );

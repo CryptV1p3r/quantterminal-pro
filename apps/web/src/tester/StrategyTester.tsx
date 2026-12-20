@@ -10,6 +10,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 
 import type { ChartMarker } from '../chart/ChartPane.tsx';
 import { toBarArrays } from '../indicators/series.ts';
+import { useOms } from '../oms/session.tsx';
+import { ConnectOms, useOmsReady } from '../ui/ConnectOms.tsx';
 import { LineChart } from '../ui/charts.tsx';
 import { formatNumber, formatPercent, formatTime } from '../ui/format.ts';
 import { TesterClient } from './client.ts';
@@ -87,8 +89,8 @@ export function StrategyTester({ target, onTrades }: StrategyTesterProps) {
   const [report, setReport] = useState<ValidationReport | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
   const [view, setView] = useState<'overview' | 'trades' | 'checks'>('overview');
-  const [omsUrl, setOmsUrl] = useState('http://127.0.0.1:8710');
-  const [omsToken, setOmsToken] = useState('');
+  const oms = useOms().session.connection;
+  const omsReady = useOmsReady();
   const [graduation, setGraduation] = useState<string | null>(null);
   const compileSeq = useRef(0);
 
@@ -168,9 +170,9 @@ export function StrategyTester({ target, onTrades }: StrategyTesterProps) {
     if (first === undefined) return;
     setGraduation('Submitting to the OMS…');
     try {
-      const response = await fetch(`${omsUrl.replace(/\/+$/, '')}/v1/strategies/graduations`, {
+      const response = await fetch(`${oms.url.replace(/\/+$/, '')}/v1/strategies/graduations`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...(omsToken === '' ? {} : { Authorization: `Bearer ${omsToken}` }) },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${oms.token}` },
         body: JSON.stringify({
           spec: compiled.spec,
           bars: {
@@ -279,19 +281,15 @@ export function StrategyTester({ target, onTrades }: StrategyTesterProps) {
         </div>
         <div className="flex flex-wrap items-center gap-2 border-t border-panel-edge pt-2">
           <span className="text-ink-muted">Graduate to live</span>
-          <input data-testid="tester-oms-url" aria-label="OMS address" className="w-48 rounded border border-panel-edge bg-panel px-2 py-0.5" value={omsUrl} onChange={(e) => setOmsUrl(e.target.value)} />
-          <input
-            aria-label="OMS bearer token"
-            type="password"
-            autoComplete="off"
-            placeholder="token (kept in memory only)"
-            className="w-48 rounded border border-panel-edge bg-panel px-2 py-0.5"
-            value={omsToken}
-            onChange={(e) => setOmsToken(e.target.value)}
-          />
-          <button type="button" data-testid="tester-graduate" className={button} disabled={compiled === null || bars.length < 2} onClick={graduate}>
-            Submit to OMS lock
-          </button>
+          {omsReady ? (
+            <button type="button" data-testid="tester-graduate" className={button} disabled={compiled === null || bars.length < 2} onClick={graduate}>
+              Submit to OMS lock
+            </button>
+          ) : (
+            <ConnectOms panel="tester" className="py-1.5">
+              Sign in to the OMS to submit this strategy to the graduation lock.
+            </ConnectOms>
+          )}
           {graduation !== null && <span data-testid="tester-graduation">{graduation}</span>}
         </div>
       </div>

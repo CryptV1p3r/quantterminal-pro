@@ -25,7 +25,6 @@ import {
   replyToThread,
   resolveThread,
   setMember,
-  whoAmI,
   type CommentThread,
   type Me,
   type Role,
@@ -40,6 +39,8 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 
 export interface CollabArgs {
   oms: OmsConnection;
+  /** The user the shared OMS session signed in as (`null` signed out: rooms are left and cleared). */
+  me: Me | null;
   hub: SyncHub;
   drawings: readonly Drawing[];
   panes: readonly PaneState[];
@@ -64,7 +65,6 @@ export interface Collab {
   pickMode: boolean;
   pendingPin: Anchor | null;
   huddle: Huddle | null;
-  connect(): Promise<void>;
   refresh(): Promise<void>;
   create(name: string): Promise<void>;
   join(room: Room, paneId: string): void;
@@ -90,8 +90,7 @@ export interface Collab {
   stopHuddle(): void;
 }
 
-export function useCollab({ oms, hub, drawings, panes, dispatch, timeframes }: CollabArgs): Collab {
-  const [me, setMe] = useState<Me | null>(null);
+export function useCollab({ oms, me, hub, drawings, panes, dispatch, timeframes }: CollabArgs): Collab {
   const [rooms, setRooms] = useState<readonly Room[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -119,14 +118,6 @@ export function useCollab({ oms, hub, drawings, panes, dispatch, timeframes }: C
   }, []);
 
   const refresh = useCallback(() => run(async () => setRooms(await listRooms(oms))), [run, oms]);
-  const connect = useCallback(
-    () =>
-      run(async () => {
-        setMe(await whoAmI(oms));
-        setRooms(await listRooms(oms));
-      }),
-    [run, oms],
-  );
 
   /** Ids of each room's drawings in the local state, to drop them on leaving. */
   const roomDrawingIds = useRef(new Map<string, string[]>());
@@ -162,6 +153,18 @@ export function useCollab({ oms, hub, drawings, panes, dispatch, timeframes }: C
     setPendingPin(null);
     setSelectedThread(null);
   }, [dispatch]);
+
+  // Rooms follow the shared OMS sign-in: listed once signed in, left and cleared on sign-out.
+  const userId = me?.user_id ?? null;
+  useEffect(() => {
+    if (userId === null) {
+      leave();
+      setRooms([]);
+      setError(null);
+      return;
+    }
+    void refresh();
+  }, [userId, oms.url, oms.token]);
 
   const join = useCallback(
     (room: Room, paneId: string) => {
@@ -313,7 +316,6 @@ export function useCollab({ oms, hub, drawings, panes, dispatch, timeframes }: C
     pickMode,
     pendingPin,
     huddle,
-    connect,
     refresh,
     create: (name) =>
       run(async () => {

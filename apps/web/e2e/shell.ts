@@ -142,3 +142,36 @@ export async function resizePanel(page: Page, dx: number): Promise<void> {
   await page.mouse.move(x + dx, y, { steps: 4 });
   await page.mouse.up();
 }
+
+/**
+ * Signs in to the OMS from the top bar's OMS menu, the workstation's one sign-in: every
+ * server-backed panel (paper ticket, alerts, risk, rooms, ledger, marketplace, workspace) uses it.
+ */
+export async function signInOms(page: Page, url: string, token: string): Promise<void> {
+  const menu = page.getByTestId('oms-menu');
+  await menu.click();
+  await page.getByTestId('oms-url').fill(url);
+  await page.getByTestId('oms-token').fill(token);
+  await page.getByTestId('oms-sign-in').click();
+  await expect(menu).toHaveAttribute('data-status', 'connected');
+  await expect(page.getByTestId('oms-panel')).toBeHidden();
+}
+
+/**
+ * Answers the OMS's sign-in requests (`/v1/me`, `/health`) for specs that mock the OMS with
+ * `page.route` instead of starting one.
+ */
+export async function mockOmsSignIn(page: Page, url = 'http://127.0.0.1:8710', name = 'tester'): Promise<void> {
+  const cors = { 'Access-Control-Allow-Origin': '*' };
+  await page.route(`${url}/v1/me`, (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', headers: cors, body: JSON.stringify({ user_id: 'u-test', name, admin: true, accounts: [] }) }),
+  );
+  await page.route(`${url}/health`, (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      headers: cors,
+      body: JSON.stringify({ status: 'ok', version: 'test', venues: ['paper'], simulated_venues: ['paper'], active_brackets: 0, journal_mode: 'wal' }),
+    }),
+  );
+}

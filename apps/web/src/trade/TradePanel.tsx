@@ -1,9 +1,10 @@
 import { RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
-import { OmsError, omsRequest, type OmsConnection } from '../screener/omsAlerts.ts';
+import { useOms } from '../oms/session.tsx';
+import { OmsError, omsRequest } from '../screener/omsAlerts.ts';
 import { cn } from '../ui/cn.ts';
-import { OmsFields } from '../ui/OmsFields.tsx';
+import { ConnectOms, useOmsReady } from '../ui/ConnectOms.tsx';
 
 /** A bracket as `GET /v1/brackets` lists it. */
 export interface BracketRow {
@@ -70,8 +71,6 @@ export function defaultExits(side: 'BUY' | 'SELL', price: number): { target: num
 }
 
 interface TradePanelProps {
-  oms: OmsConnection;
-  onOms: (oms: OmsConnection) => void;
   instrument: string | null;
   lastPrice: number | null;
   draft: TicketDraft | null;
@@ -83,9 +82,10 @@ const label = 'flex flex-col gap-1 text-[11px] text-ink-faint';
 /**
  * Broker and paper OMS: a bracket ticket (entry, one take-profit, a stop) sent to the
  * server-side OMS, with a cost preview, the account's active brackets (cancel, flatten) and
- * its positions. Paper venues by default; the token lives in React state only.
+ * its positions. Paper venues by default; the OMS sign-in is the top bar's (token in React state only).
  */
-export function TradePanel({ oms, onOms, instrument, lastPrice, draft }: TradePanelProps) {
+export function TradePanel({ instrument, lastPrice, draft }: TradePanelProps) {
+  const oms = useOms().session.connection;
   const [account, setAccount] = useState('paper');
   const [venue, setVenue] = useState('paper');
   const [symbol, setSymbol] = useState(() => executionSymbol(instrument));
@@ -117,7 +117,7 @@ export function TradePanel({ oms, onOms, instrument, lastPrice, draft }: TradePa
     setPreview(null);
   }, [draft]);
 
-  const connected = oms.token !== '';
+  const connected = useOmsReady();
   const refresh = useCallback(async () => {
     if (!connected) return;
     try {
@@ -196,9 +196,7 @@ export function TradePanel({ oms, onOms, instrument, lastPrice, draft }: TradePa
           });
         }}
       >
-        <div className="flex flex-wrap items-center gap-1.5 [&_input]:h-7 [&_input]:text-[12px]">
-          <OmsFields oms={oms} onOms={onOms} testId="trade" />
-        </div>
+        {!connected && <ConnectOms panel="trade">Sign in to the OMS to preview and place brackets.</ConnectOms>}
         <div className="grid grid-cols-3 gap-2">
           <label className={label}>
             Account
@@ -295,7 +293,7 @@ export function TradePanel({ oms, onOms, instrument, lastPrice, draft }: TradePa
             type="submit"
             data-testid="trade-submit"
             disabled={!connected || busy || problem !== null}
-            title={!connected ? 'Enter the OMS token first' : (problem ?? '')}
+            title={!connected ? 'Connect the OMS first' : (problem ?? '')}
             className={cn('h-8 flex-1 rounded-md font-semibold disabled:opacity-40', side === 'BUY' ? 'bg-up text-[#06120f] hover:brightness-110' : 'bg-down text-[#170707] hover:brightness-110')}
           >
             {side === 'BUY' ? 'Buy' : 'Sell'} {qty} {symbol}
@@ -314,7 +312,7 @@ export function TradePanel({ oms, onOms, instrument, lastPrice, draft }: TradePa
           </dl>
         )}
         <p data-testid="trade-message" className={cn('min-h-4 text-[11.5px]', message?.tone === 'error' ? 'text-down' : 'text-ink-muted')}>
-          {message?.text ?? (connected ? (problem ?? '') : 'Enter the OMS token to trade on the paper venue.')}
+          {message?.text ?? (connected ? (problem ?? '') : null)}
         </p>
       </form>
       <div className="flex min-h-0 min-w-0 flex-col">
@@ -345,7 +343,7 @@ export function TradePanel({ oms, onOms, instrument, lastPrice, draft }: TradePa
               {brackets.length === 0 && (
                 <tr>
                   <td colSpan={9} className="px-3 py-4 text-ink-muted">
-                    {connected ? 'No active brackets on this account.' : 'Connect to the OMS to see brackets and positions.'}
+                    {connected ? 'No active brackets on this account.' : 'Brackets and positions appear once the OMS is connected.'}
                   </td>
                 </tr>
               )}

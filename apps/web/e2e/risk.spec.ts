@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 
 import { SCREENSHOT_DIR } from './fixtures.ts';
+import { mockOmsSignIn, signInOms } from './shell.ts';
 
 const ROOT = join(import.meta.dirname, '..', '..', '..');
 
@@ -96,7 +97,8 @@ test('risk cockpit reproduces the reference report from OMS positions and stress
   await expect(page.getByTestId('risk-factor-BTC')).toHaveValue('BTCUSDT@binance');
 
   // Holdings come from the OMS; TLT becomes a bond with duration and convexity.
-  await page.getByLabel('OMS URL').fill(OMS);
+  await mockOmsSignIn(page, OMS);
+  await signInOms(page, OMS, 'risk-token');
   await page.getByTestId('risk-load-positions').click();
   await expect(page.getByTestId('risk-note')).toContainText('Loaded 5 positions from paper');
   await expect(page.getByTestId('risk-holding')).toHaveCount(5);

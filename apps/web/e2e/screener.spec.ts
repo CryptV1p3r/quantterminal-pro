@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 import { SCREENSHOT_DIR, rng } from './fixtures.ts';
-import { activeSymbol } from './shell.ts';
+import { activeSymbol, mockOmsSignIn, signInOms } from './shell.ts';
 
 const DAY = 86_400_000;
 const LAST_DAY = Date.UTC(2026, 11, 8);
@@ -195,7 +195,8 @@ test('plain-English screens compile to DuckDB scans across asset classes and bec
       body: route.request().url().includes('after=') ? '[]' : JSON.stringify([{ seq: 1, alert_id: 'a1', name: 'Capitulation coins', query: QUERY, kind: 'triggered', ts: Date.now(), matches: 50, entered: order.slice(0, 3).map((symbol) => ({ symbol, venue: 'binance' })), entered_count: 50, left: [], left_count: 0, elapsed_ms: 4.2, error: null, webhook: { status: 200, attempts: 1 } }]),
     }),
   );
-  await page.getByTestId('screener-oms-token').fill('test-token');
+  await mockOmsSignIn(page);
+  await signInOms(page, 'http://127.0.0.1:8710', 'test-token');
   await page.getByTestId('screener-alert-name').fill('Capitulation coins');
   await page.getByTestId('screener-alert-webhook').check();
   await page.getByTestId('screener-alert-oms').click();

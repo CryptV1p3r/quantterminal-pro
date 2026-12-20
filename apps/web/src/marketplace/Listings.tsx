@@ -7,7 +7,7 @@
 import { useEffect, useMemo, useState } from 'react';
 
 import { verifyEnvelope } from '../oms/attest.ts';
-import { button, input } from '../ui/OmsFields.tsx';
+import { button, input } from '../ui/panelStyles.ts';
 import {
   delist,
   entitlements as fetchEntitlements,

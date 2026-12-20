@@ -2,7 +2,7 @@ import { type Browser, expect, type Locator, type Page, test } from '@playwright
 
 import { SCREENSHOT_DIR, walk } from './fixtures.ts';
 import { type Oms, type OmsUser, startOms } from './oms.ts';
-import { pickTool } from './shell.ts';
+import { pickTool, signInOms } from './shell.ts';
 
 /**
  * Two people in one chart room on a real OMS: presence and shared cursors, co-drawing with
@@ -35,9 +35,8 @@ async function desk(browser: Browser, who: OmsUser): Promise<Page> {
   await page.getByTestId('file-input').setInputFiles({ name: 'btc.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(BARS)) });
   await expect(page.getByTestId('status')).toContainText('300 bars');
   await page.getByTestId('panel-collab').click();
-  await page.getByTestId('collab-oms-url').fill(oms.url);
-  await page.getByTestId('collab-oms-token').fill(who.token);
-  await page.getByTestId('collab-connect').click();
+  await expect(page.getByTestId('collab-connect-oms')).toBeVisible();
+  await signInOms(page, oms.url, who.token);
   await expect(page.getByTestId('collab-me')).toContainText(`Signed in as ${who.name}`);
   return page;
 }
@@ -100,7 +99,7 @@ test('shares a chart room: cursors, co-drawing with roles, pinned comments and a
   await a.getByTestId('collab-invite').click();
   await expect(a.locator(`[data-testid="collab-member"][data-user="${bob.id}"]`)).toHaveAttribute('data-role', 'view');
 
-  await b.getByTestId('collab-connect').click();
+  await b.getByTestId('collab-refresh').click();
   await expect(b.getByTestId('collab-room')).toHaveCount(1);
   await expect(b.getByTestId('collab-room')).toContainText('you viewer');
   await b.getByTestId('collab-join').click();
