@@ -217,6 +217,31 @@ export function mergeBars(existing: readonly NormalizedBar[], incoming: readonly
   return [...byOpen.values()].sort((a, b) => a.ts_open - b.ts_open);
 }
 
+/** Missing buckets between two bars a series holds: none exist strictly between the two opens. */
+export interface BarHole {
+  /** Open of the bar before the hole. */
+  afterOpenMs: number;
+  /** Open of the bar after it. */
+  beforeOpenMs: number;
+  /** Buckets missing. */
+  missing: number;
+}
+
+/**
+ * The newest hole in a sorted series: two neighbouring bars more than one bucket apart. Crypto
+ * venues trade around the clock, so a hole means bars the series never fetched, such as cached
+ * lake bars that end hours before the first REST page starts.
+ */
+export function newestHole(bars: readonly NormalizedBar[], timeframe: string): BarHole | null {
+  for (let i = bars.length - 1; i > 0; i -= 1) {
+    const before = (bars[i] as NormalizedBar).ts_open;
+    const after = (bars[i - 1] as NormalizedBar).ts_open;
+    const next = nextBucketOpen(timeframe, after);
+    if (before > next) return { afterOpenMs: after, beforeOpenMs: before, missing: bucketsBetween(timeframe, next, before) };
+  }
+  return null;
+}
+
 function dedupeSorted(bars: readonly NormalizedBar[]): NormalizedBar[] {
   const byOpen = new Map<number, NormalizedBar>();
   for (const b of bars) byOpen.set(b.ts_open, b);

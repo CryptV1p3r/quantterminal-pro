@@ -13,17 +13,20 @@
  *   the backfill and the subscription, or a Hyperliquid bucket finalized on roll) are confirmed
  *   from REST too.
  * - `loadOlder` pages backward through REST history when the chart scrolls past its first bar.
+ * - `stitch` fills a hole between bars the caller already holds and the first REST page (cached
+ *   lake bars from an earlier session end hours before the newest 1,000 bars start).
  * - Latency: Binance events carry their server time and the hub measures the server clock
  *   (`/api/v3/time`), so it reports the smoothed age of trade events on arrival; Hyperliquid
  *   publishes no server clock, so it reports the ping round trip.
  */
 
-import { BinanceHistory, fillGap, HyperliquidHistory, RateLimitedError, type HistorySource } from './backfill.ts';
+import { BinanceHistory, fillGap, HyperliquidHistory, mergeBars, RateLimitedError, type HistorySource } from './backfill.ts';
 import { binanceStreams, type BinanceTradeStream } from './binance.ts';
 import { BookState } from './book.ts';
 import { CandleBuilder, type BarUpdate } from './candles.ts';
 import { binanceProtocol, ConnectionPool, hyperliquidProtocol, systemTimers, type ConnectionState, type ConnectionStatus, type SocketFactory, type Timers, type VenueProtocol } from './connection.ts';
 import { hyperliquidStreams } from './hyperliquid.ts';
+import { nextBucketOpen } from './timeframes.ts';
 import { LIVE_VENUES, type BookLevel, type BookRow, type LiveEvent, type LiveTrade, type LiveVenue } from './types.ts';
 import type { NormalizedBar } from '../primitives.ts';
 
@@ -349,6 +352,34 @@ export class LiveHub {
     s.oldest = (bars[0] as NormalizedBar).ts_open;
     this.events.history?.(key, { reason: 'older', bars, forming: null });
     return bars.length;
+  }
+
+  /**
+   * Fetches the bars between two the caller holds, opening after `afterOpenMs` and before
+   * `beforeOpenMs`, paging forward at most `maxGapPages` pages; resolves to the bars added. A
+   * venue that no longer serves the range (Hyperliquid keeps its newest 5,000 candles per
+   * interval) adds none, and the hole stays.
+   */
+  async stitch(key: string, afterOpenMs: number, beforeOpenMs: number): Promise<number> {
+    const s = this.series.get(key);
+    if (s === undefined || s.initial !== 'done' || beforeOpenMs <= afterOpenMs) return 0;
+    const source = this.sources[s.venue];
+    let added: NormalizedBar[] = [];
+    let start = nextBucketOpen(s.timeframe, afterOpenMs);
+    for (let pages = 0; pages < this.maxGapPages && start < beforeOpenMs; pages += 1) {
+      const from = start;
+      const page = await this.withRetry(s.venue, () => source.from(s.symbol, s.timeframe, from, source.pageLimit));
+      if (this.series.get(key) !== s) return 0;
+      added = mergeBars(
+        added,
+        page.bars.filter((b) => b.ts_open > afterOpenMs && b.ts_open < beforeOpenMs && b.ts_open !== page.forming),
+      );
+      const last = page.bars.at(-1);
+      if (last === undefined || page.bars.length < source.pageLimit) break;
+      start = nextBucketOpen(s.timeframe, last.ts_open);
+    }
+    if (added.length > 0) this.events.history?.(key, { reason: 'gap', bars: added, forming: null });
+    return added.length;
   }
 
   private onOpened(venue: LiveVenue, gapSinceMs: number | null): void {
