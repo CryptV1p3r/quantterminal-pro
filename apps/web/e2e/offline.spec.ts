@@ -6,7 +6,7 @@ import { type Browser, chromium, expect, type Page, test } from '@playwright/tes
 
 import { SCREENSHOT_DIR, swingDaily } from './fixtures.ts';
 import { type Oms, type OmsUser, startOms } from './oms.ts';
-import { openPanel, pickTool, setIndicators } from './shell.ts';
+import { openPanel, pickTool, setIndicators, signInOms } from './shell.ts';
 
 /**
  * Offline-first workstation: the production build's service worker caches the app, so with the
@@ -127,9 +127,7 @@ async function device(browser: Browser): Promise<Page> {
   await expect(page.getByTestId('lake-status')).toContainText('Lake:', { timeout: 60_000 });
   await loadBars(page);
   await page.getByTestId('panel-workspace').click();
-  await page.getByTestId('workspace-oms-url').fill(oms.url);
-  await page.getByTestId('workspace-oms-token').fill(erin.token);
-  await page.getByTestId('workspace-connect').click();
+  await signInOms(page, oms.url, erin.token);
   await expect(page.getByTestId('workspace-me')).toContainText('Signed in as erin');
   await expect(page.getByTestId('workspace-sync')).toHaveAttribute('data-state', 'synced', { timeout: 30_000 });
   return page;

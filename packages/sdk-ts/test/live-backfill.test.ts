@@ -1,7 +1,7 @@
 /** REST history: requests, server-clock windows, rate limits, merging and gap fills. */
 
 import { describe, expect, it } from 'vitest';
-import { BinanceHistory, fillGap, HttpError, HyperliquidHistory, mergeBars, RateLimitedError, type FetchLike, type HistorySource, type TimedPage } from '../src/live/backfill.ts';
+import { BinanceHistory, CLOCK_SAMPLES, fillGap, HttpError, HyperliquidHistory, mergeBars, RateLimitedError, type FetchLike, type HistorySource, type TimedPage } from '../src/live/backfill.ts';
 import type { NormalizedBar } from '../src/primitives.ts';
 import { fixtureJson } from './live-helpers.ts';
 
@@ -33,16 +33,37 @@ describe('Binance REST history', () => {
     };
     const source = new BinanceHistory({ fetch: fetcher, clock });
     await source.syncClock();
+    expect(urls).toEqual(Array.from({ length: CLOCK_SAMPLES }, () => 'https://data-api.binance.vision/api/v3/time'));
     expect(source.clockOffsetMs).toBe(250);
     expect(source.clockErrorMs).toBe(50);
     const sent = clock.t;
     const page = await source.latest('BTCUSDT', '1m', 30);
-    expect(urls[1]).toBe('https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1m&limit=30');
+    expect(urls.at(-1)).toBe('https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1m&limit=30');
     expect(page.window).toEqual({ fromMs: sent + 250 - 50, toMs: sent + 100 + 250 + 50 });
     await source.before('BTCUSDT', '1m', 1_000_000);
-    expect(urls[2]).toContain('endTime=999999');
+    expect(urls.at(-1)).toContain('endTime=999999');
     await source.from('BTCUSDT', '1m', 2_000_000, 500);
-    expect(urls[3]).toContain('limit=500&startTime=2000000');
+    expect(urls.at(-1)).toContain('limit=500&startTime=2000000');
+  });
+
+  it('keeps the clock sample with the shortest round trip', async () => {
+    // The local clock runs 250 ms behind the server. The cold first request spends 700 ms on
+    // DNS, TCP and TLS before the server stamps its time 50 ms before the answer arrives; a
+    // single sample would read the offset as 250 + 350 = 600 ms and every trade 350 ms late.
+    const clock = new Clock();
+    const trips = [800, 120, 90, 140];
+    let call = 0;
+    const fetcher: FetchLike = () => {
+      const trip = trips[call] ?? 100;
+      call += 1;
+      clock.t += trip;
+      return Promise.resolve(response({ serverTime: clock.t - (call === 1 ? 50 : trip / 2) + 250 }));
+    };
+    const source = new BinanceHistory({ fetch: fetcher, clock });
+    await source.syncClock();
+    expect(call).toBe(CLOCK_SAMPLES);
+    expect(source.clockOffsetMs).toBe(250);
+    expect(source.clockErrorMs).toBe(45);
   });
 
   it('reports rate limits with Retry-After and other HTTP errors', async () => {

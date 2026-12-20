@@ -7,7 +7,7 @@
 import { useState } from 'react';
 
 import { sha256Hex } from '@quantterminal/sdk/certificates';
-import { button, input } from '../ui/OmsFields.tsx';
+import { button, input } from '../ui/panelStyles.ts';
 import { createListing, moduleBase64, type Listing, type PricingModel } from './api.ts';
 import { Labeled, type MarketContext } from './shared.tsx';
 

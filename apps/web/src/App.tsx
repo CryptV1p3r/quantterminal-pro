@@ -31,7 +31,7 @@ import type { Command } from './palette/commands.ts';
 import { tradesByBar, type RecordedTrade, type ReplaySnapshot } from './replay/engine.ts';
 import { ReplayPanel } from './replay/ReplayPanel.tsx';
 import { eventText, type LocalAlertEvent } from './screener/alerts.ts';
-import type { OmsConnection } from './screener/omsAlerts.ts';
+import { OmsProvider, useOmsSession } from './oms/session.tsx';
 import { AgentPanel } from './agent/AgentPanel.tsx';
 import { CollabPanel } from './collab/CollabPanel.tsx';
 import { useCollab } from './collab/useCollab.ts';
@@ -66,6 +66,7 @@ import { MODULES, RightDock, type ModuleId } from './shell/RightDock.tsx';
 import { SymbolInspector } from './shell/SymbolInspector.tsx';
 import { SymbolSearch } from './shell/SymbolSearch.tsx';
 import { TabStrip } from './shell/TabStrip.tsx';
+import { AccountMenu } from './shell/AccountMenu.tsx';
 import { TopToolbar } from './shell/TopToolbar.tsx';
 import { Watchlist, describe } from './shell/Watchlist.tsx';
 import { SocialPanel } from './social/SocialPanel.tsx';
@@ -320,7 +321,10 @@ export function App() {
   const [sessionSetup, setSessionSetup] = useState<SessionSetup>(loadSessionSetup);
   const [firedAlerts, setFiredAlerts] = useState<FiredAlert[]>([]);
   const [alertToast, setAlertToast] = useState<{ text: string; panel: ModuleId; key: string } | null>(null);
-  const [screenerOms, setScreenerOms] = useState<OmsConnection>({ url: 'http://127.0.0.1:8710', token: '' });
+  // The one OMS sign-in every server-backed panel shares (the top bar's OMS menu).
+  const omsSession = useOmsSession();
+  const [omsMenuOpen, setOmsMenuOpen] = useState(false);
+  const openOmsMenu = useCallback(() => setOmsMenuOpen(true), []);
   const alertTracker = useRef(new AlertTracker());
   const mobile = useMobile();
   const trackedSetup = useRef(sessionSetup);
@@ -568,9 +572,9 @@ export function App() {
   );
 
   const timeframesOf = useCallback((instrument: string) => seriesCatalog.timeframes(instrument), [seriesCatalog]);
-  const collab = useCollab({ oms: screenerOms, hub, drawings: workspace.drawings, panes, dispatch, timeframes: timeframesOf });
+  const collab = useCollab({ oms: omsSession.connection, me: omsSession.me, hub, drawings: workspace.drawings, panes, dispatch, timeframes: timeframesOf });
   const { roomFor, canEdit } = collab;
-  const offline = useOfflineWorkspace({ drawings: workspace.drawings, dispatch, oms: screenerOms, me: collab.me });
+  const offline = useOfflineWorkspace({ drawings: workspace.drawings, dispatch, oms: omsSession.connection, me: omsSession.me });
   const screenerAlerts = useScreenerAlerts(openedLake?.engine ?? null, core.status === 'ready', onScreenerEvent, offline.loaded ? (offline.workspace?.alerts ?? null) : null);
 
   const createDrawing = useCallback(
@@ -802,6 +806,7 @@ export function App() {
       : liveVenueStatus !== undefined
         ? `${VENUE_LABELS[liveControls.venue]}: ${liveVenueStatus.connections} connection(s), ${liveVenueStatus.streams} streams, ${liveVenueStatus.reconnects} reconnects`
         : '');
+  const liveLatency = liveControls.streaming && badge === 'live' ? (liveVenueStatus?.latencyMs ?? null) : null;
   const toggleLive = () => {
     if (liveSettings.enabled) {
       setLiveSettings({ ...liveSettings, enabled: false });
@@ -957,7 +962,8 @@ export function App() {
 
   if (mobile) {
     return (
-      <MobileWorkstation
+      <OmsProvider session={omsSession} openMenu={openOmsMenu}>
+        <MobileWorkstation
         series={allSeries}
         catalog={indicatorSpecs}
         indicatorsFor={(bars, ids) => (indicatorSpecs === null ? [] : computeIndicators(indicatorSpecs, bars, ids).indicators)}
@@ -965,9 +971,8 @@ export function App() {
         onFile={onFile}
         status={active ? `${allSeries.length} series · ${lakeState.status === 'ready' && lakeState.persistent ? 'saved on this device' : 'in memory'}` : 'No data loaded'}
         offline={!offline.online}
-        oms={screenerOms}
-        onOms={setScreenerOms}
-      />
+        />
+      </OmsProvider>
     );
   }
 
@@ -989,6 +994,11 @@ export function App() {
       {persistedAny && (
         <p data-testid="live-persisted" data-bars={feed.persisted.bars} data-ticks={feed.persisted.ticks} data-book={feed.persisted.book}>
           Saved from live: {feed.persisted.bars} bars, {feed.persisted.ticks} ticks{feed.persisted.book > 0 ? `, ${feed.persisted.book} book rows` : ''}
+        </p>
+      )}
+      {liveLatency !== null && (
+        <p data-testid="live-latency-line" className="tnum">
+          {liveVenueStatus?.latencyKind === 'event-age' ? 'Trade age on arrival' : 'Round trip'}: <span data-testid="live-latency">{Math.max(0, Math.round(liveLatency))} ms</span>
         </p>
       )}
       {activity !== null && <p data-testid="lake-activity">{activity}</p>}
@@ -1014,6 +1024,7 @@ export function App() {
   );
 
   return (
+    <OmsProvider session={omsSession} openMenu={openOmsMenu}>
     <QuoteContext value={quoteSource}>
       <TooltipProvider>
         <div className="flex h-full flex-col bg-canvas text-ink">
@@ -1036,7 +1047,8 @@ export function App() {
             live={{
               enabled: liveSettings.enabled,
               badge,
-              latencyMs: liveControls.streaming ? (liveVenueStatus?.latencyMs ?? null) : null,
+              latencyMs: liveLatency,
+              latencyKind: liveVenueStatus?.latencyKind ?? 'rtt',
               detail: liveDetail,
               onToggle: toggleLive,
             }}
@@ -1079,6 +1091,7 @@ export function App() {
                 alert={dataAlert}
               />
             }
+            account={<AccountMenu open={omsMenuOpen} onOpenChange={setOmsMenuOpen} onPalette={() => setPaletteOpen(true)} />}
           />
           <div className="flex min-h-0 flex-1">
             <DrawingRail
@@ -1227,7 +1240,7 @@ export function App() {
                     />
                   )}
                   {dock === 'trade' && (
-                    <TradePanel oms={screenerOms} onOms={setScreenerOms} instrument={activeInstrument} lastPrice={active?.bars.at(-1)?.close ?? null} draft={ticketDraft} />
+                    <TradePanel instrument={activeInstrument} lastPrice={active?.bars.at(-1)?.close ?? null} draft={ticketDraft} />
                   )}
                 </BottomDock>
               )}
@@ -1307,8 +1320,6 @@ export function App() {
                     lake={openedLake}
                     coreReady={core.status === 'ready'}
                     alerts={screenerAlerts}
-                    oms={screenerOms}
-                    onOms={setScreenerOms}
                     instruments={seriesCatalog.instruments}
                     onSelect={(instrument) => showInstrument(instrument)}
                   />
@@ -1316,12 +1327,12 @@ export function App() {
               )}
               {rightPanel === 'alerts' && (
                 <Fill>
-                  <SmartAlertPanel coreReady={core.status === 'ready'} target={target} oms={screenerOms} onOms={setScreenerOms} onMarkers={onTesterTrades} />
+                  <SmartAlertPanel coreReady={core.status === 'ready'} target={target} onMarkers={onTesterTrades} />
                 </Fill>
               )}
               {rightPanel === 'risk' && (
                 <Fill>
-                  <RiskPanel coreReady={core.status === 'ready'} source={riskSource} oms={screenerOms} onOms={setScreenerOms} onSelect={(instrument) => showInstrument(instrument)} />
+                  <RiskPanel coreReady={core.status === 'ready'} source={riskSource} onSelect={(instrument) => showInstrument(instrument)} />
                 </Fill>
               )}
               {rightPanel === 'workspace' && (
@@ -1329,8 +1340,6 @@ export function App() {
                   <WorkspacePanel
                     offline={offline}
                     collab={collab}
-                    oms={screenerOms}
-                    onOms={setScreenerOms}
                     symbol={active?.bars[0]?.symbol ?? null}
                     lastPrice={active?.bars.at(-1)?.close ?? null}
                     drawingCount={workspace.drawings.filter((d) => d.room === undefined).length}
@@ -1340,21 +1349,17 @@ export function App() {
               )}
               {rightPanel === 'collab' && (
                 <Fill>
-                  <CollabPanel collab={collab} oms={screenerOms} onOms={setScreenerOms} activePane={activePane ?? null} />
+                  <CollabPanel collab={collab} activePane={activePane ?? null} />
                 </Fill>
               )}
               {rightPanel === 'social' && (
                 <Fill>
-                  <SocialPanel oms={screenerOms} onOms={setScreenerOms} me={collab.me} onConnect={collab.connect} />
+                  <SocialPanel />
                 </Fill>
               )}
               {rightPanel === 'market' && (
                 <Fill>
                   <MarketplacePanel
-                    oms={screenerOms}
-                    onOms={setScreenerOms}
-                    me={collab.me}
-                    onConnect={collab.connect}
                     defaults={active?.bars[0] === undefined ? null : { symbol: active.bars[0].symbol, venue: active.bars[0].venue, timeframe: active.bars[0].timeframe }}
                   />
                 </Fill>
@@ -1402,6 +1407,7 @@ export function App() {
         {paletteOpen && <CommandPalette commands={commands} onClose={() => setPaletteOpen(false)} />}
       </TooltipProvider>
     </QuoteContext>
+    </OmsProvider>
   );
 }
 

@@ -6,7 +6,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 
-import { button, input } from '../ui/OmsFields.tsx';
+import { button, input } from '../ui/panelStyles.ts';
 import { charges as fetchCharges, disputes as fetchDisputes, escalate, openDispute, resolveDispute, respond, type Charge, type Dispute } from './api.ts';
 import { fmt, when, type MarketContext } from './shared.tsx';
 

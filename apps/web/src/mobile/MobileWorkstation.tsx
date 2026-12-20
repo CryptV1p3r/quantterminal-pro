@@ -21,14 +21,15 @@ import { ChartPane, type ChartIndicator } from '../chart/ChartPane.tsx';
 import type { BarSeries } from '../data/loadBars.ts';
 import type { Drawing } from '../drawings/model.ts';
 import { toBarArrays } from '../indicators/series.ts';
-import type { OmsConnection } from '../screener/omsAlerts.ts';
+import { OmsSignInForm } from '../oms/SignInForm.tsx';
+import { useOms } from '../oms/session.tsx';
 import { TesterClient } from '../tester/client.ts';
 import { specToSource } from '../tester/codegen.ts';
 import type { Compiled, StrategyLanguage } from '../tester/protocol.ts';
 import { periodsPerYear } from '../tester/StrategyTester.tsx';
 import { LineChart } from '../ui/charts.tsx';
 import { formatNumber, formatPercent } from '../ui/format.ts';
-import { input, OmsFields } from '../ui/OmsFields.tsx';
+import { input } from '../ui/panelStyles.ts';
 import { BrandMark } from '../shell/icons.tsx';
 import { CodeEditor } from './CodeEditor.tsx';
 
@@ -40,8 +41,6 @@ interface MobileWorkstationProps {
   onFile: (event: ChangeEvent<HTMLInputElement>) => void;
   status: string;
   offline: boolean;
-  oms: OmsConnection;
-  onOms: (oms: OmsConnection) => void;
 }
 
 type Tab = 'charts' | 'strategy' | 'alerts';
@@ -51,7 +50,7 @@ const CHIPS = ['ema', 'sma', 'bbands', 'rsi', 'macd', 'vwap', 'atr'];
 const MAX_CARDS = 16;
 const big = 'min-h-10 rounded-lg border border-panel-edge px-3 text-sm active:bg-panel-edge disabled:opacity-40';
 
-export function MobileWorkstation({ series, catalog, indicatorsFor, drawings, onFile, status, offline, oms, onOms }: MobileWorkstationProps) {
+export function MobileWorkstation({ series, catalog, indicatorsFor, drawings, onFile, status, offline }: MobileWorkstationProps) {
   const [tab, setTab] = useState<Tab>('charts');
   const [card, setCard] = useState(0);
   const [chips, setChips] = useState<string[]>(['ema']);
@@ -167,7 +166,7 @@ export function MobileWorkstation({ series, catalog, indicatorsFor, drawings, on
           </div>
         )}
         {tab === 'strategy' && <MobileStrategy bars={current?.bars ?? null} label={current?.key ?? null} />}
-        {tab === 'alerts' && <MobileAlerts oms={oms} onOms={onOms} />}
+        {tab === 'alerts' && <MobileAlerts />}
       </main>
 
       <nav className="grid grid-cols-3 border-t border-panel-edge" style={{ paddingBottom: 'env(safe-area-inset-bottom)' }} aria-label="Workstation">
@@ -350,21 +349,33 @@ function MobileStrategy({ bars, label }: { bars: readonly NormalizedBar[] | null
 }
 
 /** Web Push from the OMS (smart alerts fire on the phone's lock screen). */
-function MobileAlerts({ oms, onOms }: { oms: OmsConnection; onOms: (oms: OmsConnection) => void }) {
+function MobileAlerts() {
+  const { session } = useOms();
+  const oms = session.connection;
+  const signedIn = session.me !== null && oms.token !== '';
   const [note, setNote] = useState<string | null>(null);
   const supported = pushSupported();
   return (
     <div className="flex flex-col gap-2 p-3 text-sm" data-testid="mobile-alerts">
       <span className="font-semibold">Push notifications</span>
       <span className="text-ink-muted">Smart alerts on the OMS notify this phone, even with the workstation closed.</span>
-      <div className="flex flex-wrap gap-1.5">
-        <OmsFields oms={oms} onOms={onOms} testId="mobile" />
-      </div>
+      {signedIn ? (
+        <div className="flex items-center gap-2 text-ink-muted">
+          <span data-testid="oms-me" className="min-w-0 flex-1 truncate">
+            Signed in to the OMS as <span className="text-ink">{session.me?.name}</span>
+          </span>
+          <button type="button" data-testid="oms-sign-out" className="rounded px-2 py-1 text-[13px] hover:bg-panel-hover" onClick={session.signOut}>
+            Sign out
+          </button>
+        </div>
+      ) : (
+        <OmsSignInForm className="rounded-md border border-panel-edge p-3" />
+      )}
       <button
         type="button"
         data-testid="mobile-push"
         className={`${big} border-accent text-accent`}
-        disabled={!supported}
+        disabled={!supported || !signedIn}
         onClick={() => {
           setNote('Subscribing…');
           subscribeToPush(oms, navigator.userAgent.slice(0, 60)).then(

@@ -206,9 +206,9 @@ export function MarketBrowser({ venue: initialVenue, current, favorites, onToggl
                     <td className="px-2 py-0.5 text-right">{formatUsd(m.volumeUsd)}</td>
                     {perps && (
                       <>
-                        <td className="px-2 py-0.5 text-right text-ink-muted">{m.funding === null ? '–' : formatPct(m.funding * 100, 4)}</td>
+                        <td className="px-2 py-0.5 text-right text-ink-muted">{m.funding === null ? '—' : formatPct(m.funding * 100, 4)}</td>
                         <td className="px-2 py-0.5 text-right">{formatUsd(m.openInterestUsd)}</td>
-                        <td className="px-2 py-0.5 text-right text-ink-muted">{m.maxLeverage === null ? '–' : `${m.maxLeverage}×`}</td>
+                        <td className="px-2 py-0.5 text-right text-ink-muted">{m.maxLeverage === null ? '—' : `${m.maxLeverage}×`}</td>
                       </>
                     )}
                   </tr>

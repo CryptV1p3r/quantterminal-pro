@@ -14,7 +14,7 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import { verifyEnvelope } from '../oms/attest.ts';
-import { button, input } from '../ui/OmsFields.tsx';
+import { button, input } from '../ui/panelStyles.ts';
 import { hyperliquidChallenge, trackRecords, verifyBinance, verifyHyperliquid, verifyIbkr, type Challenge, type TrackRecordPayload, type TrackRecordView } from './api.ts';
 import { fmt, Labeled, pct, when, type MarketContext } from './shared.tsx';
 

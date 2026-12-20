@@ -248,9 +248,9 @@ export function DomLadder({ snapshots, trades, icebergs, absorptions, tickSize, 
         />
       </div>
       <div data-testid="dom-stats" className="flex flex-wrap gap-x-3 font-mono text-[11px] text-ink-muted">
-        <span>bid {view.bestBid ?? '–'}</span>
-        <span>ask {view.bestAsk ?? '–'}</span>
-        <span>spread {spread === null ? '–' : spread.toFixed(decimals)}</span>
+        <span>bid {view.bestBid ?? '—'}</span>
+        <span>ask {view.bestAsk ?? '—'}</span>
+        <span>spread {spread === null ? '—' : spread.toFixed(decimals)}</span>
         <span>
           depth 10: {formatSize(bidDepth)} / {formatSize(askDepth)}
           {bidDepth + askDepth > 0 && ` (${(((bidDepth - askDepth) / (bidDepth + askDepth)) * 100).toFixed(0)}% imbalance)`}

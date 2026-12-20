@@ -99,6 +99,9 @@ function defaultFetch(): FetchLike {
   return f.bind(globalThis);
 }
 
+/** `/api/v3/time` requests per clock measurement (weight 1 each). */
+export const CLOCK_SAMPLES = 4;
+
 export class BinanceHistory implements HistorySource {
   readonly venue = 'binance' as const;
   readonly pageLimit = BINANCE_KLINES_LIMIT;
@@ -115,13 +118,23 @@ export class BinanceHistory implements HistorySource {
     this.base = options.base ?? BINANCE_REST_BASE;
   }
 
+  /**
+   * Asks `/api/v3/time` CLOCK_SAMPLES times in a row and keeps the sample with the shortest round
+   * trip (as NTP does). The first request of a session also pays DNS, TCP and TLS set-up before
+   * the server stamps its time, so on its own it puts the midpoint too early and overstates the
+   * offset by up to half the handshake: trade ages on the Live pill read 300 ms high from Lisbon.
+   */
   async syncClock(): Promise<void> {
-    const sent = this.clock.now();
-    const serverTime = parseBinanceTime(await readJson(this.fetcher, binanceTimeUrl(this.base)));
-    const received = this.clock.now();
-    const half = (received - sent) / 2;
-    this.clockOffsetMs = serverTime - (sent + half);
-    this.clockErrorMs = half;
+    let best: { offset: number; half: number } | null = null;
+    for (let i = 0; i < CLOCK_SAMPLES; i += 1) {
+      const sent = this.clock.now();
+      const serverTime = parseBinanceTime(await readJson(this.fetcher, binanceTimeUrl(this.base)));
+      const half = (this.clock.now() - sent) / 2;
+      if (best === null || half < best.half) best = { offset: serverTime - (sent + half), half };
+    }
+    if (best === null) return;
+    this.clockOffsetMs = best.offset;
+    this.clockErrorMs = best.half;
   }
 
   private async page(symbol: string, interval: string, query: { startTime?: number; endTime?: number; limit: number }): Promise<TimedPage> {

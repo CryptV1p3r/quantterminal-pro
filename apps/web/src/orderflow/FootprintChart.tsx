@@ -14,6 +14,7 @@ import {
 } from 'lightweight-charts';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
+import { groupedPriceFormat } from '../chart/priceFormat.ts';
 import { FootprintSeries, type FootprintData, type FootprintOptions, type FootprintPaintStats } from './footprintSeries.ts';
 import { footprintItems, formatSize, type FootprintItem } from './model.ts';
 import { OrderflowOverlay } from './overlay.ts';
@@ -106,7 +107,7 @@ export function FootprintChart({ footprint, delta, profile, showZones, showProfi
     h.footprint.setData(items.map(({ time, ...rest }) => ({ time: time as UTCTimestamp, ...rest })));
     if (footprint !== null) {
       const precision = decimalsOf(footprint.tick_size);
-      h.footprint.applyOptions({ priceFormat: { type: 'price', precision, minMove: footprint.tick_size } });
+      h.footprint.applyOptions({ priceFormat: groupedPriceFormat(precision, footprint.tick_size) });
     }
     h.chart.timeScale().fitContent();
   }, [items, footprint]);
@@ -158,7 +159,7 @@ export function FootprintChart({ footprint, delta, profile, showZones, showProfi
       {shown !== null && (
         <div data-testid="footprint-legend" className="pointer-events-none absolute left-2 top-1 z-10 rounded bg-panel/80 px-2 py-0.5 font-mono text-[11px] text-ink-muted">
           {new Date(shown.time * 1000).toISOString().slice(11, 19)} · O {shown.open} H {shown.high} L {shown.low} C {shown.close} · vol {formatSize(shown.volume)} ·{' '}
-          <span className={shown.delta >= 0 ? 'text-up' : 'text-down'}>Δ {shown.delta >= 0 ? '+' : ''}{formatSize(shown.delta)}</span> · {shown.trades} trades · POC {shown.poc ?? '–'}
+          <span className={shown.delta >= 0 ? 'text-up' : 'text-down'}>Δ {shown.delta >= 0 ? '+' : ''}{formatSize(shown.delta)}</span> · {shown.trades} trades · POC {shown.poc ?? '—'}
         </div>
       )}
     </div>

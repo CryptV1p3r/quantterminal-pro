@@ -113,3 +113,11 @@ table {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Tab strips that scroll sideways instead of wrapping (panel tabs). */
+@utility no-scrollbar {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}

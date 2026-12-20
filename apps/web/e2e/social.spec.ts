@@ -2,6 +2,7 @@ import { type Browser, expect, type Page, test } from '@playwright/test';
 
 import { SCREENSHOT_DIR } from './fixtures.ts';
 import { type Oms, type OmsUser, startOms } from './oms.ts';
+import { signInOms } from './shell.ts';
 
 /**
  * The accountability feed on a real OMS: a call is published from a live paper bracket, the
@@ -64,9 +65,7 @@ async function feed(browser: Browser, who: OmsUser): Promise<Page> {
   const page = await context.newPage();
   await page.goto('/');
   await page.getByTestId('panel-social').click();
-  await page.getByTestId('social-oms-url').fill(oms.url);
-  await page.getByTestId('social-oms-token').fill(who.token);
-  await page.getByTestId('social-connect').click();
+  await signInOms(page, oms.url, who.token);
   await expect(page.getByTestId('social-me')).toContainText(who.name);
   // The browser pins the OMS's Ed25519 attestation key on sign-in.
   await expect(page.getByTestId('ledger-key')).toHaveAttribute('data-key-id', /^[0-9a-f]{16}$/);
@@ -80,7 +79,9 @@ test('publishes calls linked to paper brackets, screens hype, resolves them and 
   await bracket('shill-1');
   const a = await feed(browser, alice);
 
-  // Screen, then publish a call on a live (unfilled) bracket.
+  // Screen, then publish a call on a live (unfilled) bracket. The tabs stay mounted, so the
+  // feed's entries can be checked from the publish tab.
+  await a.getByTestId('social-tab-publish').click();
   await a.getByTestId('social-bracket').selectOption('call-1');
   await a.getByTestId('social-text').fill('Reclaim of the weekly open; invalid under 95, targets 110 and 120.');
   await a.getByTestId('social-screen').click();
@@ -118,7 +119,7 @@ test('publishes calls linked to paper brackets, screens hype, resolves them and 
   await expect.poll(async () => (await state('late-1')).position).toBe(0.5);
   await expect.poll(async () => (await state('call-1')).position).toBe(1);
   await a.waitForTimeout(2_500);
-  await a.getByTestId('social-connect').click();
+  await a.getByTestId('social-refresh').click();
   await a.getByTestId('social-bracket').selectOption('late-1');
   await a.getByTestId('social-text').fill('Called it: long from 100.');
   await a.getByTestId('social-publish').click();
@@ -135,6 +136,7 @@ test('publishes calls linked to paper brackets, screens hype, resolves them and 
   const r = Number(await call.getByTestId('signal-outcome').getAttribute('data-r'));
   expect(r).toBeGreaterThan(2.9);
   expect(r).toBeLessThan(3.0);
+  await a.getByTestId('social-tab-reputation').click();
   const author = a.locator(`[data-testid="social-author"][data-author="${alice.id}"]`);
   await expect(author).toBeVisible();
   expect(Number(await author.getAttribute('data-score'))).toBeGreaterThan(50);
@@ -145,11 +147,13 @@ test('publishes calls linked to paper brackets, screens hype, resolves them and 
   await expect(seen).toHaveAttribute('data-status', 'resolved');
   await expect(seen).toContainText('alice');
   for (const page of [a, b]) {
+    await page.getByTestId('social-tab-ledger').click();
     await page.getByTestId('ledger-verify').click();
     await expect(page.getByTestId('ledger-check')).toHaveAttribute('data-ok', 'true');
     // Two publishes and two resolutions; refused calls never reach the ledger.
     await expect(page.getByTestId('ledger-check')).toHaveAttribute('data-entries', '4');
   }
+  await a.getByTestId('social-tab-feed').click();
   await a.screenshot({ path: `${SCREENSHOT_DIR}/social-ledger.png` });
   await a.context().close();
   await b.context().close();

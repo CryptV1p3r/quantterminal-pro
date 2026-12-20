@@ -10,7 +10,9 @@ import type { PortfolioPosition } from '@quantterminal/sdk';
 import { useEffect, useMemo, useState } from 'react';
 
 import { changeColor } from '../market/colors.ts';
-import { omsRequest, type OmsConnection } from '../screener/omsAlerts.ts';
+import { useOms } from '../oms/session.tsx';
+import { omsRequest } from '../screener/omsAlerts.ts';
+import { ConnectOms, useOmsReady } from '../ui/ConnectOms.tsx';
 import { CurveChart } from '../ui/CurveChart.tsx';
 import { formatDate, formatNumber, formatPercent } from '../ui/format.ts';
 import {
@@ -31,8 +33,6 @@ import {
 interface RiskPanelProps {
   coreReady: boolean;
   source: BarSource;
-  oms: OmsConnection;
-  onOms: (oms: OmsConnection) => void;
   /** Shows an instrument in the active pane. */
   onSelect: (instrument: string) => void;
 }
@@ -476,7 +476,9 @@ function StressRow({ s, open, onToggle }: { s: ScenarioResult; open: boolean; on
   );
 }
 
-export function RiskPanel({ coreReady, source, oms, onOms, onSelect }: RiskPanelProps) {
+export function RiskPanel({ coreReady, source, onSelect }: RiskPanelProps) {
+  const oms = useOms().session.connection;
+  const omsReady = useOmsReady();
   const instruments = source.instruments;
   const [rows, setRows] = useState<HoldingRow[]>([]);
   const [factorMap, setFactorMap] = useState<Record<FactorName, string | null>>({ SPY: null, QQQ: null, BTC: null });
@@ -615,13 +617,19 @@ export function RiskPanel({ coreReady, source, oms, onOms, onSelect }: RiskPanel
             </button>
           </div>
           <div className="flex flex-wrap items-center gap-1 border-t border-panel-edge pt-1.5">
-            <span className="text-ink-muted">OMS</span>
-            <input aria-label="OMS URL" className={`${input} w-36`} value={oms.url} onChange={(e) => onOms({ ...oms, url: e.target.value })} />
-            <input aria-label="OMS token" type="password" placeholder="token" className={`${input} w-20`} value={oms.token} onChange={(e) => onOms({ ...oms, token: e.target.value })} />
-            <input aria-label="OMS account" data-testid="risk-oms-account" className={`${input} w-20`} value={account} onChange={(e) => setAccount(e.target.value)} />
-            <button type="button" className={button} data-testid="risk-load-positions" onClick={() => void loadPositions()}>
-              Load positions
-            </button>
+            {omsReady ? (
+              <>
+                <span className="text-ink-muted">OMS account</span>
+                <input aria-label="OMS account" data-testid="risk-oms-account" className={`${input} w-24`} value={account} onChange={(e) => setAccount(e.target.value)} />
+                <button type="button" className={button} data-testid="risk-load-positions" onClick={() => void loadPositions()}>
+                  Load positions
+                </button>
+              </>
+            ) : (
+              <ConnectOms panel="risk" className="w-full">
+                Sign in to the OMS to load its open positions.
+              </ConnectOms>
+            )}
           </div>
         </div>
 

@@ -1,7 +1,9 @@
 import { seasonals, type BucketStats, type Seasonals } from '@quantterminal/quant-wasm';
 import type { NormalizedBar } from '@quantterminal/sdk';
+import { CalendarRange } from 'lucide-react';
 import { useMemo } from 'react';
 
+import { EMPTY_ACTION, EmptyState, IMPORT_BARS_INPUT } from '../ui/EmptyState.tsx';
 import { formatPercent } from '../ui/format.ts';
 import { changeColor } from './colors.ts';
 
@@ -17,6 +19,9 @@ interface SeasonalsPanelProps {
 }
 
 type Computed = { ok: true; value: Seasonals } | { ok: false; error: string };
+
+/** Shortest span of bars, in days, that gives a month-by-month table worth reading. */
+const MIN_DAYS = 60;
 
 function StatsRow({ label, stats, pick, testId }: { label: string; stats: readonly BucketStats[]; pick: (s: BucketStats) => number | null; testId: string }) {
   const values = stats.map(pick);
@@ -43,10 +48,27 @@ export function SeasonalsPanel({ instrument, bars, coreReady }: SeasonalsPanelPr
     }
   }, [bars, coreReady]);
 
-  if (instrument === null || bars === null) {
+  const days = bars === null || bars.length < 2 ? 0 : ((bars.at(-1)?.ts_open ?? 0) - (bars[0]?.ts_open ?? 0)) / 86_400_000;
+  if (instrument === null || bars === null || days < MIN_DAYS) {
+    const span = days < 1 ? 'less than a day' : days < 2 ? '1 day' : `${Math.floor(days)} days`;
     return (
-      <div data-testid="seasonals-panel" className="p-3 text-xs text-ink-muted">
-        {instrument === null ? 'Load bars to see seasonals.' : `${instrument} has no bars of one day or finer.`}
+      <div data-testid="seasonals-panel" className="h-full">
+        <EmptyState
+          icon={CalendarRange}
+          title={instrument === null ? 'No chart to read seasonals from' : 'Not enough history for seasonals'}
+          testId="seasonals-empty"
+          action={
+            <label htmlFor={IMPORT_BARS_INPUT} className={EMPTY_ACTION}>
+              Import bars
+            </label>
+          }
+        >
+          {instrument === null
+            ? 'Open or import bars, daily or finer, to compare months and weekdays.'
+            : bars === null
+              ? `${instrument} has no bars of one day or finer.`
+              : `${instrument} covers ${span}; seasonals need at least two months of bars.`}
+        </EmptyState>
       </div>
     );
   }

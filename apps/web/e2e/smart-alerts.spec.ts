@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 
 import { SCREENSHOT_DIR } from './fixtures.ts';
+import { signInOms } from './shell.ts';
 
 const ROOT = join(import.meta.dirname, '..', '..', '..');
 const ORIGIN = 'http://127.0.0.1:4173';
@@ -146,8 +147,7 @@ test('compiles an English rule to a tree and arms an Alert → Bracket order on 
   await expect(page.getByTestId('bracket-symbol')).toHaveValue('BTCUSDT');
   await expect(page.getByTestId('bracket-preview')).toContainText('buy 0.0100 BTCUSDT at 68,400.00, stop 67,716.00, targets 69,084.00 / 69,768.00');
 
-  await page.getByTestId('alerts-oms-url').fill(omsUrl);
-  await page.getByTestId('alerts-oms-token').fill(TOKEN);
+  await signInOms(page, omsUrl, TOKEN);
   await page.getByTestId('alert-create').click();
   await expect(page.getByTestId('alert-note')).toContainText('The OMS watches BTCUSDT@binance 1h');
   await expect(page.getByTestId('smart-alert')).toHaveCount(1);

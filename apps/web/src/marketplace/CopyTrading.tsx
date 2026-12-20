@@ -6,7 +6,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 
-import { button, input } from '../ui/OmsFields.tsx';
+import { button, input } from '../ui/panelStyles.ts';
 import { copyEvents, copyResume, copyStop, copySubscribe, copySubscriptions, type CopyEvent, type CopySettings, type CopySubscription } from './api.ts';
 import { fmt, Labeled, pct, when, type MarketContext } from './shared.tsx';
 

@@ -6,7 +6,7 @@ import { filterMarkets, formatPct, formatPrice, marketTitle } from '../live/brow
 import { VENUE_LABELS } from '../live/markets.ts';
 import { useMarketList } from '../live/useMarketList.ts';
 import { cn } from '../ui/cn.ts';
-import { Dialog, DialogContent } from '../ui/primitives.tsx';
+import { Dialog, DialogContent, Tip } from '../ui/primitives.tsx';
 import { SymbolMark } from './Watchlist.tsx';
 
 type Source = 'all' | 'lake' | LiveVenue;
@@ -26,6 +26,8 @@ interface Row {
   description: string;
   live: boolean;
   market: LiveMarketInfo | null;
+  /** Timeframes stored in the lake, for a lake series. */
+  lake: readonly string[] | null;
 }
 
 interface SymbolSearchProps {
@@ -65,10 +67,16 @@ export function SymbolSearch({ open, onOpenChange, lake, current, onPick, onBrow
     const out: Row[] = [];
     const seen = new Set<string>();
     if (source === 'all' || source === 'lake') {
+      // A lake series that is also a live market shows the market's quote beside its lake chip.
+      const quotes = new Map<string, LiveMarketInfo>();
+      for (const m of [...(binance.markets ?? []), ...(hyperliquid.markets ?? [])]) quotes.set(`${m.symbol}@${m.venue}`, m);
       for (const { instrument, timeframes } of lake) {
         const [symbol = '', venue = ''] = instrument.split('@');
         if (q !== '' && !instrument.toUpperCase().includes(q)) continue;
-        out.push({ instrument, symbol, venue, description: `In the lake: ${timeframes.join(', ')}`, live: false, market: null });
+        const market = quotes.get(instrument) ?? null;
+        const alias = market === null ? null : marketTitle(market);
+        const description = market === null ? timeframes.join(' · ') : (alias?.title ?? (market.venue === 'hyperliquid' ? `${market.base} perpetual` : `${market.base} / ${market.quote}`));
+        out.push({ instrument, symbol, venue, description, live: false, market, lake: timeframes });
         seen.add(instrument);
       }
     }
@@ -89,6 +97,7 @@ export function SymbolSearch({ open, onOpenChange, lake, current, onPick, onBrow
           description: alias?.title ?? (m.venue === 'hyperliquid' ? `${m.base} perpetual` : `${m.base} / ${m.quote}`),
           live: true,
           market: m,
+          lake: null,
         });
       }
     }
@@ -170,14 +179,27 @@ export function SymbolSearch({ open, onOpenChange, lake, current, onPick, onBrow
             >
               <SymbolMark symbol={row.symbol} />
               <span className="w-32 shrink-0 truncate text-[13px] font-semibold text-ink">{row.symbol}</span>
-              <span className="min-w-0 flex-1 truncate text-[12px] text-ink-muted">{row.description}</span>
-              {row.market !== null && (
-                <span className="tnum w-36 shrink-0 text-right text-[12px]">
-                  <span className="text-ink">{formatPrice(row.market.price)}</span>{' '}
-                  <span className={row.market.changePct === null ? 'text-ink-faint' : row.market.changePct >= 0 ? 'text-up' : 'text-down'}>{formatPct(row.market.changePct)}</span>
-                </span>
-              )}
-              <span className={cn('w-24 shrink-0 text-right text-[11px]', row.live ? 'text-ink-muted' : 'text-accent')}>{row.live ? VENUE_LABELS[row.venue as LiveVenue] : row.venue}</span>
+              <span className="flex min-w-0 flex-1 items-center gap-2">
+                {row.lake !== null && (
+                  <Tip label={`In the lake: ${row.lake.join(', ')}`}>
+                    <span data-testid="symbol-lake-chip" className="shrink-0 rounded border border-accent/40 px-1 py-px text-[10px] leading-none font-semibold text-accent">
+                      LAKE
+                    </span>
+                  </Tip>
+                )}
+                <span className={cn('min-w-0 truncate text-[12px]', row.lake !== null && row.market === null ? 'tnum text-ink-faint' : 'text-ink-muted')}>{row.description}</span>
+              </span>
+              <span className="tnum flex w-40 shrink-0 items-baseline justify-end gap-2 text-[12px]">
+                {row.market === null ? (
+                  <span className="text-ink-faint">—</span>
+                ) : (
+                  <>
+                    <span className="text-ink">{formatPrice(row.market.price)}</span>
+                    <span className={cn('w-14 text-right', row.market.changePct === null ? 'text-ink-faint' : row.market.changePct >= 0 ? 'text-up' : 'text-down')}>{formatPct(row.market.changePct)}</span>
+                  </>
+                )}
+              </span>
+              <span className="w-24 shrink-0 text-right text-[11px] text-ink-muted">{Object.hasOwn(VENUE_LABELS, row.venue) ? VENUE_LABELS[row.venue as LiveVenue] : row.venue}</span>
             </div>
           ))}
         </div>

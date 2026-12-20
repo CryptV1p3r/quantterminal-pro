@@ -2,12 +2,15 @@
  * Order flow overlays on the footprint series: stacked imbalance zones (from their bar until
  * price trades back through them, or to the right edge while they hold) behind the candles, and
  * the composite volume profile of the loaded tape on the right edge with its point of control,
- * value area high and value area low drawn across the chart.
+ * value area high and value area low drawn across the chart. Their names and prices sit on the
+ * price axis as opaque badges, so no label is ever painted over the footprint bars.
  */
 
 import { PluginBase } from '@tradingview/lwc-toolkit/plugin-base';
 import type { ImbalanceZone, PriceProfile } from '@quantterminal/quant-wasm';
-import type { IPrimitivePaneRenderer, IPrimitivePaneView, PrimitivePaneViewZOrder, Time, UTCTimestamp } from 'lightweight-charts';
+import type { IPrimitivePaneRenderer, IPrimitivePaneView, ISeriesPrimitiveAxisView, PrimitivePaneViewZOrder, Time, UTCTimestamp } from 'lightweight-charts';
+
+import { priceFormatter } from '../chart/priceFormat.ts';
 
 type Target = Parameters<IPrimitivePaneRenderer['draw']>[0];
 
@@ -20,12 +23,42 @@ export interface OverlayScene {
   showProfile: boolean;
 }
 
+const POC_COLOUR = '#ffd54f';
+const VALUE_AREA_COLOUR = '#90caf9';
+
+interface Level {
+  price: number;
+  name: string;
+  colour: string;
+  dash: number[];
+}
+
+/** The profile's levels; a thin profile can put a value-area edge on the POC row, named once. */
+export function profileLevels(p: PriceProfile | null): Level[] {
+  if (p === null || p.poc === null) return [];
+  const names = ['POC'];
+  if (p.value_area_high === p.poc) names.push('VAH');
+  if (p.value_area_low === p.poc) names.push('VAL');
+  const levels: Level[] = [{ price: p.poc, name: names.join(' · '), colour: POC_COLOUR, dash: [] }];
+  if (p.value_area_high !== null && p.value_area_high !== p.poc) levels.push({ price: p.value_area_high, name: 'VAH', colour: VALUE_AREA_COLOUR, dash: [4, 3] });
+  if (p.value_area_low !== null && p.value_area_low !== p.poc) levels.push({ price: p.value_area_low, name: 'VAL', colour: VALUE_AREA_COLOUR, dash: [4, 3] });
+  return levels;
+}
+
+/** Decimals a tick size quotes in (0.5 → 1, 0.01 → 2, 10 → 0). */
+function tickDecimals(tick: number): number {
+  const text = String(tick);
+  const dot = text.indexOf('.');
+  return dot < 0 || text.includes('e') ? 0 : text.length - dot - 1;
+}
+
 const EMPTY: OverlayScene = { zones: [], profile: null, tickSize: 1, rowSize: 1, showZones: true, showProfile: true };
 
 export class OrderflowOverlay extends PluginBase {
   private scene: OverlayScene = EMPTY;
   private readonly back: IPrimitivePaneView;
   private readonly front: IPrimitivePaneView;
+  private axisViews: ISeriesPrimitiveAxisView[] = [];
 
   constructor() {
     super();
@@ -37,11 +70,26 @@ export class OrderflowOverlay extends PluginBase {
 
   setScene(scene: OverlayScene): void {
     this.scene = scene;
+    const format = priceFormatter(tickDecimals(scene.tickSize));
+    const levels = scene.showProfile ? profileLevels(scene.profile) : [];
+    this.axisViews = levels.map((level) => ({
+      coordinate: () => this.series.priceToCoordinate(level.price) ?? -1000,
+      text: () => `${level.name} ${format(level.price)}`,
+      textColor: () => '#0b1218',
+      backColor: () => level.colour,
+      visible: () => this.series.priceToCoordinate(level.price) !== null,
+      tickVisible: () => true,
+    }));
     this.requestUpdate();
   }
 
   paneViews(): readonly IPrimitivePaneView[] {
     return [this.back, this.front];
+  }
+
+  /** POC, VAH and VAL badges on the price axis (opaque, never over the bars). */
+  priceAxisViews(): readonly ISeriesPrimitiveAxisView[] {
+    return this.axisViews;
   }
 
   private x(ms: number): number | null {
@@ -96,32 +144,21 @@ export class OrderflowOverlay extends PluginBase {
         ctx.fillStyle = `rgba(38, 166, 154, ${alpha})`;
         ctx.fillRect(right - total + sellWidth, top, total - sellWidth, h);
       }
-      const level = (price: number | null, colour: string, label: string, dash: number[]) => {
-        if (price === null) return;
-        const y = this.series.priceToCoordinate(price);
-        if (y === null) return;
-        ctx.setLineDash(dash);
-        ctx.strokeStyle = colour;
+      // The levels run across the chart as thin lines; their names are badges on the price axis.
+      for (const level of profileLevels(p)) {
+        const y = this.series.priceToCoordinate(level.price);
+        if (y === null) continue;
+        ctx.setLineDash(level.dash);
+        ctx.strokeStyle = level.colour;
+        ctx.globalAlpha = 0.85;
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(0, Math.round(y) + 0.5);
         ctx.lineTo(mediaSize.width, Math.round(y) + 0.5);
         ctx.stroke();
+        ctx.globalAlpha = 1;
         ctx.setLineDash([]);
-        ctx.font = '10px "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif';
-        ctx.fillStyle = colour;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'bottom';
-        ctx.fillText(label, 4, y - 2);
-      };
-      // A thin profile can put the value-area edges on the POC row: name the shared level once
-      // instead of printing two labels over each other.
-      const pocNames = ['POC'];
-      if (p.poc !== null && p.value_area_high === p.poc) pocNames.push('VAH');
-      if (p.poc !== null && p.value_area_low === p.poc) pocNames.push('VAL');
-      level(p.poc, '#ffd54f', `${pocNames.join(' · ')} ${p.poc}`, []);
-      if (p.value_area_high !== p.poc) level(p.value_area_high, '#90caf9', `VAH ${p.value_area_high}`, [4, 3]);
-      if (p.value_area_low !== p.poc) level(p.value_area_low, '#90caf9', `VAL ${p.value_area_low}`, [4, 3]);
+      }
     });
   }
 }

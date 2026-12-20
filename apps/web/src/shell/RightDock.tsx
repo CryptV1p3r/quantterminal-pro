@@ -8,6 +8,8 @@ import {
   Grid3x3,
   Landmark,
   List,
+  Maximize2,
+  Minimize2,
   ScanSearch,
   ScrollText,
   ShieldAlert,
@@ -61,13 +63,16 @@ interface RightDockProps {
 }
 
 /**
- * The right side: the open panel (resizable by its left edge, each module remembers its width)
- * and the far-right rail of module icons. Clicking the open module's icon collapses the panel.
+ * The right side: the open panel (resizable by its left edge, each module remembers its width,
+ * and widened to 70 % of the window from its header) and the far-right rail of module icons. Clicking the open module's icon collapses the panel.
  */
 export function RightDock({ open, onOpen, badges, children }: RightDockProps) {
   const [widths, setWidths] = useState(loadWidths);
+  // A widened panel takes 70 % of the window (tables such as the calendar and screener results).
+  const [wideId, setWideId] = useState<ModuleId | null>(null);
   const module = MODULES.find((m) => m.id === open) ?? null;
   const width = module === null ? 0 : (widths[module.id] ?? module.width);
+  const wide = module !== null && wideId === module.id;
   const drag = useRef<{ x: number; width: number } | null>(null);
 
   useEffect(() => {
@@ -95,9 +100,10 @@ export function RightDock({ open, onOpen, badges, children }: RightDockProps) {
         <aside
           data-testid="module-panel"
           data-module={module.id}
+          data-wide={wide}
           aria-label={module.label}
           className="relative flex min-h-0 shrink-0 flex-col border-l border-panel-edge bg-panel"
-          style={{ width: `min(${width}px, calc(100vw - 480px))` }}
+          style={{ width: wide ? 'min(70vw, calc(100vw - 160px))' : `min(${width}px, calc(100vw - 480px))` }}
         >
           <div
             role="separator"
@@ -106,7 +112,10 @@ export function RightDock({ open, onOpen, badges, children }: RightDockProps) {
             data-testid="panel-resize"
             className="absolute inset-y-0 -left-1 z-10 w-2 cursor-col-resize hover:bg-accent/25 active:bg-accent/35"
             onPointerDown={(e) => {
-              drag.current = { x: e.clientX, width };
+              // Dragging a widened panel starts from its drawn width and leaves the wide mode.
+              const drawn = Math.round(e.currentTarget.parentElement?.getBoundingClientRect().width ?? width);
+              drag.current = { x: e.clientX, width: wide ? drawn : width };
+              setWideId(null);
               e.currentTarget.setPointerCapture(e.pointerId);
               const up = () => {
                 drag.current = null;
@@ -123,6 +132,18 @@ export function RightDock({ open, onOpen, badges, children }: RightDockProps) {
               <module.icon className="size-4 text-ink-muted" strokeWidth={1.6} />
               <h2 className="text-[13px] font-semibold text-ink">{module.label}</h2>
               <div className="flex-1" />
+              <Tip label={wide ? 'Restore width' : 'Widen panel'}>
+                <button
+                  type="button"
+                  data-testid="panel-wide"
+                  aria-pressed={wide}
+                  aria-label={wide ? 'Restore width' : 'Widen panel'}
+                  className="grid size-7 place-items-center rounded text-ink-muted hover:bg-panel-hover hover:text-ink aria-pressed:text-accent"
+                  onClick={() => setWideId(wide ? null : module.id)}
+                >
+                  {wide ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
+                </button>
+              </Tip>
               <button type="button" data-testid="panel-close" aria-label={`Close ${module.label}`} className="grid size-7 place-items-center rounded text-ink-muted hover:bg-panel-hover hover:text-ink" onClick={() => onOpen(null)}>
                 <X className="size-4" />
               </button>

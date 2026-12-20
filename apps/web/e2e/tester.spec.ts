@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 
 import { SCREENSHOT_DIR, market, swingDaily } from './fixtures.ts';
-import { setIndicators } from './shell.ts';
+import { mockOmsSignIn, setIndicators, signInOms } from './shell.ts';
 
 async function load(page: Page, rows: unknown[], name: string) {
   await page.getByTestId('file-input').setInputFiles({ name, mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(rows)) });
@@ -88,6 +88,9 @@ test('backtests on the active chart and runs the six graduation checks', async (
       body: JSON.stringify({ status: 'PASSED', failed: [], expires_at: '2027-03-10T00:00:00Z' }),
     });
   });
+  await expect(page.getByTestId('tester-connect-oms')).toBeVisible();
+  await mockOmsSignIn(page);
+  await signInOms(page, 'http://127.0.0.1:8710', 'test-token');
   await page.getByTestId('tester-graduate').click();
   await expect(page.getByTestId('tester-graduation')).toContainText('OMS recorded PASSED');
   expect(posted.spec?.name).toBe('EMA Cross');

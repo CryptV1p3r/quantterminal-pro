@@ -2,6 +2,8 @@ import { ScreenerCompileError, screenerCompile, type ScreenerPlan } from '@quant
 import { runScreen, type DataLake, type SqlRow } from '@quantterminal/sdk';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 
+import { useOms } from '../oms/session.tsx';
+import { ConnectOms, useOmsReady } from '../ui/ConnectOms.tsx';
 import { DEFAULT_INTERVAL_S, MIN_INTERVAL_S, eventText, formatValue, rowValues, splitAtSpan, type AlertTrigger, type ScreenOptions } from './alerts.ts';
 import {
   OmsError,
@@ -12,7 +14,6 @@ import {
   setOmsAlertEnabled,
   type OmsAlert,
   type OmsAlertEvent,
-  type OmsConnection,
 } from './omsAlerts.ts';
 import type { ScreenerAlerts } from './useScreenerAlerts.ts';
 
@@ -20,9 +21,6 @@ interface Props {
   lake: DataLake | null;
   coreReady: boolean;
   alerts: ScreenerAlerts;
-  /** OMS address and token (React state only, never stored). */
-  oms: OmsConnection;
-  onOms: (conn: OmsConnection) => void;
   /** Instruments the charts can show (`symbol@venue`). */
   instruments: readonly string[];
   onSelect: (instrument: string) => void;
@@ -44,7 +42,7 @@ type Run = { rows: SqlRow[]; elapsedMs: number; totalMs: number; plan: ScreenerP
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const clock = (ms: number) => new Date(ms).toISOString().slice(11, 19);
-const stamp = (ms: unknown) => (typeof ms === 'number' && Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 16).replace('T', ' ') : '–');
+const stamp = (ms: unknown) => (typeof ms === 'number' && Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 16).replace('T', ' ') : '—');
 
 function compile(query: string, options: ScreenOptions): Compiled | null {
   if (query.trim() === '') return null;
@@ -60,7 +58,9 @@ function compile(query: string, options: ScreenOptions): Compiled | null {
  * DEX pairs, compiled by the Rust core to parameterized DuckDB SQL and scanned in the browser
  * lake. Any scan becomes a continuous background alert, in this browser or on the OMS server.
  */
-export function ScreenerPanel({ lake, coreReady, alerts, oms, onOms, instruments, onSelect }: Props) {
+export function ScreenerPanel({ lake, coreReady, alerts, instruments, onSelect }: Props) {
+  const oms = useOms().session.connection;
+  const omsReady = useOmsReady();
   const [query, setQuery] = useState(EXAMPLES[0] as string);
   const [timeframe, setTimeframe] = useState('');
   const [intraday, setIntraday] = useState('');
@@ -140,7 +140,7 @@ export function ScreenerPanel({ lake, coreReady, alerts, oms, onOms, instruments
   }
 
   // While the panel is open and the OMS has answered once, poll its alerts and events.
-  const omsLive = omsAlerts !== null;
+  const omsLive = omsAlerts !== null && omsReady;
   useEffect(() => {
     if (!omsLive) return;
     const timer = window.setInterval(() => void refreshOms(), 10_000);
@@ -238,17 +238,27 @@ export function ScreenerPanel({ lake, coreReady, alerts, oms, onOms, instruments
             </span>
           )}
         </div>
-        <div>
+        <div className="min-h-0 overflow-auto">
           {run !== null && run.rows.length > 0 && (
             <table data-testid="screener-results" className="w-full border-collapse text-right tabular-nums">
-              <thead className="sticky top-0 bg-panel-raised text-ink-muted">
+              <thead className="sticky top-0 z-10 bg-panel-raised text-ink-muted">
+                <tr className="text-[10.5px] text-ink-faint">
+                  <th colSpan={4} className="border-b border-panel-edge px-2 pt-1 pb-0.5 text-left font-medium">
+                    Instrument
+                  </th>
+                  {columns.length > 0 && (
+                    <th colSpan={columns.length} className="border-b border-l border-panel-edge px-2 pt-1 pb-0.5 text-right font-medium">
+                      Matched on
+                    </th>
+                  )}
+                </tr>
                 <tr>
                   <th className="px-2 py-1 text-left font-normal">Symbol</th>
                   <th className="px-2 py-1 text-left font-normal">Venue</th>
                   <th className="px-2 py-1 text-left font-normal">Class</th>
                   <th className="px-2 py-1 font-normal">Bar (UTC)</th>
-                  {columns.map((c) => (
-                    <th key={c.name} className="px-2 py-1 font-normal">
+                  {columns.map((c, i) => (
+                    <th key={c.name} className={`px-2 py-1 font-normal whitespace-nowrap ${i === 0 ? 'border-l border-panel-edge' : ''}`}>
                       {c.label}
                     </th>
                   ))}
@@ -272,7 +282,7 @@ export function ScreenerPanel({ lake, coreReady, alerts, oms, onOms, instruments
                       <td className="px-2 py-0.5 text-left text-ink-muted">{String(row.asset_class)}</td>
                       <td className="px-2 py-0.5 text-ink-muted">{stamp(row.ts_ms)}</td>
                       {rowValues(row, columns).map((v, i) => (
-                        <td key={columns[i]?.name ?? i} data-column={columns[i]?.name} className="px-2 py-0.5 text-ink">
+                        <td key={columns[i]?.name ?? i} data-column={columns[i]?.name} className={`px-2 py-0.5 ${v === '—' ? 'text-ink-faint' : 'text-ink'} ${i === 0 ? 'border-l border-panel-edge' : ''}`}>
                           {v}
                         </td>
                       ))}
@@ -328,7 +338,8 @@ export function ScreenerPanel({ lake, coreReady, alerts, oms, onOms, instruments
             type="button"
             data-testid="screener-alert-oms"
             className="rounded border border-panel-edge px-2 py-0.5 hover:bg-panel-edge disabled:opacity-50"
-            disabled={plan === null}
+            disabled={plan === null || !omsReady}
+            title={omsReady ? '' : 'Connect the OMS first'}
             onClick={() => void alertOnOms()}
           >
             Alert on the OMS
@@ -338,22 +349,15 @@ export function ScreenerPanel({ lake, coreReady, alerts, oms, onOms, instruments
             OMS webhook
           </label>
         </div>
-        <div className="flex flex-wrap items-center gap-1 text-ink-muted">
-          <input data-testid="screener-oms-url" aria-label="OMS address" className="w-44 rounded border border-panel-edge bg-panel px-1 py-0.5 text-ink" value={oms.url} onChange={(e) => onOms({ ...oms, url: e.target.value })} />
-          <input
-            data-testid="screener-oms-token"
-            aria-label="OMS token"
-            type="password"
-            autoComplete="off"
-            placeholder="Bearer token"
-            className="w-32 rounded border border-panel-edge bg-panel px-1 py-0.5 text-ink"
-            value={oms.token}
-            onChange={(e) => onOms({ ...oms, token: e.target.value })}
-          />
-          <button type="button" data-testid="screener-oms-refresh" className="rounded border border-panel-edge px-2 py-0.5 hover:bg-panel-edge" onClick={() => void refreshOms()}>
-            Load OMS alerts
-          </button>
-        </div>
+        {omsReady ? (
+          <div className="flex flex-wrap items-center gap-1 text-ink-muted">
+            <button type="button" data-testid="screener-oms-refresh" className="rounded border border-panel-edge px-2 py-0.5 hover:bg-panel-edge" onClick={() => void refreshOms()}>
+              Load OMS alerts
+            </button>
+          </div>
+        ) : (
+          <ConnectOms panel="screener">Sign in to the OMS to run alerts on the server as well as in this browser.</ConnectOms>
+        )}
         {alertNote !== null && (
           <div data-testid="screener-alert-note" className="text-ink-muted">
             {alertNote}

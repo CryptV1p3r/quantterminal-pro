@@ -3,6 +3,7 @@ import { Command, Download, Ellipsis, FileJson, Info, Upload } from 'lucide-reac
 import { useCallback, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
 
 import { cn } from '../ui/cn.ts';
+import { IMPORT_BARS_INPUT } from '../ui/EmptyState.tsx';
 import { Tip } from '../ui/primitives.tsx';
 import { useDismiss } from '../ui/useDismiss.ts';
 import { SYNC_KEYS, SYNC_LABELS, type SyncKey, type SyncSettings } from '../workspace/state.ts';
@@ -79,7 +80,7 @@ export function DataMenu(props: DataMenuProps) {
           <label className={cn(ROW, !props.lakeReady && 'pointer-events-none opacity-45')}>
             <Upload />
             Import CSV, Parquet or Arrow
-            <input data-testid="import-input" type="file" accept={props.importAccept} className="hidden" disabled={!props.lakeReady} onChange={props.onImport} />
+            <input id={IMPORT_BARS_INPUT} data-testid="import-input" type="file" accept={props.importAccept} className="hidden" disabled={!props.lakeReady} onChange={props.onImport} />
           </label>
           <div className="flex items-center gap-2 px-2 py-1">
             <Download className="size-4 text-ink-muted" />

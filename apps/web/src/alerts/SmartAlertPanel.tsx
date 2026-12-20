@@ -12,7 +12,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { ChartMarker } from '../chart/ChartPane.tsx';
 import { toBarArrays } from '../indicators/series.ts';
-import type { OmsConnection } from '../screener/omsAlerts.ts';
+import { useOms } from '../oms/session.tsx';
+import { ConnectOms, useOmsReady } from '../ui/ConnectOms.tsx';
 import { formatNumber, formatTime } from '../ui/format.ts';
 import {
   armSmartAlert,
@@ -42,8 +43,6 @@ export interface AlertTarget {
 interface SmartAlertPanelProps {
   coreReady: boolean;
   target: AlertTarget | null;
-  oms: OmsConnection;
-  onOms: (oms: OmsConnection) => void;
   onMarkers: (paneId: string | null, markers: ChartMarker[]) => void;
 }
 
@@ -128,7 +127,8 @@ function Span({ text, start, end }: { text: string; start: number; end: number }
  * arrive, notifies by webhook and Web Push, and, once armed with one click, sends the bracket
  * order template attached to it (Alert → Bracket).
  */
-export function SmartAlertPanel({ coreReady, target, oms, onOms, onMarkers }: SmartAlertPanelProps) {
+export function SmartAlertPanel({ coreReady, target, onMarkers }: SmartAlertPanelProps) {
+  const oms = useOms().session.connection;
   const [text, setText] = useState(EXAMPLE_RULE);
   const [trigger, setTrigger] = useState<'edge' | 'every_bar'>('edge');
   const [cooldownMin, setCooldownMin] = useState(0);
@@ -156,7 +156,6 @@ export function SmartAlertPanel({ coreReady, target, oms, onOms, onMarkers }: Sm
   const [omsError, setOmsError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [live, setLive] = useState(false);
   const lastSeq = useRef<number | null>(null);
 
   const chartSymbol = target?.bars[0]?.symbol ?? '';
@@ -186,7 +185,7 @@ export function SmartAlertPanel({ coreReady, target, oms, onOms, onMarkers }: Sm
 
   const fractions = action.targets.reduce((sum, t) => sum + t.qty_fraction, 0);
   const plan = useMemo(() => (target === null ? null : preview(action, target.bars)), [action, target]);
-  const connected = oms.url.trim() !== '';
+  const connected = useOmsReady();
 
   const refresh = useCallback(async () => {
     if (!connected) return;
@@ -201,19 +200,18 @@ export function SmartAlertPanel({ coreReady, target, oms, onOms, onMarkers }: Sm
         setEvents((current) => [...newestFirst, ...current].slice(0, 100));
       }
       setOmsError(null);
-      setLive(true);
     } catch (error) {
       setOmsError(error instanceof Error ? error.message : String(error));
     }
   }, [oms, connected]);
 
-  // Poll once the OMS answered (a refresh or a created alert), or as soon as a token is given.
+  // Poll while signed in to the OMS (from the top bar's OMS menu).
   useEffect(() => {
-    if (!live && oms.token === '') return undefined;
+    if (!connected) return undefined;
     void refresh();
     const timer = setInterval(() => void refresh(), POLL_MS);
     return () => clearInterval(timer);
-  }, [refresh, live, oms.token]);
+  }, [refresh, connected]);
 
   const setTarget = (i: number, change: Partial<TargetRule>) =>
     setAction((a) => ({ ...a, targets: a.targets.map((t, j) => (j === i ? { ...t, ...change } : t)) }));
@@ -367,8 +365,8 @@ export function SmartAlertPanel({ coreReady, target, oms, onOms, onMarkers }: Sm
             <span className="col-span-3 flex flex-wrap items-center gap-1">
               {action.targets.map((t, i) => (
                 <span key={i} className="flex items-center gap-0.5 rounded border border-panel-edge px-1">
-                  <input type="number" min={0} step="any" value={t.r} onChange={(e) => setTarget(i, { r: Number(e.target.value) })} className={`${input} w-12`} />R
-                  <input type="number" min={0} max={100} value={Math.round(t.qty_fraction * 100)} onChange={(e) => setTarget(i, { qty_fraction: Number(e.target.value) / 100 })} className={`${input} w-12`} />%
+                  <input type="number" min={0} step="any" value={t.r} onChange={(e) => setTarget(i, { r: Number(e.target.value) })} className={`${input} w-14`} />R
+                  <input type="number" min={0} max={100} value={Math.round(t.qty_fraction * 100)} onChange={(e) => setTarget(i, { qty_fraction: Number(e.target.value) / 100 })} className={`${input} w-14`} />%
                   <button type="button" className="px-1 text-ink-muted hover:text-down" aria-label="Remove target" disabled={action.targets.length === 1} onClick={() => setAction({ ...action, targets: action.targets.filter((_, j) => j !== i) })}>
                     ×
                   </button>
@@ -399,17 +397,6 @@ export function SmartAlertPanel({ coreReady, target, oms, onOms, onMarkers }: Sm
       <section className="flex min-w-0 flex-col gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="font-semibold">OMS</span>
-          <input data-testid="alerts-oms-url" value={oms.url} onChange={(e) => onOms({ ...oms, url: e.target.value })} className={`${input} w-52`} aria-label="OMS address" />
-          <input
-            data-testid="alerts-oms-token"
-            type="password"
-            autoComplete="off"
-            value={oms.token}
-            placeholder="bearer token (kept in memory only)"
-            onChange={(e) => onOms({ ...oms, token: e.target.value })}
-            className={`${input} w-56`}
-            aria-label="OMS token"
-          />
           <button
             type="button"
             data-testid="alert-create"
@@ -437,6 +424,7 @@ export function SmartAlertPanel({ coreReady, target, oms, onOms, onMarkers }: Sm
             </button>
           )}
         </div>
+        {!connected && <ConnectOms panel="alerts">Sign in to the OMS to run alerts on the server and arm brackets.</ConnectOms>}
         {note !== null && (
           <div data-testid="alert-note" className="text-accent">
             {note}

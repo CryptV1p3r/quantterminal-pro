@@ -1,6 +1,9 @@
 import type { FundamentalRow, MarketStore } from '@quantterminal/sdk';
+import { FileSpreadsheet } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 
+import { cn } from '../ui/cn.ts';
+import { EMPTY_ACTION, EmptyState } from '../ui/EmptyState.tsx';
 import { formatCompact, formatNumber, formatPercent } from '../ui/format.ts';
 import { statement, valuation, type Period, type StatementRow } from './fundamentals.ts';
 import { MarketImport } from './MarketImport.tsx';
@@ -63,7 +66,7 @@ export function FundamentalsPanel({ store, activeSymbol, priceOf, version, onWri
   const value = useMemo(() => valuation(rows, price), [rows, price]);
 
   return (
-    <div data-testid="fundamentals-panel" className="flex flex-col gap-2 p-3 text-xs">
+    <div data-testid="fundamentals-panel" className="flex h-full flex-col gap-2 overflow-y-auto p-3 text-xs">
       <div className="flex flex-wrap items-center gap-2">
         <select
           data-testid="fundamentals-symbol"
@@ -126,11 +129,23 @@ export function FundamentalsPanel({ store, activeSymbol, priceOf, version, onWri
       </div>
       {error !== null && <span className="text-down">{error}</span>}
       {symbol === null ? (
-        <span className="text-ink-muted">
-          Load fundamentals with <code>quantterminal market LAKE fundamentals TICKER --export file.parquet</code> and import the file.
-        </span>
+        <EmptyState
+          icon={FileSpreadsheet}
+          title="No company fundamentals loaded"
+          testId="fundamentals-empty"
+          cli="uv run quantterminal market LAKE fundamentals AAPL MSFT --export fundamentals.parquet"
+          action={
+            <label htmlFor="fundamentals-import" aria-disabled={store === null} className={cn(EMPTY_ACTION, store === null && 'pointer-events-none opacity-45')}>
+              Import fundamentals
+            </label>
+          }
+        >
+          Import SEC filings data (Parquet or CSV) for statements, margins and valuation at the chart price.
+        </EmptyState>
       ) : table.periods.length === 0 ? (
-        <span className="text-ink-muted">No {period === 'FY' ? 'annual' : 'quarterly'} figures for {symbol}.</span>
+        <EmptyState icon={FileSpreadsheet} title={`No ${period === 'FY' ? 'annual' : 'quarterly'} figures for ${symbol}`} testId="fundamentals-empty">
+          Switch to {period === 'FY' ? 'quarterly' : 'annual'} periods or import more filings.
+        </EmptyState>
       ) : (
         <table data-testid="fundamentals-table" className="self-start border-collapse">
           <thead>
