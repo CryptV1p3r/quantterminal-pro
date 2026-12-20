@@ -108,15 +108,20 @@ export class OrderflowOverlay extends PluginBase {
         ctx.lineTo(mediaSize.width, Math.round(y) + 0.5);
         ctx.stroke();
         ctx.setLineDash([]);
-        ctx.font = '10px ui-sans-serif, system-ui, sans-serif';
+        ctx.font = '10px "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif';
         ctx.fillStyle = colour;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'bottom';
         ctx.fillText(label, 4, y - 2);
       };
-      level(p.poc, '#ffd54f', `POC ${p.poc}`, []);
-      level(p.value_area_high, '#90caf9', `VAH ${p.value_area_high}`, [4, 3]);
-      level(p.value_area_low, '#90caf9', `VAL ${p.value_area_low}`, [4, 3]);
+      // A thin profile can put the value-area edges on the POC row: name the shared level once
+      // instead of printing two labels over each other.
+      const pocNames = ['POC'];
+      if (p.poc !== null && p.value_area_high === p.poc) pocNames.push('VAH');
+      if (p.poc !== null && p.value_area_low === p.poc) pocNames.push('VAL');
+      level(p.poc, '#ffd54f', `${pocNames.join(' · ')} ${p.poc}`, []);
+      if (p.value_area_high !== p.poc) level(p.value_area_high, '#90caf9', `VAH ${p.value_area_high}`, [4, 3]);
+      if (p.value_area_low !== p.poc) level(p.value_area_low, '#90caf9', `VAL ${p.value_area_low}`, [4, 3]);
     });
   }
 }

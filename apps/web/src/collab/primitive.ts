@@ -126,7 +126,7 @@ export class CollabLayer extends PluginBase {
         ctx.fill();
         const width = ctx.measureText(cursor.name).width + 8;
         ctx.fillRect(p.x + 10, p.y + 10, width, 16);
-        ctx.fillStyle = '#0f141a';
+        ctx.fillStyle = '#0f0f0f';
         ctx.textBaseline = 'middle';
         ctx.fillText(cursor.name, p.x + 14, p.y + 18);
       }
@@ -134,7 +134,7 @@ export class CollabLayer extends PluginBase {
         const pin = this.scene.pins.find((x) => x.id === placed.id);
         if (pin === undefined) continue;
         const cy = placed.y - PIN_RADIUS - 4;
-        ctx.strokeStyle = pin.selected ? '#ffd54f' : pin.resolved ? '#5d6b7a' : '#f5a623';
+        ctx.strokeStyle = pin.selected ? '#ffd54f' : pin.resolved ? '#5d606b' : '#f5a623';
         ctx.lineWidth = 1.5;
         ctx.beginPath();
         ctx.moveTo(placed.x, placed.y);
@@ -144,7 +144,7 @@ export class CollabLayer extends PluginBase {
         ctx.beginPath();
         ctx.arc(placed.x, cy, PIN_RADIUS, 0, Math.PI * 2);
         ctx.fill();
-        ctx.fillStyle = pin.resolved ? '#8695a5' : '#0f141a';
+        ctx.fillStyle = pin.resolved ? '#8a8f9c' : '#0f0f0f';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(pin.label, placed.x, cy + 0.5);

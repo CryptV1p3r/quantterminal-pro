@@ -13,7 +13,7 @@
 
 import type * as Y from 'yjs';
 
-import { DRAWING_KINDS, type Anchor, type Drawing, type DrawingKind } from '../drawings/model.ts';
+import { DRAWING_KINDS, MAX_BRUSH_POINTS, type Anchor, type Drawing, type DrawingKind } from '../drawings/model.ts';
 
 /** A drawing as it is stored in a shared document. */
 export interface SharedDrawing {
@@ -55,7 +55,8 @@ export function parseShared(id: string, value: unknown): SharedDrawing | null {
   if (typeof value !== 'object' || value === null) return null;
   const v = value as Record<string, unknown>;
   if (v.id !== id || typeof v.kind !== 'string' || !KINDS.has(v.kind) || typeof v.chart !== 'string' || v.chart === '') return null;
-  if (!Array.isArray(v.anchors) || v.anchors.length < 1 || v.anchors.length > 2) return null;
+  const most = v.kind === 'brush' ? MAX_BRUSH_POINTS : 2;
+  if (!Array.isArray(v.anchors) || v.anchors.length < 1 || v.anchors.length > most) return null;
   const anchors: Anchor[] = [];
   for (const a of v.anchors as unknown[]) {
     if (typeof a !== 'object' || a === null) return null;

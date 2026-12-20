@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 
 import { SCREENSHOT_DIR, market, swingDaily } from './fixtures.ts';
+import { setIndicators } from './shell.ts';
 
 async function load(page: Page, rows: unknown[], name: string) {
   await page.getByTestId('file-input').setInputFiles({ name, mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(rows)) });
@@ -43,7 +44,7 @@ test('backtests on the active chart and runs the six graduation checks', async (
   await page.goto('/');
   await load(page, swingDaily(1500), 'swing.json');
   await expect(page.getByTestId('status')).toHaveText('1500 bars · SWING@sim 1d · swing.json');
-  await page.getByTestId('indicator-select').selectOption('ema');
+  await setIndicators(page, 'ema');
   await page.getByTestId('panel-tester').click();
   const sampleHash = await hash(page);
 

@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 
 import { SCREENSHOT_DIR } from './fixtures.ts';
+import { resizePanel } from './shell.ts';
 
 interface Tape {
   tick_size: number;
@@ -40,7 +41,7 @@ const book = TAPE.book.ts_ms.map((t, i) => ({
 
 test('footprint candles, imbalances, stacked zones, CVD and the DOM ladder from stored ticks and book', async ({ page }) => {
   test.setTimeout(120_000);
-  await page.setViewportSize({ width: 1600, height: 1100 });
+  await page.setViewportSize({ width: 1800, height: 1100 });
   await page.goto('/');
   await page.getByTestId('panel-orderflow').click();
 
@@ -78,7 +79,9 @@ test('footprint candles, imbalances, stacked zones, CVD and the DOM ladder from 
   await expect(summary).toContainText(`Lee-Ready agrees with the feed on ${(agree * 100).toFixed(1)}%`);
   await page.getByTestId('orderflow-sides').selectOption('feed');
 
-  // Coarser rows for reading: cell volumes print once the rows are tall enough.
+  // Coarser rows for reading: cell volumes print once the rows are tall enough and the
+  // panel is widened (by its left edge) so each footprint bar is wide enough for text.
+  await resizePanel(page, -700);
   await page.getByTestId('orderflow-timeframe').selectOption('60000');
   await page.getByTestId('orderflow-row-ticks').fill('5');
   await page.getByTestId('orderflow-imbalance').selectOption('diagonal');

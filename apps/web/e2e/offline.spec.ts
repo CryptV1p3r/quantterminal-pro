@@ -6,6 +6,7 @@ import { type Browser, chromium, expect, type Page, test } from '@playwright/tes
 
 import { SCREENSHOT_DIR, swingDaily } from './fixtures.ts';
 import { type Oms, type OmsUser, startOms } from './oms.ts';
+import { openPanel, pickTool, setIndicators } from './shell.ts';
 
 /**
  * Offline-first workstation: the production build's service worker caches the app, so with the
@@ -41,7 +42,7 @@ async function drawTrendline(page: Page, from: [number, number], to: [number, nu
   const at = ([fx, fy]: [number, number]) => ({ x: box.x + box.width * fx, y: box.y + box.height * fy });
   const a = at(from);
   const b = at(to);
-  await page.getByTestId('tool-trendline').click();
+  await pickTool(page, 'trendline');
   await page.mouse.move(a.x, a.y);
   await page.mouse.down();
   await page.mouse.move((a.x + b.x) / 2, (a.y + b.y) / 2, { steps: 4 });
@@ -89,7 +90,7 @@ async function offlineWorkstation(page: Page) {
   await context.setOffline(true);
   await page.reload();
   await expect(page.getByTestId('status')).toHaveText('1500 bars · SWING@sim 1d', { timeout: 60_000 });
-  await page.getByTestId('panel-workspace').click();
+  await openPanel(page, 'workspace');
   await expect(page.getByTestId('network-state')).toHaveAttribute('data-online', 'false');
   await expect(page.getByTestId('pwa-state')).toHaveAttribute('data-state', 'ready');
   await expect(pane(page)).toHaveAttribute('data-drawings', '1');
@@ -100,7 +101,7 @@ async function offlineWorkstation(page: Page) {
   await expect(pane(page)).toHaveAttribute('data-drawings', '2');
 
   // Indicators from the Rust/WASM core.
-  await page.getByTestId('indicator-select').selectOption('bbands');
+  await setIndicators(page, 'bbands');
   await expect(pane(page)).toHaveAttribute('data-indicator-lines', '3');
   await expect(page.getByTestId('indicator-error')).toHaveCount(0);
 
@@ -181,7 +182,7 @@ test('merges paper orders and drawings made offline when the network returns', a
 
   // The merged queue is placed exactly once, however often the documents sync again.
   await laptop.reload();
-  await laptop.getByTestId('panel-workspace').click();
+  await openPanel(laptop, 'workspace');
   await expect(laptop.getByTestId('queued-order')).toHaveAttribute('data-status', 'placed');
   const after = await oms.request<{ order: { order_id: string } }[]>('GET', '/v1/brackets', undefined, erin.token);
   expect(after.map((b) => b.order.order_id).filter((id) => id.startsWith('ws-'))).toEqual([orderId]);

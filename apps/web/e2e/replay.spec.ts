@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 import { SCREENSHOT_DIR, market } from './fixtures.ts';
+import { setIndicators } from './shell.ts';
 
 test('replays bars and ticks with paper orders, and steps back deterministically', async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 1000 });
@@ -11,7 +12,7 @@ test('replays bars and ticks with paper orders, and steps back deterministically
     buffer: Buffer.from(JSON.stringify(market())),
   });
   await expect(page.getByTestId('status')).toHaveText('600 bars · BTCUSDT@binance 1m · market.json');
-  await page.getByTestId('indicator-select').selectOption('ema');
+  await setIndicators(page, 'ema');
   await page.getByTestId('panel-replay').click();
   await page.getByTestId('replay-start-bar').fill('420');
   await page.getByTestId('replay-start').click();

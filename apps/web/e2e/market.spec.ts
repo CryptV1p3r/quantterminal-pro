@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 
 import { SCREENSHOT_DIR, market, swingDaily } from './fixtures.ts';
+import { activeSymbol, pickLayout, setSync } from './shell.ts';
 
 const IVV_SAMPLE = new URL('../../../packages/sdk-python/tests/market_payloads/IVV_holdings_sample.csv', import.meta.url);
 
@@ -38,7 +39,7 @@ test('heatmaps of the lake, an S&P 500 holdings file and live crypto markets', a
   }
   await expect(page.getByTestId('heatmap-group')).toHaveCount(2);
   await page.locator('[data-testid="heatmap-tile"][data-symbol="ETHUSDT@binance"]').click();
-  await expect(page.getByTestId('symbol-select')).toHaveValue('ETHUSDT@binance');
+  await expect(activeSymbol(page)).toHaveAttribute('data-instrument', 'ETHUSDT@binance');
 
   // A raw iShares IVV holdings download: equities only, sized by index weight, grouped by sector.
   await importCsv(page, 'heatmap-import', 'IVV_holdings.csv', readFileSync(IVV_SAMPLE, 'utf8'));
@@ -72,7 +73,7 @@ test('heatmaps of the lake, an S&P 500 holdings file and live crypto markets', a
   expect(await numberAttr(page, '[data-symbol="SOL"]', 'data-change')).toBeCloseTo((Math.sin(5 * 1.7) * 6) / 100, 12);
   await expect(page.locator('[data-symbol="ETH"]')).toHaveAttribute('data-chartable', 'true');
   await page.locator('[data-symbol="SOL"]').click();
-  await expect(page.getByTestId('symbol-select')).toHaveValue('SOLUSDT@binance');
+  await expect(activeSymbol(page)).toHaveAttribute('data-instrument', 'SOLUSDT@binance');
   await page.screenshot({ path: `${SCREENSHOT_DIR}/market-heatmap.png` });
 });
 
@@ -167,7 +168,7 @@ test('macro calendar lists releases and marks them on every chart', async ({ pag
   await page.setViewportSize({ width: 1600, height: 1000 });
   await page.goto('/');
   await load(page, swingDaily(1500), 'swing.json');
-  await page.getByTestId('layout-select').selectOption('2h');
+  await pickLayout(page, '2h');
   await page.getByTestId('panel-calendar').click();
   await importCsv(page, 'calendar-import', 'calendar.csv', CALENDAR);
   await expect(page.getByTestId('calendar-import-note')).toHaveText('Imported 9 calendar rows from calendar.csv');
@@ -194,7 +195,7 @@ test('macro calendar lists releases and marks them on every chart', async ({ pag
   await page.getByTestId('calendar-country').selectOption('');
   await expect(panes.nth(0)).toHaveAttribute('data-markers', '8');
   // Zoom both panes (date range sync) into the last months, where the releases are.
-  await page.getByTestId('sync-dateRange').click();
+  await setSync(page, 'dateRange', true);
   const box = (await page.getByTestId('chart-surface').nth(0).boundingBox())!;
   await page.mouse.move(box.x + box.width * 0.9, box.y + box.height * 0.5);
   for (let i = 0; i < 24; i += 1) await page.mouse.wheel(0, -600);

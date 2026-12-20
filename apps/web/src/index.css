@@ -1,18 +1,115 @@
 @import "tailwindcss";
 
+/*
+ * IBM Plex Sans (variable, Latin) for the interface and IBM Plex Mono for code, bundled so the
+ * workstation renders the same type offline, on Windows, macOS and Linux. Every number on screen
+ * uses tabular figures (`.tnum`, or the `tabular-nums` utility).
+ */
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 700;
+  src: url("../node_modules/@fontsource-variable/ibm-plex-sans/files/ibm-plex-sans-latin-wght-normal.woff2") format("woff2-variations");
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400;
+  src: url("../node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-400-normal.woff2") format("woff2");
+}
+
 @theme {
-  --color-panel: #0f141a;
-  --color-panel-edge: #1f2a35;
-  --color-panel-raised: #151d26;
+  --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Surfaces: the canvas the charts sit on, raised layers (menus, panels' headers), hover fills. */
+  --color-canvas: #0f0f0f;
+  --color-panel: #0f0f0f;
+  --color-panel-raised: #14161c;
+  --color-panel-hover: #1e222d;
+  /* Hairlines between regions, and the stronger edge of inputs and focusable controls. */
+  --color-panel-edge: #1e222d;
+  --color-edge-strong: #2a2e39;
+  /* Text: primary, secondary, and faint (decorative only, never body copy). */
+  --color-ink: #d1d4dc;
+  --color-ink-muted: #8a8f9c;
+  --color-ink-faint: #5d606b;
+  /* QuantTerminal cyan: state only (active tool, focus, live, the Trade action). */
   --color-accent: #4fc3f7;
-  --color-ink: #d7dee6;
-  --color-ink-muted: #8695a5;
+  --color-accent-strong: #29b6f6;
   --color-up: #26a69a;
   --color-down: #ef5350;
+  --color-warn: #f5a623;
+
+  --animate-pop-in: pop-in 120ms ease-out;
+  --animate-slide-in-right: slide-in-right 160ms ease-out;
+
+  @keyframes pop-in {
+    from {
+      opacity: 0;
+      transform: scale(0.97);
+    }
+    to {
+      opacity: 1;
+      transform: scale(1);
+    }
+  }
+  @keyframes slide-in-right {
+    from {
+      opacity: 0.4;
+      transform: translateX(16px);
+    }
+    to {
+      opacity: 1;
+      transform: translateX(0);
+    }
+  }
 }
 
 html,
 body {
-  background: var(--color-panel);
+  /* Native controls (selects, checkboxes, scrollbars, date inputs) render dark too; WebKitGTK
+     in the desktop shell otherwise draws light select boxes. */
+  color-scheme: dark;
+  background: var(--color-canvas);
   color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+/* Numbers line up in columns everywhere: quotes, tables, axes' neighbours, timers. */
+.tnum,
+input[type="number"],
+table {
+  font-variant-numeric: tabular-nums;
+}
+
+:focus-visible {
+  outline: 1px solid var(--color-accent);
+  outline-offset: 1px;
+}
+
+/* Quiet scrollbars that match the dark surfaces. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-edge-strong) transparent;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--color-accent) 30%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }

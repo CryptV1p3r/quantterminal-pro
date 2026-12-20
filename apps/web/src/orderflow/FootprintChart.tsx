@@ -58,8 +58,8 @@ export function FootprintChart({ footprint, delta, profile, showZones, showProfi
     if (container === null) return undefined;
     const chart = createChart(container, {
       autoSize: true,
-      layout: { background: { type: ColorType.Solid, color: '#0f141a' }, textColor: '#8695a5', panes: { separatorColor: '#253140' } },
-      grid: { vertLines: { color: '#161e27' }, horzLines: { color: '#161e27' } },
+      layout: { background: { type: ColorType.Solid, color: '#0f0f0f' }, textColor: '#8a8f9c', fontFamily: '"IBM Plex Sans", ui-sans-serif, system-ui, sans-serif', fontSize: 11, attributionLogo: false, panes: { separatorColor: '#1e222d' } },
+      grid: { vertLines: { color: '#17191f' }, horzLines: { color: '#17191f' } },
       timeScale: { timeVisible: true, secondsVisible: true, barSpacing: 64, minBarSpacing: 2 },
       rightPriceScale: { scaleMargins: { top: 0.04, bottom: 0.06 } },
     });

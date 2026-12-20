@@ -1,0 +1,66 @@
+import type { NormalizedBar } from '@quantterminal/sdk';
+import type { LiveMarketInfo } from '@quantterminal/sdk/live';
+import { describe, expect, it } from 'vitest';
+
+import type { LiveTap } from '../live/store.ts';
+import { DAY_MS, dayRange, formatChangePct, formatQuote, quoteOf, referenceClose, spanRange, type QuoteSource } from './quotes.ts';
+
+const HOUR = 3_600_000;
+const bar = (ts: number, close: number, high = close + 1, low = close - 1): NormalizedBar => ({
+  symbol: 'BTCUSDT',
+  venue: 'binance',
+  asset_class: 'CRYPTO',
+  timeframe: '1h',
+  ts_open: ts,
+  open: close,
+  high,
+  low,
+  close,
+  volume: 1,
+  quote_volume: close,
+  trades_count: 1,
+});
+const hourly = Array.from({ length: 49 }, (_, i) => bar(i * HOUR, 100 + i));
+const noTap: LiveTap = { latest: () => null, subscribe: () => () => undefined };
+
+describe('quotes', () => {
+  it('measures the change against the close a day back', () => {
+    // Newest bar opens at 48 h; the last bar opening at or before 24 h is the 24 h bar.
+    expect(referenceClose(hourly)).toBe(124);
+    expect(referenceClose(hourly.slice(0, 10))).toBeNull();
+    const daily = [bar(0, 10), bar(DAY_MS, 12)];
+    expect(referenceClose(daily)).toBe(10);
+  });
+
+  it('takes the 24 hour range and the span the bars cover', () => {
+    expect(dayRange(hourly)).toEqual({ low: 124, high: 149 });
+    expect(spanRange(hourly, 365 * DAY_MS)).toEqual({ low: 99, high: 149, coveredMs: 48 * HOUR });
+  });
+
+  it('prefers live ticks for the price and the venue list for the reference', () => {
+    const tick = bar(48 * HOUR, 160);
+    const tap: LiveTap = { latest: (key) => (key === 'BTCUSDT@binance 1h' ? tick : null), subscribe: () => () => undefined };
+    const market = { symbol: 'BTCUSDT', venue: 'binance', price: 150, changePct: 50 } as LiveMarketInfo;
+    const source: QuoteSource = {
+      tap,
+      liveKeyOf: (i) => (i === 'BTCUSDT@binance' ? 'BTCUSDT@binance 1h' : null),
+      barsOf: () => hourly,
+      marketOf: (i) => (i === 'BTCUSDT@binance' ? market : null),
+    };
+    const q = quoteOf(source, 'BTCUSDT@binance');
+    expect(q.price).toBe(160);
+    expect(q.change).toBeCloseTo(60, 9);
+    expect(q.changePct).toBeCloseTo(60, 9);
+    const lakeOnly = quoteOf({ tap: noTap, liveKeyOf: () => null, barsOf: () => hourly, marketOf: () => null }, 'X@y');
+    expect(lakeOnly).toEqual({ price: 148, change: 24, changePct: (24 / 124) * 100 });
+  });
+
+  it('formats prices and changes for the tabs', () => {
+    expect(formatQuote(45123.5)).toBe('45,123.50');
+    expect(formatQuote(1.23456)).toBe('1.2346');
+    expect(formatQuote(0.000123456)).toBe('0.00012346');
+    expect(formatQuote(null)).toBe('—');
+    expect(formatChangePct(-0.4)).toBe('−0.40%');
+    expect(formatChangePct(1.234)).toBe('+1.23%');
+  });
+});

@@ -4,8 +4,19 @@
  */
 
 /** The drawing tools. */
-export const DRAWING_KINDS = ['trendline', 'hline', 'vline', 'fib', 'price_range', 'date_range', 'note'] as const;
+export const DRAWING_KINDS = ['trendline', 'hline', 'vline', 'fib', 'price_range', 'date_range', 'note', 'brush'] as const;
 export type DrawingKind = (typeof DRAWING_KINDS)[number];
+
+/**
+ * What the chart's pointer does: draw one of the drawing kinds, or use a tool that leaves
+ * nothing behind (`zoom` to a dragged time span, `ruler` to measure between two points).
+ */
+export type ChartTool = DrawingKind | 'zoom' | 'ruler';
+
+/** Points a brush stroke keeps at most (older points are thinned out beyond this). */
+export const MAX_BRUSH_POINTS = 512;
+/** Pixels the pointer moves before a brush stroke takes another point. */
+export const BRUSH_STEP_PX = 3;
 
 /** Tool names for menus and the command palette. */
 export const DRAWING_LABELS: Record<DrawingKind, string> = {
@@ -16,10 +27,14 @@ export const DRAWING_LABELS: Record<DrawingKind, string> = {
   price_range: 'Price range',
   date_range: 'Date range',
   note: 'Annotation',
+  brush: 'Brush',
 };
 
-/** Points a drawing needs. */
-export const ANCHOR_COUNT: Record<DrawingKind, 1 | 2> = {
+/** Labels of every chart tool. */
+export const TOOL_LABELS: Record<ChartTool, string> = { ...DRAWING_LABELS, zoom: 'Zoom in', ruler: 'Measure' };
+
+/** Points a drawing needs; `free` follows the pointer while the button is down (brush). */
+export const ANCHOR_COUNT: Record<DrawingKind, 1 | 2 | 'free'> = {
   trendline: 2,
   hline: 1,
   vline: 1,
@@ -27,6 +42,7 @@ export const ANCHOR_COUNT: Record<DrawingKind, 1 | 2> = {
   price_range: 2,
   date_range: 2,
   note: 1,
+  brush: 'free',
 };
 
 /** A point on the chart: epoch milliseconds and price. */
@@ -73,6 +89,29 @@ export function dateRangeStats(a: Anchor, b: Anchor, barTimes: readonly number[]
   let bars = 0;
   for (const t of barTimes) if (t > from && t <= to) bars += 1;
   return { bars, ms: to - from };
+}
+
+/** The bar's open, high, low or close nearest to `price` (the drawing magnet). */
+export function magnetPrice(price: number, bar: { open: number; high: number; low: number; close: number }): number {
+  let best = bar.open;
+  for (const p of [bar.high, bar.low, bar.close]) if (Math.abs(p - price) < Math.abs(best - price)) best = p;
+  return best;
+}
+
+/**
+ * Appends a brush point when the pointer moved at least {@link BRUSH_STEP_PX} from the last
+ * one; past {@link MAX_BRUSH_POINTS} every other point is dropped (the first and newest stay).
+ */
+export function extendStroke(anchors: readonly Anchor[], points: readonly Point[], anchor: Anchor, p: Point): { anchors: Anchor[]; points: Point[] } {
+  const last = points[points.length - 1];
+  if (last !== undefined && Math.hypot(p.x - last.x, p.y - last.y) < BRUSH_STEP_PX) return { anchors: [...anchors], points: [...points] };
+  let nextAnchors = [...anchors, anchor];
+  let nextPoints = [...points, p];
+  if (nextAnchors.length > MAX_BRUSH_POINTS) {
+    nextAnchors = nextAnchors.filter((_, i) => i % 2 === 0 || i === nextAnchors.length - 1);
+    nextPoints = nextPoints.filter((_, i) => i % 2 === 0 || i === nextPoints.length - 1);
+  }
+  return { anchors: nextAnchors, points: nextPoints };
 }
 
 /** `1d 4h`, `35m`: the largest two units of a duration. */
@@ -156,6 +195,14 @@ function hitsShape(placed: Placed, p: Point, tolerance: number): boolean {
       if (box === undefined) return Math.hypot(p.x - a.x, p.y - a.y) <= tolerance;
       return p.x >= box.x && p.x <= box.x + box.width && p.y >= box.y && p.y <= box.y + box.height;
     }
+    case 'brush': {
+      for (let i = 1; i < placed.points.length; i += 1) {
+        const from = placed.points[i - 1];
+        const to = placed.points[i];
+        if (from !== undefined && to !== undefined && distanceToSegment(p, from, to) <= tolerance) return true;
+      }
+      return placed.points.length === 1 && Math.hypot(p.x - a.x, p.y - a.y) <= tolerance;
+    }
   }
 }
 
@@ -165,7 +212,8 @@ function hitsShape(placed: Placed, p: Point, tolerance: number): boolean {
  */
 export function hitTest(placed: readonly Placed[], p: Point, selectedId: string | null, tolerance = HIT_TOLERANCE): Hit | null {
   const selected = placed.find((d) => d.drawing.id === selectedId);
-  if (selected !== undefined) {
+  // A brush stroke moves as a whole: its points are not handles.
+  if (selected !== undefined && selected.drawing.kind !== 'brush') {
     const anchor = selected.points.findIndex((q) => Math.hypot(p.x - q.x, p.y - q.y) <= tolerance + 2);
     if (anchor >= 0) return { id: selected.drawing.id, anchor };
   }

@@ -187,5 +187,5 @@ test('risk cockpit reproduces the reference report from OMS positions and stress
   await expect(scenarios).toHaveCount(5);
   await page.locator('[data-testid="risk-scenario"][data-id="covid_2020"]').click();
 
-  await page.getByTestId('dock').screenshot({ path: join(SCREENSHOT_DIR, 'risk-stress-cockpit.png') });
+  await page.getByTestId('module-panel').screenshot({ path: join(SCREENSHOT_DIR, 'risk-stress-cockpit.png') });
 });

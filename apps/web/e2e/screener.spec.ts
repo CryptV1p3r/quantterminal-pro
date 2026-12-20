@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 import { SCREENSHOT_DIR, rng } from './fixtures.ts';
+import { activeSymbol } from './shell.ts';
 
 const DAY = 86_400_000;
 const LAST_DAY = Date.UTC(2026, 11, 8);
@@ -137,7 +138,7 @@ test('plain-English screens compile to DuckDB scans across asset classes and bec
 
   // Clicking a result shows it on the active chart.
   await page.locator(`[data-testid="screener-row"][data-symbol="${order[0]}"]`).click();
-  await expect(page.getByTestId('symbol-select')).toHaveValue(`${order[0]}@binance`);
+  await expect(activeSymbol(page)).toHaveAttribute('data-instrument', `${order[0]}@binance`);
 
   // Compile errors point at the words the compiler could not read.
   await query.fill('coins with rsi < banana');

@@ -22,17 +22,17 @@ const highlight = HighlightStyle.define([
   { tag: [tags.number, tags.bool, tags.null], color: '#f78c6c' },
   { tag: [tags.propertyName, tags.attributeName], color: '#82aaff' },
   { tag: [tags.function(tags.variableName), tags.function(tags.propertyName)], color: '#ffcb6b' },
-  { tag: [tags.comment, tags.lineComment, tags.blockComment], color: '#5d6b7a', fontStyle: 'italic' },
+  { tag: [tags.comment, tags.lineComment, tags.blockComment], color: '#5d606b', fontStyle: 'italic' },
   { tag: [tags.typeName, tags.className], color: '#4fc3f7' },
-  { tag: [tags.operator, tags.punctuation, tags.bracket], color: '#8695a5' },
-  { tag: tags.variableName, color: '#e6edf3' },
+  { tag: [tags.operator, tags.punctuation, tags.bracket], color: '#8a8f9c' },
+  { tag: tags.variableName, color: '#e3e5ea' },
 ]);
 
 const theme = EditorView.theme(
   {
-    '&': { backgroundColor: '#0f141a', color: '#e6edf3', fontSize: '13px', height: '100%' },
-    '.cm-content': { caretColor: '#4fc3f7', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' },
-    '.cm-gutters': { backgroundColor: '#0f141a', color: '#5d6b7a', border: 'none' },
+    '&': { backgroundColor: '#0f0f0f', color: '#e3e5ea', fontSize: '13px', height: '100%' },
+    '.cm-content': { caretColor: '#4fc3f7', fontFamily: '"IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace' },
+    '.cm-gutters': { backgroundColor: '#0f0f0f', color: '#5d606b', border: 'none' },
     '.cm-activeLine, .cm-activeLineGutter': { backgroundColor: '#16202a' },
     '&.cm-focused .cm-selectionBackground, .cm-selectionBackground': { backgroundColor: '#264f78' },
     '.cm-scroller': { overflow: 'auto' },

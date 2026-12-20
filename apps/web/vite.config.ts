@@ -78,7 +78,7 @@ const pwa = VitePWA({
   },
   injectManifest: {
     rollupFormat: 'iife',
-    globPatterns: ['**/*.{js,mjs,css,html,wasm,json,png,svg,webmanifest}'],
+    globPatterns: ['**/*.{js,mjs,css,html,wasm,json,png,svg,webmanifest,woff2}'],
     globIgnores: ['**/*.map', 'pyodide/**'],
     maximumFileSizeToCacheInBytes: 64 * 1024 * 1024,
   },

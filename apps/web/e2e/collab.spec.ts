@@ -2,6 +2,7 @@ import { type Browser, expect, type Locator, type Page, test } from '@playwright
 
 import { SCREENSHOT_DIR, walk } from './fixtures.ts';
 import { type Oms, type OmsUser, startOms } from './oms.ts';
+import { pickTool } from './shell.ts';
 
 /**
  * Two people in one chart room on a real OMS: presence and shared cursors, co-drawing with
@@ -117,11 +118,11 @@ test('shares a chart room: cursors, co-drawing with roles, pinned comments and a
   await expect(pane(b)).toHaveAttribute('data-cursors', '1');
 
   // Co-drawing: Alice's trendline reaches Bob; Bob, a viewer, cannot draw on the room chart.
-  await a.getByTestId('tool-trendline').click();
+  await pickTool(a, 'trendline');
   await drag(a, [0.3, 0.6], [0.6, 0.3]);
   await expect(pane(a)).toHaveAttribute('data-drawings', '1');
   await expect(pane(b)).toHaveAttribute('data-drawings', '1');
-  await b.getByTestId('tool-trendline').click();
+  await pickTool(b, 'trendline');
   await drag(b, [0.2, 0.2], [0.4, 0.5]);
   await b.waitForTimeout(500);
   await expect(pane(b)).toHaveAttribute('data-drawings', '1');
@@ -134,7 +135,7 @@ test('shares a chart room: cursors, co-drawing with roles, pinned comments and a
   await expect(b.getByTestId('collab-room')).toContainText('you co-editor', { timeout: 20_000 });
   await expect(b.getByTestId('collab-status')).toHaveAttribute('data-synced', 'true');
   await expect(b.getByTestId('comment-pick')).toBeVisible();
-  await b.getByTestId('tool-fib').click();
+  await pickTool(b, 'fib');
   await drag(b, [0.25, 0.7], [0.55, 0.25]);
   await expect(pane(b)).toHaveAttribute('data-drawings', '2');
   await expect(pane(a)).toHaveAttribute('data-drawings', '2');
@@ -169,6 +170,7 @@ test('shares a chart room: cursors, co-drawing with roles, pinned comments and a
   // Zoom in: the pin moves with the chart, and the pixel it moved to still means the same
   // price and time (picking there again reads back the thread's anchor).
   await a.mouse.move(surface.x + surface.width * 0.8, surface.y + surface.height * 0.5);
+  await a.mouse.wheel(0, -600);
   await a.mouse.wheel(0, -600);
   await expect.poll(async () => Math.abs(((await pins(a))[0]?.x ?? before.x) - before.x)).toBeGreaterThan(20);
   await a.waitForTimeout(300);

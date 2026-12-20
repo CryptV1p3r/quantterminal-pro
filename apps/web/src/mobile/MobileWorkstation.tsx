@@ -29,6 +29,7 @@ import { periodsPerYear } from '../tester/StrategyTester.tsx';
 import { LineChart } from '../ui/charts.tsx';
 import { formatNumber, formatPercent } from '../ui/format.ts';
 import { input, OmsFields } from '../ui/OmsFields.tsx';
+import { BrandMark } from '../shell/icons.tsx';
 import { CodeEditor } from './CodeEditor.tsx';
 
 interface MobileWorkstationProps {
@@ -75,6 +76,7 @@ export function MobileWorkstation({ series, catalog, indicatorsFor, drawings, on
   return (
     <div data-testid="mobile-workstation" className="flex h-full flex-col bg-panel text-ink" style={{ paddingTop: 'env(safe-area-inset-top)' }}>
       <header className="flex items-center gap-2 border-b border-panel-edge px-3 py-2 text-sm">
+        <BrandMark className="size-[18px] shrink-0 text-accent" />
         <span className="font-semibold">QuantTerminal</span>
         <span data-testid="mobile-status" className="min-w-0 flex-1 truncate text-xs text-ink-muted">
           {status}
