@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import type { HistorySource, TimedPage } from '../src/live/backfill.ts';
+import { mergeBars, newestHole, type HistorySource, type TimedPage } from '../src/live/backfill.ts';
 import { parseBinanceKlines } from '../src/live/binance.ts';
 import type { BarUpdate } from '../src/live/candles.ts';
 import { parseHyperliquidCandles } from '../src/live/hyperliquid.ts';
@@ -186,6 +186,113 @@ describe('LiveHub on Hyperliquid', () => {
     expect(reasons.filter((r) => r === 'confirm').length).toBeGreaterThanOrEqual(1);
     expect(history.calls.some((c) => c.startsWith(`from ${coin} 1m`))).toBe(true);
     expect(hub.venueStatus('hyperliquid').latencyKind).toBe('rtt');
+    hub.stop();
+  });
+});
+
+/** A venue with 3,000 one-minute BTC candles, serving `pageLimit` per request from `servedFromMs` on. */
+class SyntheticHistory implements HistorySource {
+  readonly clockOffsetMs = 0;
+  readonly calls: string[] = [];
+  constructor(
+    readonly venue: 'binance' | 'hyperliquid',
+    readonly bars: readonly NormalizedBar[],
+    readonly pageLimit: number,
+    private readonly servedFromMs = Number.NEGATIVE_INFINITY,
+  ) {}
+  syncClock(): Promise<void> {
+    return Promise.resolve();
+  }
+  private served(): NormalizedBar[] {
+    return this.bars.filter((b) => b.ts_open >= this.servedFromMs);
+  }
+  latest(_symbol: string, _timeframe: string, limit = this.pageLimit): Promise<TimedPage> {
+    this.calls.push('latest');
+    return Promise.resolve({ bars: this.served().slice(-limit), forming: null, window: { fromMs: 0, toMs: 0 } });
+  }
+  before(_symbol: string, _timeframe: string, beforeOpenMs: number): Promise<TimedPage> {
+    this.calls.push(`before ${beforeOpenMs}`);
+    return Promise.resolve({ bars: this.served().filter((b) => b.ts_open < beforeOpenMs).slice(-this.pageLimit), forming: null, window: { fromMs: 0, toMs: 0 } });
+  }
+  from(_symbol: string, _timeframe: string, fromOpenMs: number, limit = this.pageLimit): Promise<TimedPage> {
+    this.calls.push(`from ${fromOpenMs}`);
+    return Promise.resolve({ bars: this.served().filter((b) => b.ts_open >= fromOpenMs).slice(0, limit), forming: null, window: { fromMs: 0, toMs: 0 } });
+  }
+}
+
+const MINUTE = 60_000;
+const T0 = Date.UTC(2026, 11, 18, 0, 0);
+const candles = (count: number): NormalizedBar[] =>
+  Array.from({ length: count }, (_, i) => ({
+    symbol: 'BTC',
+    venue: 'hyperliquid',
+    asset_class: 'CRYPTO',
+    timeframe: '1m',
+    ts_open: T0 + i * MINUTE,
+    open: 45_000 + i,
+    high: 45_001 + i,
+    low: 44_999 + i,
+    close: 45_000.5 + i,
+    volume: 1,
+    quote_volume: 45_000 + i,
+    trades_count: 10,
+  }));
+
+describe('newestHole', () => {
+  it('finds the newest run of missing buckets', () => {
+    const bars = candles(10);
+    const holed = [...bars.slice(0, 3), ...bars.slice(5, 7), ...bars.slice(9)];
+    expect(newestHole(holed, '1m')).toEqual({ afterOpenMs: T0 + 6 * MINUTE, beforeOpenMs: T0 + 9 * MINUTE, missing: 2 });
+    expect(newestHole(holed.slice(0, 5), '1m')).toEqual({ afterOpenMs: T0 + 2 * MINUTE, beforeOpenMs: T0 + 5 * MINUTE, missing: 2 });
+    expect(newestHole(bars, '1m')).toBeNull();
+    expect(newestHole([], '1m')).toBeNull();
+  });
+});
+
+describe('LiveHub.stitch', () => {
+  async function started(history: SyntheticHistory) {
+    const timers = new FakeTimers(T0 + 3_000 * MINUTE);
+    const { factory } = fakeSockets();
+    const events: HistoryUpdate[] = [];
+    const hub = new LiveHub({ sockets: factory, history: { hyperliquid: history }, timers, initialBars: 1_000 }, { history: (_k, u) => events.push(u) });
+    hub.setWants([{ venue: 'hyperliquid', symbol: 'BTC', timeframes: ['1m'] }]);
+    await flush();
+    return { hub, events };
+  }
+
+  it('fills the hole between cached lake bars and the first REST page', async () => {
+    const all = candles(3_000);
+    const history = new SyntheticHistory('hyperliquid', all, 500);
+    const { hub, events } = await started(history);
+    const initial = events[0];
+    expect(initial?.reason).toBe('initial');
+    // The chart holds the cached session (bars 0-499) and the newest 1,000 bars (2,000-2,999).
+    const cached = all.slice(0, 500);
+    let held = mergeBars(cached, initial?.bars ?? []);
+    const hole = newestHole(held, '1m');
+    expect(hole).toEqual({ afterOpenMs: T0 + 499 * MINUTE, beforeOpenMs: T0 + 2_000 * MINUTE, missing: 1_500 });
+    const key = liveKey('hyperliquid', 'BTC', '1m');
+    expect(await hub.stitch(key, hole?.afterOpenMs ?? 0, hole?.beforeOpenMs ?? 0)).toBe(1_500);
+    expect(history.calls.filter((c) => c.startsWith('from'))).toEqual([`from ${T0 + 500 * MINUTE}`, `from ${T0 + 1_000 * MINUTE}`, `from ${T0 + 1_500 * MINUTE}`]);
+    const stitched = events.at(-1);
+    expect(stitched?.reason).toBe('gap');
+    held = mergeBars(held, stitched?.bars ?? []);
+    expect(held.map((b) => b.ts_open)).toEqual(all.map((b) => b.ts_open));
+    expect(newestHole(held, '1m')).toBeNull();
+    hub.stop();
+  });
+
+  it('adds nothing when the venue no longer serves the hole', async () => {
+    const all = candles(3_000);
+    // Like Hyperliquid's candle retention: only the newest 1,000 minutes are served.
+    const history = new SyntheticHistory('hyperliquid', all, 500, T0 + 2_000 * MINUTE);
+    const { hub, events } = await started(history);
+    const key = liveKey('hyperliquid', 'BTC', '1m');
+    expect(await hub.stitch(key, T0 + 499 * MINUTE, T0 + 2_000 * MINUTE)).toBe(0);
+    expect(events.map((e) => e.reason)).toEqual(['initial']);
+    // Unknown series or an empty range do nothing.
+    expect(await hub.stitch('ETH@hyperliquid 1m', T0, T0 + 10 * MINUTE)).toBe(0);
+    expect(await hub.stitch(key, T0 + 10 * MINUTE, T0)).toBe(0);
     hub.stop();
   });
 });

@@ -45,7 +45,7 @@ const DEFAULTS: FootprintOptions = {
   bidImbalanceColor: '#ff5252',
   askImbalanceColor: '#00e676',
   pocColor: '#ffd54f',
-  textColor: '#c9d4df',
+  textColor: '#c4c8d0',
   minTextRowHeight: 9,
   priceLineVisible: false,
   lastValueVisible: true,
@@ -92,7 +92,7 @@ class FootprintRenderer implements ICustomSeriesPaneRenderer {
         stats.text ||= showText;
         const fontPx = Math.min(11, Math.max(7, rowHeight * 0.78));
         if (showText) {
-          ctx.font = `${fontPx}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+          ctx.font = `${fontPx}px "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace`;
           ctx.textBaseline = 'middle';
         }
         const scale = bar.maxCell > 0 ? 1 / bar.maxCell : 0;

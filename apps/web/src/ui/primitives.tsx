@@ -1,0 +1,183 @@
+/**
+ * Accessible primitives for the shell, adapted from shadcn/ui (new-york v4) on Radix: tooltip,
+ * popover, dialog and dropdown menu, styled with the workstation's dark tokens.
+ */
+import { XIcon, CheckIcon, ChevronRightIcon } from 'lucide-react';
+import { Dialog as DialogPrimitive, DropdownMenu as MenuPrimitive, Popover as PopoverPrimitive, Tooltip as TooltipPrimitive } from 'radix-ui';
+import type { ComponentProps, ReactNode } from 'react';
+
+import { cn } from './cn.ts';
+
+const SURFACE = 'rounded-md border border-edge-strong bg-panel-raised text-ink shadow-[0_8px_24px_rgba(0,0,0,0.5)]';
+
+export function TooltipProvider({ delayDuration = 350, ...props }: ComponentProps<typeof TooltipPrimitive.Provider>) {
+  return <TooltipPrimitive.Provider delayDuration={delayDuration} skipDelayDuration={150} {...props} />;
+}
+
+/** A hover and focus label; `side` defaults to below the trigger. */
+export function Tip({
+  label,
+  side = 'bottom',
+  shortcut,
+  children,
+}: {
+  label: ReactNode;
+  side?: 'top' | 'right' | 'bottom' | 'left';
+  shortcut?: string;
+  children: ReactNode;
+}) {
+  return (
+    <TooltipPrimitive.Root>
+      <TooltipPrimitive.Trigger asChild>{children}</TooltipPrimitive.Trigger>
+      <TooltipPrimitive.Portal>
+        <TooltipPrimitive.Content
+          side={side}
+          sideOffset={6}
+          className="z-[70] flex items-center gap-2 rounded bg-[#2a2e39] px-2 py-1 text-xs text-ink shadow-lg data-[state=delayed-open]:animate-pop-in"
+        >
+          {label}
+          {shortcut !== undefined && <kbd className="font-sans text-[11px] text-ink-muted">{shortcut}</kbd>}
+        </TooltipPrimitive.Content>
+      </TooltipPrimitive.Portal>
+    </TooltipPrimitive.Root>
+  );
+}
+
+export const Popover = PopoverPrimitive.Root;
+export const PopoverTrigger = PopoverPrimitive.Trigger;
+export const PopoverAnchor = PopoverPrimitive.Anchor;
+
+export function PopoverContent({ className, align = 'start', sideOffset = 6, ...props }: ComponentProps<typeof PopoverPrimitive.Content>) {
+  return (
+    <PopoverPrimitive.Portal forceMount={props.forceMount}>
+      <PopoverPrimitive.Content
+        align={align}
+        sideOffset={sideOffset}
+        collisionPadding={8}
+        className={cn(SURFACE, 'z-50 p-1 outline-none data-[state=open]:animate-pop-in data-[state=closed]:hidden', className)}
+        {...props}
+      />
+    </PopoverPrimitive.Portal>
+  );
+}
+
+export const Dialog = DialogPrimitive.Root;
+export const DialogTitle = DialogPrimitive.Title;
+export const DialogDescription = DialogPrimitive.Description;
+export const DialogClose = DialogPrimitive.Close;
+
+export function DialogContent({
+  className,
+  children,
+  title,
+  description,
+  ...props
+}: ComponentProps<typeof DialogPrimitive.Content> & { title: string; description?: string }) {
+  return (
+    <DialogPrimitive.Portal>
+      <DialogPrimitive.Overlay className="fixed inset-0 z-[60] bg-black/55" />
+      <DialogPrimitive.Content
+        className={cn(
+          SURFACE,
+          'fixed top-[12vh] left-1/2 z-[60] flex max-h-[76vh] w-[min(640px,calc(100vw-2rem))] -translate-x-1/2 flex-col outline-none data-[state=open]:animate-pop-in',
+          className,
+        )}
+        {...props}
+      >
+        <div className="flex h-11 shrink-0 items-center gap-2 border-b border-panel-edge pr-2 pl-4">
+          <DialogPrimitive.Title className="text-sm font-semibold text-ink">{title}</DialogPrimitive.Title>
+          {description === undefined ? (
+            <DialogPrimitive.Description className="sr-only">{title}</DialogPrimitive.Description>
+          ) : (
+            <DialogPrimitive.Description className="truncate text-xs text-ink-muted">{description}</DialogPrimitive.Description>
+          )}
+          <DialogPrimitive.Close
+            aria-label="Close"
+            className="ml-auto grid size-7 place-items-center rounded text-ink-muted hover:bg-panel-hover hover:text-ink"
+          >
+            <XIcon className="size-4" />
+          </DialogPrimitive.Close>
+        </div>
+        {children}
+      </DialogPrimitive.Content>
+    </DialogPrimitive.Portal>
+  );
+}
+
+export const Menu = MenuPrimitive.Root;
+export const MenuTrigger = MenuPrimitive.Trigger;
+export const MenuGroup = MenuPrimitive.Group;
+export const MenuSub = MenuPrimitive.Sub;
+export const MenuRadioGroup = MenuPrimitive.RadioGroup;
+
+export function MenuContent({ className, sideOffset = 6, align = 'start', ...props }: ComponentProps<typeof MenuPrimitive.Content>) {
+  return (
+    <MenuPrimitive.Portal>
+      <MenuPrimitive.Content
+        sideOffset={sideOffset}
+        align={align}
+        collisionPadding={8}
+        className={cn(
+          SURFACE,
+          'z-50 max-h-(--radix-dropdown-menu-content-available-height) min-w-40 overflow-y-auto p-1 data-[state=open]:animate-pop-in',
+          className,
+        )}
+        {...props}
+      />
+    </MenuPrimitive.Portal>
+  );
+}
+
+const ITEM =
+  'relative flex h-8 cursor-default items-center gap-2.5 rounded px-2 text-[13px] text-ink outline-none select-none data-[disabled]:pointer-events-none data-[disabled]:opacity-40 data-[highlighted]:bg-panel-hover [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-ink-muted';
+
+export function MenuItem({ className, ...props }: ComponentProps<typeof MenuPrimitive.Item>) {
+  return <MenuPrimitive.Item className={cn(ITEM, className)} {...props} />;
+}
+
+export function MenuCheckboxItem({ className, children, ...props }: ComponentProps<typeof MenuPrimitive.CheckboxItem>) {
+  return (
+    <MenuPrimitive.CheckboxItem className={cn(ITEM, 'pr-8', className)} {...props}>
+      {children}
+      <MenuPrimitive.ItemIndicator className="absolute right-2">
+        <CheckIcon className="text-accent!" />
+      </MenuPrimitive.ItemIndicator>
+    </MenuPrimitive.CheckboxItem>
+  );
+}
+
+export function MenuRadioItem({ className, children, ...props }: ComponentProps<typeof MenuPrimitive.RadioItem>) {
+  return (
+    <MenuPrimitive.RadioItem className={cn(ITEM, 'pr-8 data-[state=checked]:text-accent', className)} {...props}>
+      {children}
+      <MenuPrimitive.ItemIndicator className="absolute right-2">
+        <CheckIcon className="text-accent!" />
+      </MenuPrimitive.ItemIndicator>
+    </MenuPrimitive.RadioItem>
+  );
+}
+
+export function MenuLabel({ className, ...props }: ComponentProps<typeof MenuPrimitive.Label>) {
+  return <MenuPrimitive.Label className={cn('px-2 pt-2 pb-1 text-[11px] font-medium text-ink-faint', className)} {...props} />;
+}
+
+export function MenuSeparator({ className, ...props }: ComponentProps<typeof MenuPrimitive.Separator>) {
+  return <MenuPrimitive.Separator className={cn('-mx-1 my-1 h-px bg-panel-edge', className)} {...props} />;
+}
+
+export function MenuSubTrigger({ className, children, ...props }: ComponentProps<typeof MenuPrimitive.SubTrigger>) {
+  return (
+    <MenuPrimitive.SubTrigger className={cn(ITEM, 'data-[state=open]:bg-panel-hover', className)} {...props}>
+      {children}
+      <ChevronRightIcon className="ml-auto" />
+    </MenuPrimitive.SubTrigger>
+  );
+}
+
+export function MenuSubContent({ className, ...props }: ComponentProps<typeof MenuPrimitive.SubContent>) {
+  return (
+    <MenuPrimitive.Portal>
+      <MenuPrimitive.SubContent className={cn(SURFACE, 'z-50 min-w-40 p-1 data-[state=open]:animate-pop-in', className)} {...props} />
+    </MenuPrimitive.Portal>
+  );
+}

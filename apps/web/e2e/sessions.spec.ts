@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 import { SCREENSHOT_DIR, walk } from './fixtures.ts';
+import { openPanel } from './shell.ts';
 
 const MON = Date.UTC(2026, 0, 5);
 
@@ -63,7 +64,7 @@ test('custom sessions shade the chart and anchor VWAP bands, the initial balance
 
   // The setup is kept across reloads.
   await page.reload();
-  await page.getByTestId('panel-sessions').click();
+  await openPanel(page, 'sessions');
   await expect(page.getByTestId('session-shade-london')).toBeChecked();
   await expect(page.getByTestId('session-analytics')).toHaveValue('custom_ny_cash_utc');
 });

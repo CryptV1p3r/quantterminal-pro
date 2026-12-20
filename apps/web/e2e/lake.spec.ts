@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
 
 import { bars } from './fixtures.ts';
+import { closeDataMenu, openDataMenu, pickSymbol } from './shell.ts';
 
 const SERIES = bars(120);
 
@@ -23,8 +24,10 @@ async function lakeReady(page: Page) {
 
 /** Exports the active series and returns the downloaded file. */
 async function exportAs(page: Page, format: 'csv' | 'parquet' | 'arrow') {
+  await openDataMenu(page);
   await page.getByTestId('export-format').selectOption(format);
   const [download] = await Promise.all([page.waitForEvent('download'), page.getByTestId('export-button').click()]);
+  await closeDataMenu(page);
   const path = await download.path();
   return { name: download.suggestedFilename(), bytes: await readFile(path) };
 }
@@ -111,7 +114,7 @@ test('exports only the selected series', async ({ page }) => {
   const other = bars(30).map((bar) => ({ ...bar, symbol: 'NQZ6' }));
   await openJson(page, [...SERIES, ...other]);
   await expect(page.getByTestId('lake-status')).toHaveText('Lake: 150 bars saved in this browser');
-  await page.getByTestId('series-select').selectOption('NQZ6@cme 1m');
+  await pickSymbol(page, 'NQZ6@cme');
   const csv = await exportAs(page, 'csv');
   expect(csv.name).toBe('NQZ6_cme_1m.csv');
   const rows = csv.bytes.toString('utf8').trimEnd().split('\n').slice(1);

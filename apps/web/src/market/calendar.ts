@@ -4,7 +4,7 @@ import type { MacroEvent } from '@quantterminal/sdk';
 
 import type { ChartMarker } from '../chart/ChartPane.tsx';
 
-export const IMPORTANCE_COLORS: Record<1 | 2 | 3, string> = { 1: '#8695a5', 2: '#f5a623', 3: '#ef5350' };
+export const IMPORTANCE_COLORS: Record<1 | 2 | 3, string> = { 1: '#8a8f9c', 2: '#f5a623', 3: '#ef5350' };
 export const IMPORTANCE_LABELS: Record<1 | 2 | 3, string> = { 1: 'Low', 2: 'Medium', 3: 'High' };
 
 /**

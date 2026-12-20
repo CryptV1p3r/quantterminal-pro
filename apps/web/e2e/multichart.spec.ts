@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 
 import { SCREENSHOT_DIR, market } from './fixtures.ts';
+import { pickLayout, pickSymbol, pickTimeframe, pickTool, setIndicators, setSync } from './shell.ts';
 
 async function loadMarket(page: Page) {
   await page.goto('/');
@@ -42,12 +43,12 @@ test('lays out 1 to 16 synchronized chart panes', async ({ page }) => {
     ['16', 16],
     ['1', 1],
   ] as const) {
-    await page.getByTestId('layout-select').selectOption(id);
+    await pickLayout(page, id);
     await expect(page.getByTestId('grid-cell')).toHaveCount(count);
     await expect(page.getByTestId('chart-pane')).toHaveCount(count);
     await expect(page.getByTestId('chart-grid')).toHaveAttribute('data-pane-count', String(count));
   }
-  await page.getByTestId('layout-select').selectOption('16');
+  await pickLayout(page, '16');
   await expect(page.getByTestId('chart-pane').nth(15).locator('canvas').first()).toBeVisible();
   await page.screenshot({ path: `${SCREENSHOT_DIR}/multichart-16.png` });
 });
@@ -55,7 +56,7 @@ test('lays out 1 to 16 synchronized chart panes', async ({ page }) => {
 test('syncs symbol, timeframe, crosshair, date range and drawings across panes', async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 1000 });
   await loadMarket(page);
-  await page.getByTestId('layout-select').selectOption('4');
+  await pickLayout(page, '4');
   const panes = page.getByTestId('chart-pane');
   await expect(panes).toHaveCount(4);
 
@@ -64,14 +65,13 @@ test('syncs symbol, timeframe, crosshair, date range and drawings across panes',
   for (const [i, symbol] of symbols.entries()) {
     await page.getByTestId('grid-cell').nth(i).click({ position: { x: 20, y: 20 } });
     await expect(page.getByTestId('grid-cell').nth(i)).toHaveAttribute('data-active', 'true');
-    await page.getByTestId('symbol-select').selectOption(symbol);
+    await pickSymbol(page, symbol);
     await expect(panes.nth(i)).toHaveAttribute('data-series', `${symbol} 1m`);
   }
 
   // Timeframe sync: one change re-aggregates every pane.
-  await page.getByTestId('sync-timeframe').click();
-  await expect(page.getByTestId('sync-timeframe')).toHaveAttribute('aria-pressed', 'true');
-  await page.getByTestId('timeframe-select').selectOption('5m');
+  await setSync(page, 'timeframe', true);
+  await pickTimeframe(page, '5m');
   for (const [i, symbol] of symbols.entries()) {
     await expect(panes.nth(i)).toHaveAttribute('data-series', `${symbol} 5m`);
     await expect(panes.nth(i)).toHaveAttribute('data-bars', '120');
@@ -85,7 +85,7 @@ test('syncs symbol, timeframe, crosshair, date range and drawings across panes',
   await expect(page.getByTestId('chart-surface').nth(3)).toHaveAttribute('data-crosshair', crossTime ?? '');
 
   // Date range sync: zooming one pane zooms the others to the same dates.
-  await page.getByTestId('sync-dateRange').click();
+  await setSync(page, 'dateRange', true);
   await page.mouse.move(hover.x, hover.y);
   await page.mouse.wheel(0, -400);
   const surface0 = page.getByTestId('chart-surface').nth(0);
@@ -100,24 +100,24 @@ test('syncs symbol, timeframe, crosshair, date range and drawings across panes',
 
   // Symbol sync: the active pane's symbol goes to every pane.
   await page.getByTestId('grid-cell').nth(0).click({ position: { x: 20, y: 20 } });
-  await page.getByTestId('sync-symbol').click();
+  await setSync(page, 'symbol', true);
   for (let i = 0; i < 4; i += 1) await expect(panes.nth(i)).toHaveAttribute('data-series', 'BTCUSDT@binance 5m');
-  await page.getByTestId('sync-symbol').click();
+  await setSync(page, 'symbol', false);
   await page.getByTestId('grid-cell').nth(1).click({ position: { x: 20, y: 20 } });
-  await page.getByTestId('symbol-select').selectOption('ETHUSDT@binance');
+  await pickSymbol(page, 'ETHUSDT@binance');
   await page.getByTestId('grid-cell').nth(0).click({ position: { x: 20, y: 20 } });
 
   // Drawings on pane 0, shared with the panes on the same symbol.
-  await page.getByTestId('tool-trendline').click();
+  await pickTool(page, 'trendline');
   await drag(page, 0, [0.2, 0.7], [0.6, 0.3]);
   await expect(panes.nth(0)).toHaveAttribute('data-drawings', '1');
-  await page.getByTestId('tool-fib').click();
+  await pickTool(page, 'fib');
   await drag(page, 0, [0.55, 0.25], [0.8, 0.65]);
-  await page.getByTestId('tool-hline').click();
+  await pickTool(page, 'hline');
   await page.mouse.click((await at(page, 0, 0.3, 0.5)).x, (await at(page, 0, 0.3, 0.5)).y);
-  await page.getByTestId('tool-price_range').click();
+  await pickTool(page, 'price_range');
   await drag(page, 0, [0.1, 0.6], [0.25, 0.35]);
-  await page.getByTestId('tool-note').click();
+  await pickTool(page, 'note');
   const notePoint = await at(page, 0, 0.35, 0.15);
   await page.mouse.click(notePoint.x, notePoint.y);
   await expect(page.getByTestId('note-editor')).toBeVisible();
@@ -127,9 +127,9 @@ test('syncs symbol, timeframe, crosshair, date range and drawings across panes',
   await expect(panes.nth(2)).toHaveAttribute('data-drawings', '5');
   await expect(panes.nth(3)).toHaveAttribute('data-drawings', '5');
   await expect(panes.nth(1)).toHaveAttribute('data-drawings', '0');
-  await page.getByTestId('sync-drawings').click();
+  await setSync(page, 'drawings', false);
   await expect(panes.nth(2)).toHaveAttribute('data-drawings', '0');
-  await page.getByTestId('sync-drawings').click();
+  await setSync(page, 'drawings', true);
 
   // Select the trend line by clicking it, drag it, and delete it with the keyboard.
   const onLine = await at(page, 0, 0.3, 0.6);
@@ -138,7 +138,7 @@ test('syncs symbol, timeframe, crosshair, date range and drawings across panes',
   await expect(panes.nth(0)).toHaveAttribute('data-drawings', '5');
   await page.keyboard.press('Delete');
   await expect(panes.nth(0)).toHaveAttribute('data-drawings', '4');
-  await page.getByTestId('tool-trendline').click();
+  await pickTool(page, 'trendline');
   await drag(page, 0, [0.15, 0.75], [0.5, 0.45]);
   await expect(panes.nth(0)).toHaveAttribute('data-drawings', '5');
 
@@ -157,10 +157,10 @@ test('syncs symbol, timeframe, crosshair, date range and drawings across panes',
   await expect(panes.nth(0)).toHaveAttribute('data-panes', '2');
   for (const i of [1, 2, 3]) {
     await page.getByTestId('grid-cell').nth(i).click({ position: { x: 20, y: 20 } });
-    await page.getByTestId('indicator-select').selectOption(['ema', 'macd', 'vwap'][i - 1] ?? 'ema');
+    await setIndicators(page, ['ema', 'macd', 'vwap'][i - 1] ?? 'ema');
   }
   await page.getByTestId('grid-cell').nth(3).click({ position: { x: 20, y: 20 } });
-  await page.getByTestId('symbol-select').selectOption('ESZ6@cme');
+  await pickSymbol(page, 'ESZ6@cme');
   await page.mouse.move(hover.x, hover.y);
   await page.screenshot({ path: `${SCREENSHOT_DIR}/multichart-grid.png` });
 
@@ -173,7 +173,7 @@ test('syncs symbol, timeframe, crosshair, date range and drawings across panes',
 
 test('resizes panes with the splitters', async ({ page }) => {
   await loadMarket(page);
-  await page.getByTestId('layout-select').selectOption('2v');
+  await pickLayout(page, '2v');
   const grid = page.getByTestId('chart-grid');
   const before = await page.getByTestId('grid-cell').nth(0).boundingBox();
   const splitter = await page.getByTestId('splitter-col').first().boundingBox();

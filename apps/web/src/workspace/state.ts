@@ -5,8 +5,21 @@
  * the same synchronization rules.
  */
 
-import type { Drawing, DrawingKind } from '../drawings/model.ts';
+import type { ChartTool, Drawing } from '../drawings/model.ts';
 import { MAX_PANES, evenTracks, layoutById, resizeTracks, type Layout } from './layouts.ts';
+
+/** How a pane draws its bars. */
+export const CHART_TYPES = ['candles', 'hollow', 'heikin_ashi', 'bars', 'line', 'area'] as const;
+export type ChartType = (typeof CHART_TYPES)[number];
+
+export const CHART_TYPE_LABELS: Record<ChartType, string> = {
+  candles: 'Candles',
+  hollow: 'Hollow candles',
+  heikin_ashi: 'Heikin Ashi',
+  bars: 'Bars',
+  line: 'Line',
+  area: 'Area',
+};
 
 /** What one pane charts. `instrument` is `symbol@venue`. */
 export interface PaneState {
@@ -15,7 +28,32 @@ export interface PaneState {
   timeframe: string | null;
   /** Catalog indicator ids, drawn in this order. */
   indicators: string[];
+  chartType: ChartType;
+  /** Instruments drawn over this pane's own as percentage lines (the price scale turns to %). */
+  compare: string[];
 }
+
+/** How drawing tools behave. */
+export interface DrawingPrefs {
+  /** Stay on the drawing tool after placing a drawing. */
+  keep: boolean;
+  /** Snap anchors to the nearest open, high, low or close. */
+  magnet: boolean;
+  /** Drawings cannot be moved or edited. */
+  locked: boolean;
+  /** Drawings are not shown. */
+  hidden: boolean;
+}
+
+/** One local drawing change, kept so it can be undone and redone. */
+export type DrawingOp =
+  | { kind: 'add'; drawing: Drawing }
+  | { kind: 'update'; before: Drawing; after: Drawing }
+  | { kind: 'delete'; drawing: Drawing }
+  | { kind: 'clear'; drawings: Drawing[] };
+
+/** Undo history depth. */
+export const HISTORY_LIMIT = 100;
 
 /** What a change in one pane carries over to the others. */
 export interface SyncSettings {
@@ -46,8 +84,11 @@ export interface WorkspaceState {
   cols: number[];
   rows: number[];
   drawings: Drawing[];
-  tool: DrawingKind | null;
+  tool: ChartTool | null;
   selectedDrawing: string | null;
+  drawingPrefs: DrawingPrefs;
+  /** Local drawing changes to undo (newest last) and undone changes to redo. */
+  history: { past: DrawingOp[]; future: DrawingOp[] };
 }
 
 /** An instrument and timeframe the data holds. */
@@ -67,16 +108,21 @@ export type WorkspaceAction =
   | { type: 'indicators'; pane: number; ids: string[] }
   | { type: 'add-indicator'; pane: number; id: string }
   | { type: 'remove-indicator'; pane: number; id: string }
-  | { type: 'tool'; tool: DrawingKind | null }
+  | { type: 'tool'; tool: ChartTool | null }
   | { type: 'draw'; drawing: Drawing }
   | { type: 'update-drawing'; drawing: Drawing }
   | { type: 'delete-drawing'; id: string }
   | { type: 'select-drawing'; id: string | null }
   | { type: 'clear-drawings'; paneId?: string }
   /** Drawings changed elsewhere (a room, another device): replace or add by id, remove by id. */
-  | { type: 'merge-drawings'; upsert: readonly Drawing[]; remove: readonly string[] };
+  | { type: 'merge-drawings'; upsert: readonly Drawing[]; remove: readonly string[] }
+  | { type: 'chart-type'; pane: number; chartType: ChartType }
+  | { type: 'compare'; pane: number; instrument: string; on: boolean }
+  | { type: 'drawing-pref'; key: keyof DrawingPrefs; on: boolean }
+  | { type: 'undo' }
+  | { type: 'redo' };
 
-const emptyPane = (i: number): PaneState => ({ id: `p${i}`, instrument: null, timeframe: null, indicators: [] });
+const emptyPane = (i: number): PaneState => ({ id: `p${i}`, instrument: null, timeframe: null, indicators: [], chartType: 'candles', compare: [] });
 
 export function initialWorkspace(layoutId = '1'): WorkspaceState {
   const layout = layoutById(layoutId);
@@ -90,6 +136,8 @@ export function initialWorkspace(layoutId = '1'): WorkspaceState {
     drawings: [],
     tool: null,
     selectedDrawing: null,
+    drawingPrefs: { keep: false, magnet: false, locked: false, hidden: false },
+    history: { past: [], future: [] },
   };
 }
 
@@ -117,6 +165,30 @@ function updatePanes(state: WorkspaceState, pane: number, synced: boolean, chang
 
 function withPane(state: WorkspaceState, pane: number, change: (p: PaneState) => PaneState): WorkspaceState {
   return { ...state, panes: state.panes.map((p, i) => (i === pane ? change(p) : p)) };
+}
+
+/** Adds a local change to the undo history (and forgets what was undone). */
+function recorded(state: WorkspaceState, op: DrawingOp): WorkspaceState['history'] {
+  return { past: [...state.history.past, op].slice(-HISTORY_LIMIT), future: [] };
+}
+
+/** The drawings after applying `op` forward (`redo`) or backward (`undo`). */
+function applyOp(drawings: readonly Drawing[], op: DrawingOp, direction: 'undo' | 'redo'): Drawing[] {
+  const without = (ids: Set<string>) => drawings.filter((d) => !ids.has(d.id));
+  switch (op.kind) {
+    case 'add':
+      return direction === 'redo' ? [...without(new Set([op.drawing.id])), op.drawing] : without(new Set([op.drawing.id]));
+    case 'delete':
+      return direction === 'undo' ? [...without(new Set([op.drawing.id])), op.drawing] : without(new Set([op.drawing.id]));
+    case 'update': {
+      const next = direction === 'undo' ? op.before : op.after;
+      return drawings.some((d) => d.id === next.id) ? drawings.map((d) => (d.id === next.id ? next : d)) : [...drawings, next];
+    }
+    case 'clear': {
+      const ids = new Set(op.drawings.map((d) => d.id));
+      return direction === 'undo' ? [...without(ids), ...op.drawings] : without(ids);
+    }
+  }
 }
 
 export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction): WorkspaceState {
@@ -205,18 +277,71 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
         const at = p.indicators.lastIndexOf(action.id);
         return at < 0 ? p : { ...p, indicators: p.indicators.filter((_, i) => i !== at) };
       });
-    case 'tool':
-      return { ...state, tool: action.tool, selectedDrawing: null };
+    case 'tool': {
+      // Drawing while drawings are hidden would place one nobody sees: picking a drawing tool shows them.
+      const draws = action.tool !== null && action.tool !== 'zoom' && action.tool !== 'ruler';
+      const drawingPrefs = draws && state.drawingPrefs.hidden ? { ...state.drawingPrefs, hidden: false } : state.drawingPrefs;
+      return { ...state, tool: action.tool, selectedDrawing: null, drawingPrefs };
+    }
     case 'draw':
-      return { ...state, drawings: [...state.drawings, action.drawing], selectedDrawing: action.drawing.id, tool: null };
-    case 'update-drawing':
-      return { ...state, drawings: state.drawings.map((d) => (d.id === action.drawing.id ? action.drawing : d)) };
-    case 'delete-drawing':
+      return {
+        ...state,
+        drawings: [...state.drawings, action.drawing],
+        selectedDrawing: state.drawingPrefs.keep ? null : action.drawing.id,
+        tool: state.drawingPrefs.keep ? state.tool : null,
+        history: recorded(state, { kind: 'add', drawing: action.drawing }),
+      };
+    case 'update-drawing': {
+      const before = state.drawings.find((d) => d.id === action.drawing.id);
+      if (before === undefined || state.drawingPrefs.locked) return state;
+      return {
+        ...state,
+        drawings: state.drawings.map((d) => (d.id === action.drawing.id ? action.drawing : d)),
+        history: recorded(state, { kind: 'update', before, after: action.drawing }),
+      };
+    }
+    case 'delete-drawing': {
+      const gone = state.drawings.find((d) => d.id === action.id);
+      if (gone === undefined) return state;
       return {
         ...state,
         drawings: state.drawings.filter((d) => d.id !== action.id),
         selectedDrawing: state.selectedDrawing === action.id ? null : state.selectedDrawing,
+        history: recorded(state, { kind: 'delete', drawing: gone }),
       };
+    }
+    case 'chart-type':
+      return withPane(state, action.pane, (p) => ({ ...p, chartType: action.chartType }));
+    case 'compare':
+      return withPane(state, action.pane, (p) => {
+        const has = p.compare.includes(action.instrument);
+        if (has === action.on || action.instrument === p.instrument) return p;
+        return { ...p, compare: action.on ? [...p.compare, action.instrument] : p.compare.filter((c) => c !== action.instrument) };
+      });
+    case 'drawing-pref':
+      return {
+        ...state,
+        drawingPrefs: { ...state.drawingPrefs, [action.key]: action.on },
+        selectedDrawing: action.key === 'hidden' && action.on ? null : state.selectedDrawing,
+      };
+    case 'undo':
+    case 'redo': {
+      const from = action.type === 'undo' ? state.history.past : state.history.future;
+      const op = from.at(-1);
+      if (op === undefined) return state;
+      const rest = from.slice(0, -1);
+      const drawings = applyOp(state.drawings, op, action.type);
+      const present = new Set(drawings.map((d) => d.id));
+      return {
+        ...state,
+        drawings,
+        selectedDrawing: state.selectedDrawing !== null && present.has(state.selectedDrawing) ? state.selectedDrawing : null,
+        history:
+          action.type === 'undo'
+            ? { past: rest, future: [...state.history.future, op] }
+            : { past: [...state.history.past, op], future: rest },
+      };
+    }
     case 'select-drawing':
       return { ...state, selectedDrawing: action.id };
     case 'merge-drawings': {
@@ -234,11 +359,15 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
     }
     case 'clear-drawings': {
       const { paneId } = action;
+      // Room drawings belong to the room's document: they are deleted one by one, by co-editors.
+      const keep = (d: Drawing) => d.room !== undefined || (paneId !== undefined && d.paneId !== paneId);
+      const cleared = state.drawings.filter((d) => !keep(d));
+      if (cleared.length === 0) return state.selectedDrawing === null ? state : { ...state, selectedDrawing: null };
       return {
         ...state,
-        // Room drawings belong to the room's document: they are deleted one by one, by co-editors.
-        drawings: state.drawings.filter((d) => d.room !== undefined || (paneId !== undefined && d.paneId !== paneId)),
+        drawings: state.drawings.filter(keep),
         selectedDrawing: null,
+        history: recorded(state, { kind: 'clear', drawings: cleared }),
       };
     }
   }

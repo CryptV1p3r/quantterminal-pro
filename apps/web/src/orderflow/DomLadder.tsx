@@ -34,7 +34,7 @@ function paint(canvas: HTMLCanvasElement, view: LadderView, decimals: number): v
     canvas.height = Math.round(height * dpr);
   }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.fillStyle = '#0f141a';
+  ctx.fillStyle = '#0f0f0f';
   ctx.fillRect(0, 0, width, height);
   const x = {
     sold: 0,
@@ -44,14 +44,14 @@ function paint(canvas: HTMLCanvasElement, view: LadderView, decimals: number): v
     bought: width * (1 - COLUMNS.boughtW),
   };
   const w = { sold: x.bid - x.sold, bid: x.price - x.bid, price: x.ask - x.price, ask: x.bought - x.ask, bought: width - x.bought };
-  ctx.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace';
+  ctx.font = '11px "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
   ctx.textBaseline = 'middle';
   view.rows.forEach((row, i) => {
     const y = i * ROW_PX;
     const mid = y + ROW_PX / 2;
     const isBestBid = view.bestBid !== null && Math.abs(row.price - view.bestBid) < 1e-9;
     const isBestAsk = view.bestAsk !== null && Math.abs(row.price - view.bestAsk) < 1e-9;
-    ctx.fillStyle = i % 2 === 0 ? '#121a22' : '#0f141a';
+    ctx.fillStyle = i % 2 === 0 ? '#131316' : '#0f0f0f';
     ctx.fillRect(0, y, width, ROW_PX);
     if (row.bid > 0 && view.maxSize > 0) {
       ctx.fillStyle = isBestBid ? 'rgba(38, 166, 154, 0.55)' : 'rgba(38, 166, 154, 0.3)';
@@ -78,7 +78,7 @@ function paint(canvas: HTMLCanvasElement, view: LadderView, decimals: number): v
       ctx.lineWidth = 1.5;
       ctx.strokeRect(x.price + 1, y + 1, w.price - 2, ROW_PX - 2);
     }
-    ctx.fillStyle = '#c9d4df';
+    ctx.fillStyle = '#c4c8d0';
     ctx.textAlign = 'right';
     if (row.sold > 0) ctx.fillText(formatSize(row.sold), x.bid - 4, mid);
     if (row.bid > 0) ctx.fillText(formatSize(row.bid), x.price - 4, mid);
@@ -86,7 +86,7 @@ function paint(canvas: HTMLCanvasElement, view: LadderView, decimals: number): v
     if (row.ask > 0) ctx.fillText(formatSize(row.ask), x.ask + 4, mid);
     if (row.bought > 0) ctx.fillText(formatSize(row.bought), x.bought + 4, mid);
     ctx.textAlign = 'center';
-    ctx.fillStyle = isBestBid ? '#4db6ac' : isBestAsk ? '#e57373' : '#8695a5';
+    ctx.fillStyle = isBestBid ? '#4db6ac' : isBestAsk ? '#e57373' : '#8a8f9c';
     ctx.fillText(row.price.toFixed(decimals), x.price + w.price / 2, mid);
     if (row.iceberg !== null) {
       ctx.fillStyle = '#4fc3f7';
@@ -99,7 +99,7 @@ function paint(canvas: HTMLCanvasElement, view: LadderView, decimals: number): v
       ctx.fillText('A', x.price + 4, mid);
     }
   });
-  ctx.strokeStyle = '#253140';
+  ctx.strokeStyle = '#1e222d';
   ctx.lineWidth = 1;
   for (const edge of [x.bid, x.price, x.ask, x.bought]) {
     ctx.beginPath();

@@ -29,7 +29,7 @@ export function LineChart({ values, width = 320, height = 90, color = '#4fc3f7',
   const points = values.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' ');
   return (
     <svg data-testid={testId} width="100%" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" className="block" style={{ height }}>
-      {baseline !== undefined && <line x1={0} x2={width} y1={y(baseline)} y2={y(baseline)} stroke="#3a4a5a" strokeDasharray="3 3" />}
+      {baseline !== undefined && <line x1={0} x2={width} y1={y(baseline)} y2={y(baseline)} stroke="#2a2e39" strokeDasharray="3 3" />}
       <polyline points={points} fill="none" stroke={color} strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
     </svg>
   );
@@ -75,7 +75,7 @@ interface PairedBarsProps {
 }
 
 /** Two bars per group around a zero line (for example in-sample and out-of-sample Sharpe). */
-export function PairedBars({ pairs, width = 320, height = 80, colors = ['#8695a5', '#4fc3f7'], testId }: PairedBarsProps) {
+export function PairedBars({ pairs, width = 320, height = 80, colors = ['#8a8f9c', '#4fc3f7'], testId }: PairedBarsProps) {
   const values = pairs.flatMap(([a, b]) => [a ?? 0, b ?? 0]);
   const [lo, hi] = extent(values, [0]);
   const y = (v: number) => height - ((v - lo) / (hi - lo)) * (height - 4) - 2;
@@ -83,7 +83,7 @@ export function PairedBars({ pairs, width = 320, height = 80, colors = ['#8695a5
   const bar = Math.max(group / 2 - 2, 1);
   return (
     <svg data-testid={testId} width="100%" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" className="block" style={{ height }}>
-      <line x1={0} x2={width} y1={y(0)} y2={y(0)} stroke="#3a4a5a" />
+      <line x1={0} x2={width} y1={y(0)} y2={y(0)} stroke="#2a2e39" />
       {pairs.map(([a, b], i) =>
         [a, b].map((v, j) => {
           if (v === null) return null;

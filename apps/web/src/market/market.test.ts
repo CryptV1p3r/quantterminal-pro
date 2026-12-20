@@ -157,7 +157,7 @@ describe('calendar', () => {
     expect(eventMarkers(events)).toEqual([
       { time: T0 + 3 * HOUR, position: 'aboveBar', shape: 'square', color: '#ef5350', text: 'CPI' },
       { time: T0 + 2 * HOUR, position: 'aboveBar', shape: 'square', color: '#f5a623', text: 'PMI' },
-      { time: T0 + HOUR, position: 'aboveBar', shape: 'square', color: '#8695a5', text: 'C' },
+      { time: T0 + HOUR, position: 'aboveBar', shape: 'square', color: '#8a8f9c', text: 'C' },
     ]);
     expect(surprise(events[0]!)).toBeCloseTo(0.1, 12);
     expect(['CPI YoY', 'Nonfarm payrolls (k)', 'FOMC rate decision', 'BoE bank rate', 'Initial jobless claims (k)'].map(shortLabel)).toEqual([

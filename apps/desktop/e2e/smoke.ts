@@ -76,8 +76,16 @@ class Session {
     return id;
   }
 
-  async text(testId: string): Promise<string> {
-    return (await wd('GET', `/session/${this.id}/element/${await this.find(testId)}/text`)) as string;
+  /**
+   * The text of an element whether or not it is shown. The status lines live in the closed `⋯`
+   * Data menu, and WebDriver's element text is the rendered text only (empty while hidden).
+   */
+  async content(testId: string): Promise<string | null> {
+    return this.script<string | null>('return document.querySelector(`[data-testid="${arguments[0]}"]`)?.textContent ?? null', testId);
+  }
+
+  async exists(selector: string): Promise<boolean> {
+    return this.script<boolean>('return document.querySelector(arguments[0]) !== null', selector);
   }
 
   /**
@@ -141,19 +149,26 @@ async function main(): Promise<void> {
     let s = await Session.start();
     current = s;
     const lake = await until('a persistent lake', async () => {
-      const t = await s.text('lake-status');
+      const t = (await s.content('lake-status')) ?? '';
       return /bars saved in this browser/.test(t) ? t : null;
     });
     console.log(`lake: ${lake}`);
-    await until('the indicator catalog', async () => /^Indicators \(\d+\)$/.test(await s.script<string>("return document.querySelector('[data-testid=indicator-select] option').textContent")));
+    await until('the indicator catalog', async () => s.script<boolean>("return document.querySelector('[data-testid=indicators-button]')?.disabled === false"));
 
     // 2. Import, chart, indicator, backtest.
     const input = await s.find('file-input');
     await wd('POST', `/session/${s.id}/element/${input}/value`, { text: barsFile });
-    await until('the imported bars', async () => (await s.text('status')).startsWith('600 bars'));
-    await s.click('[data-testid="indicator-select"] option[value="ema"]');
-    await until('the EMA', async () => s.script<boolean>("return document.querySelector('[data-testid=indicator-select]').value === 'ema'"));
-    await until('the EMA legend', async () => (await s.script<string | null>("return document.querySelector('[data-testid=indicator-status]')?.textContent ?? null"))?.startsWith('Exponential Moving Average') === true);
+    await until('the imported bars', async () => ((await s.content('status')) ?? '').startsWith('600 bars'));
+    await s.click('[data-testid="indicators-button"]');
+    const listed = await until('the indicator dialog', async () => {
+      const n = await s.script<number>("return document.querySelectorAll('[data-testid=indicator-option]').length");
+      return n > 0 ? n : null;
+    });
+    if (listed < 60) throw new Error(`the indicator dialog lists ${listed} indicators`);
+    await s.click('[data-testid="indicator-option"][data-indicator="ema"]');
+    await until('the EMA legend', async () => ((await s.content('indicator-status')) ?? '').startsWith('Exponential Moving Average'));
+    await s.click('[data-testid="indicator-dialog"] button[aria-label="Close"]');
+    await until('the indicator dialog to close', async () => !(await s.exists('[data-testid="indicator-dialog"]')), 10_000);
     await s.openPanel('tester');
     await until('the strategy hash', async () => /^[0-9a-f]{64}$/.test((await s.script<string | null>("return document.querySelector('[data-testid=tester-hash]')?.title ?? null")) ?? ''), 90_000);
     await s.click('[data-testid="tester-run"]');
@@ -181,7 +196,7 @@ async function main(): Promise<void> {
     s = await Session.start();
     current = s;
     const kept = await until('the saved bars after a restart', async () => {
-      const m = /Lake: (\d+) bars saved/.exec(await s.text('lake-status'));
+      const m = /Lake: (\d+) bars saved/.exec((await s.content('lake-status')) ?? '');
       return m === null ? null : Number(m[1]);
     });
     if (kept < 600) throw new Error(`only ${kept} bars survived the restart`);

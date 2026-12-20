@@ -311,7 +311,7 @@ function Sparkline({ ts, values, testId }: { ts: readonly number[]; values: read
   return (
     <div className="flex items-center gap-2">
       <svg data-testid={testId} data-last={last} viewBox={`0 0 ${w} ${h}`} className="h-16 w-full max-w-[420px]" preserveAspectRatio="none">
-        <line x1={0} x2={w} y1={y(0)} y2={y(0)} stroke="#253140" strokeDasharray="3 3" />
+        <line x1={0} x2={w} y1={y(0)} y2={y(0)} stroke="#1e222d" strokeDasharray="3 3" />
         <path d={d} fill="none" stroke="#4fc3f7" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
       </svg>
       <div className="flex flex-col text-[10px] text-ink-muted">

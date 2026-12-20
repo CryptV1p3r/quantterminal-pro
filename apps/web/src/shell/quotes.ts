@@ -1,0 +1,182 @@
+/**
+ * Quotes for the tab strip, the watchlist and the symbol inspector, from what the workstation
+ * already has: live ticks for a streaming series, the venue's 24 h market list for a live
+ * market, and the lake's bars for everything else. Nothing here fetches.
+ */
+
+import type { NormalizedBar } from '@quantterminal/sdk';
+import type { LiveMarketInfo } from '@quantterminal/sdk/live';
+import { createContext, useContext, useEffect, useState } from 'react';
+
+import type { LiveTap } from '../live/store.ts';
+
+export const DAY_MS = 86_400_000;
+
+/** The last price and the change over 24 hours (or since the previous daily bar). */
+export interface Quote {
+  price: number | null;
+  change: number | null;
+  changePct: number | null;
+}
+
+export const NO_QUOTE: Quote = { price: null, change: null, changePct: null };
+
+/** Where quotes come from: provided once by the workstation. */
+export interface QuoteSource {
+  tap: LiveTap;
+  /** A streaming series of `symbol@venue`, such as `BTCUSDT@binance 1m`. */
+  liveKeyOf(instrument: string): string | null;
+  /** The finest loaded bars of `symbol@venue`. */
+  barsOf(instrument: string): readonly NormalizedBar[] | null;
+  /** The venue's 24 h market row of a live market. */
+  marketOf(instrument: string): LiveMarketInfo | null;
+}
+
+const EMPTY_TAP: LiveTap = { latest: () => null, subscribe: () => () => undefined };
+export const QuoteContext = createContext<QuoteSource>({ tap: EMPTY_TAP, liveKeyOf: () => null, barsOf: () => null, marketOf: () => null });
+
+/** Index of the last bar opening at or before `time` (bars sorted by `ts_open`), or -1. */
+function lastAtOrBefore(bars: readonly NormalizedBar[], time: number): number {
+  let lo = 0;
+  let hi = bars.length - 1;
+  let found = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if ((bars[mid]?.ts_open ?? Number.POSITIVE_INFINITY) <= time) {
+      found = mid;
+      lo = mid + 1;
+    } else hi = mid - 1;
+  }
+  return found;
+}
+
+/**
+ * The close 24 hours before the newest bar: the close of the last bar that opened at least a
+ * day before it (the previous bar on daily and longer timeframes). `null` when the bars span
+ * less than that.
+ */
+export function referenceClose(bars: readonly NormalizedBar[], newest: NormalizedBar | null = bars.at(-1) ?? null): number | null {
+  if (newest === null || bars.length === 0) return null;
+  const at = lastAtOrBefore(bars, newest.ts_open - DAY_MS);
+  if (at < 0) return null;
+  const bar = bars[at];
+  // On daily bars the bar a day back is the previous one, which is the reference.
+  return bar === undefined || bar.ts_open === newest.ts_open ? null : bar.close;
+}
+
+/** High and low of the bars in the 24 hours up to the newest one. */
+export function dayRange(bars: readonly NormalizedBar[], newest: NormalizedBar | null = bars.at(-1) ?? null): { low: number; high: number } | null {
+  if (newest === null) return null;
+  let low = newest.low;
+  let high = newest.high;
+  for (let i = bars.length - 1; i >= 0; i -= 1) {
+    const bar = bars[i];
+    if (bar === undefined || bar.ts_open <= newest.ts_open - DAY_MS) break;
+    if (bar.ts_open > newest.ts_open) continue;
+    low = Math.min(low, bar.low);
+    high = Math.max(high, bar.high);
+  }
+  return { low, high };
+}
+
+/** Low and high over `spanMs` up to the newest bar, and the span the bars actually cover. */
+export function spanRange(bars: readonly NormalizedBar[], spanMs: number): { low: number; high: number; coveredMs: number } | null {
+  const newest = bars.at(-1);
+  if (newest === undefined) return null;
+  let low = Number.POSITIVE_INFINITY;
+  let high = Number.NEGATIVE_INFINITY;
+  let first = newest.ts_open;
+  for (let i = bars.length - 1; i >= 0; i -= 1) {
+    const bar = bars[i];
+    if (bar === undefined || bar.ts_open < newest.ts_open - spanMs) break;
+    low = Math.min(low, bar.low);
+    high = Math.max(high, bar.high);
+    first = bar.ts_open;
+  }
+  return { low, high, coveredMs: newest.ts_open - first };
+}
+
+/** The quote of `instrument` from the newest tick, the market list and the bars. */
+export function quoteOf(source: QuoteSource, instrument: string): Quote {
+  const key = source.liveKeyOf(instrument);
+  const tick = key === null ? null : source.tap.latest(key);
+  const market = source.marketOf(instrument);
+  const bars = source.barsOf(instrument);
+  const price = tick?.close ?? bars?.at(-1)?.close ?? market?.price ?? null;
+  // The 24 h reference: the market list's when the venue gave one, else the bars a day back.
+  let reference: number | null = null;
+  if (market !== null && market.price !== null && market.changePct !== null && market.changePct > -100) {
+    reference = market.price / (1 + market.changePct / 100);
+  } else if (bars !== null) {
+    reference = referenceClose(bars, tick !== null && (bars.at(-1)?.ts_open ?? 0) <= tick.ts_open ? tick : (bars.at(-1) ?? null));
+  }
+  if (price === null || reference === null || reference === 0) return { price, change: null, changePct: null };
+  return { price, change: price - reference, changePct: ((price - reference) / Math.abs(reference)) * 100 };
+}
+
+/** Quote changes are shown at most this often. */
+const QUOTE_REFRESH_MS = 250;
+
+/** A quote that follows live ticks (at most four times a second). */
+export function useQuote(instrument: string | null): Quote {
+  const source = useContext(QuoteContext);
+  const [quote, setQuote] = useState<Quote>(() => (instrument === null ? NO_QUOTE : quoteOf(source, instrument)));
+  useEffect(() => {
+    if (instrument === null) {
+      setQuote(NO_QUOTE);
+      return undefined;
+    }
+    setQuote(quoteOf(source, instrument));
+    const key = source.liveKeyOf(instrument);
+    if (key === null) return undefined;
+    let timer = 0;
+    const unsubscribe = source.tap.subscribe(key, () => {
+      if (timer !== 0) return;
+      timer = window.setTimeout(() => {
+        timer = 0;
+        setQuote(quoteOf(source, instrument));
+      }, QUOTE_REFRESH_MS);
+    });
+    return () => {
+      unsubscribe();
+      window.clearTimeout(timer);
+    };
+  }, [source, instrument]);
+  return quote;
+}
+
+/** `12,345.67` with as many decimals as the price needs (at least two, at most eight). */
+export function formatQuote(price: number | null, decimals?: number): string {
+  if (price === null || !Number.isFinite(price)) return '—';
+  const d = decimals ?? quoteDecimals(price);
+  return price.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+}
+
+/** Decimals {@link formatQuote} writes `price` with. */
+export function quoteDecimals(price: number): number {
+  const abs = Math.abs(price);
+  return abs >= 1000 ? 2 : abs >= 1 ? Math.min(4, Math.max(2, fractionDigits(price))) : abs >= 0.01 ? 5 : 8;
+}
+
+/** `+12.30` / `−0.0042`: a price change with the decimals of the price it changed. */
+export function formatChange(change: number | null, price: number | null): string {
+  if (change === null || !Number.isFinite(change)) return '';
+  const d = price === null || !Number.isFinite(price) ? undefined : quoteDecimals(price);
+  return `${change > 0 ? '+' : change < 0 ? '−' : ''}${formatQuote(Math.abs(change), d)}`;
+}
+
+function fractionDigits(value: number): number {
+  const text = String(value);
+  const dot = text.indexOf('.');
+  return dot < 0 || text.includes('e') ? 0 : text.length - dot - 1;
+}
+
+/** `+1.23%`, `−0.40%` with a real minus sign. */
+export function formatChangePct(pct: number | null): string {
+  if (pct === null || !Number.isFinite(pct)) return '';
+  const sign = pct > 0 ? '+' : pct < 0 ? '−' : '';
+  return `${sign}${Math.abs(pct).toFixed(2)}%`;
+}
+
+/** Tailwind text colour of a change. */
+export const toneOf = (value: number | null): string => (value === null || value === 0 ? 'text-ink-muted' : value > 0 ? 'text-up' : 'text-down');

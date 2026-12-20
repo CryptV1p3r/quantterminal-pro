@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { expect, test, type Page, type Route, type WebSocketRoute } from '@playwright/test';
 
 import { SCREENSHOT_DIR } from './fixtures.ts';
+import { activeSymbol, pickSymbol } from './shell.ts';
 
 /**
  * Live data end to end on the recorded Binance session (`fixtures/live`): the market-data-only
@@ -289,7 +290,7 @@ test('live Binance feed: backfill, ticking candles, bar closes, lake persistence
   await expect(pane).toHaveAttribute('data-live', 'on');
   await expect.poll(async () => Number(await pane.getAttribute('data-live-updates')), { timeout: 15_000 }).toBeGreaterThan(20);
   await expect(pane).toHaveAttribute('data-live-flash', /^(up|down)$/);
-  await expect(page.getByTestId('live-price')).toHaveText(/^9\d{4}\.\d+$/);
+  await expect(page.getByTestId('live-price')).toHaveText(/^9\d,\d{3}\.\d+$/);
   const closeBefore = await pane.getAttribute('data-live-close');
   await expect.poll(async () => pane.getAttribute('data-live-close'), { timeout: 15_000 }).not.toBe(closeBefore);
 
@@ -369,23 +370,22 @@ test('the live controls and badge follow the active chart', async ({ page }) => 
   await expect(page.getByTestId('lake-status')).toContainText('Lake:', { timeout: 60_000 });
 
   const badge = page.getByTestId('live-badge');
-  const venue = page.getByTestId('live-venue');
-  const symbol = page.getByTestId('live-symbol');
+  const symbol = activeSymbol(page);
   await page.getByTestId('live-toggle').click();
   await expect(badge).toHaveAttribute('data-state', 'live', { timeout: 30_000 });
-  await expect(venue).toHaveValue('binance');
+  await expect(symbol).toHaveAttribute('data-instrument', 'BTCUSDT@binance');
 
-  // Picking Hyperliquid moves the active chart there; that venue cannot connect, so the badge leaves Live.
-  await venue.selectOption('hyperliquid');
-  await expect(symbol).toHaveValue('BTC');
+  // Picking the Hyperliquid perp in the watchlist moves the active chart there; that venue cannot
+  // connect, so the badge leaves Live.
+  await page.locator('[data-testid="watchlist-row"][data-instrument="BTC@hyperliquid"]').click();
+  await expect(symbol).toHaveAttribute('data-instrument', 'BTC@hyperliquid');
   await expect(badge).toHaveAttribute('data-state', /^(connecting|reconnecting)$/, { timeout: 15_000 });
 
-  // The chart's own symbol picker goes back to Binance, which still streams: the live controls
-  // follow the chart (they once kept saying Hyperliquid, and the badge stayed yellow).
-  await page.getByTestId('symbol-select').selectOption('BTCUSDT@binance');
-  await expect(venue).toHaveValue('binance');
-  await expect(symbol).toHaveValue('BTCUSDT');
-  await expect(page.getByTestId('live-timeframe')).toHaveValue('1m');
+  // The symbol search goes back to Binance, which still streams: the badge follows the chart
+  // (it once kept describing Hyperliquid and stayed yellow).
+  await pickSymbol(page, 'BTCUSDT@binance');
+  await expect(symbol).toHaveAttribute('data-instrument', 'BTCUSDT@binance');
+  await expect(page.getByTestId('timeframe-button')).toHaveAttribute('data-timeframe', '1m');
   await expect(badge).toHaveAttribute('data-state', 'live', { timeout: 20_000 });
   await expect(page.getByTestId('live-latency')).toHaveText(/^\d+ ms$/);
   replay.stop();
@@ -453,7 +453,7 @@ test('the market browser lists every market, searches them and opens one live', 
   const kpepe = browser.locator('[data-symbol="kPEPE"]');
   await kpepe.getByTestId('market-star').click();
   await expect(kpepe.getByTestId('market-star')).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByTestId('live-watchlist').locator('option[value="kPEPE@hyperliquid"]')).toHaveCount(1);
+  await expect(page.locator('[data-testid="watchlist-row"][data-instrument="kPEPE@hyperliquid"]')).toHaveCount(1);
   await page.screenshot({ path: `${SCREENSHOT_DIR}/live-markets.png` });
 
   // Back to Binance: Enter on a search opens the best match on the chart and switches Live on.
@@ -463,11 +463,15 @@ test('the market browser lists every market, searches them and opens one live', 
   await search.press('Enter');
   await expect(browser).toBeHidden();
   await expect(page.getByTestId('live-toggle')).toHaveAttribute('aria-checked', 'true');
-  await expect(page.getByTestId('live-venue')).toHaveValue('binance');
-  await expect(page.getByTestId('live-symbol')).toHaveValue('ETHUSDT');
+  await expect(activeSymbol(page)).toHaveAttribute('data-instrument', 'ETHUSDT@binance');
   await expect.poll(() => replay.klineQueries.some((q) => q.get('symbol') === 'ETHUSDT'), { timeout: 15_000 }).toBe(true);
-  // The symbol box now suggests every market, not the eight defaults.
-  await expect(page.locator('#live-symbols option')).toHaveCount(MARKETS.truth.binance.length);
+  // The symbol search finds every listed market, not only the defaults: the last pair by volume.
+  const quietest = MARKETS.truth.binance.at(-1)?.symbol ?? '';
+  await page.getByTestId('symbol-search').click();
+  await page.getByTestId('symbol-source-binance').click();
+  await page.getByTestId('symbol-search-input').fill(quietest);
+  await expect(page.locator(`[data-testid="symbol-option"][data-instrument="${quietest}@binance"]`)).toHaveCount(1);
+  await page.keyboard.press('Escape');
   replay.stop();
 });
 
@@ -495,8 +499,7 @@ test('an index perp on a Hyperliquid builder dex streams live from the market br
   await search.press('Enter');
   await expect(page.getByTestId('market-browser')).toBeHidden();
   await expect(page.getByTestId('live-toggle')).toHaveAttribute('aria-checked', 'true');
-  await expect(page.getByTestId('live-venue')).toHaveValue('hyperliquid');
-  await expect(page.getByTestId('live-symbol')).toHaveValue('xyz:XYZ100');
+  await expect(activeSymbol(page)).toHaveAttribute('data-instrument', 'xyz:XYZ100@hyperliquid');
   await expect(page.getByTestId('status')).toContainText('xyz:XYZ100@hyperliquid 1m', { timeout: 30_000 });
 
   // The backfill and every subscription carry the full builder-dex name.
@@ -510,10 +513,14 @@ test('an index perp on a Hyperliquid builder dex streams live from the market br
   const pane = page.getByTestId('chart-pane').first();
   await expect(pane).toHaveAttribute('data-live', 'on');
   await expect.poll(async () => Number(await pane.getAttribute('data-live-updates')), { timeout: 20_000 }).toBeGreaterThan(10);
-  await expect(page.getByTestId('live-price')).toHaveText(/^\d+(\.\d+)?$/);
+  await expect(page.getByTestId('live-price')).toHaveText(/^[\d,]+(\.\d+)?$/);
   const persisted = page.getByTestId('live-persisted');
   await expect.poll(async () => Number(await persisted.getAttribute('data-bars')), { timeout: 20_000 }).toBeGreaterThanOrEqual(HL_REST.rows.length - 1);
-  await expect(page.getByTestId('symbol-select').locator('option[value="xyz:XYZ100@hyperliquid"]')).toHaveCount(1);
+  // The streamed perp is a chartable series like any other.
+  await page.getByTestId('symbol-search').click();
+  await page.getByTestId('symbol-source-lake').click();
+  await expect(page.locator('[data-testid="symbol-option"][data-instrument="xyz:XYZ100@hyperliquid"]')).toHaveCount(1);
+  await page.keyboard.press('Escape');
   replay.stop();
   binance.stop();
 });

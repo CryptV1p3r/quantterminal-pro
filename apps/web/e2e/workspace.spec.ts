@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 import { bars } from './fixtures.ts';
+import { openIndicators, setIndicators } from './shell.ts';
 
 test('starts empty', async ({ page }) => {
   await page.goto('/');
@@ -26,9 +27,9 @@ test('charts a validated bar export and reports rejected rows', async ({ page })
 
 test('draws Rust/WASM indicators over price and in their own pane', async ({ page }) => {
   await page.goto('/');
-  await expect(page.getByTestId('indicator-select')).toBeEnabled();
-  const options = await page.getByTestId('indicator-select').locator('option').count();
-  expect(options).toBeGreaterThan(59);
+  await openIndicators(page);
+  expect(await page.getByTestId('indicator-option').count()).toBeGreaterThan(59);
+  await page.keyboard.press('Escape');
   await page.getByTestId('file-input').setInputFiles({
     name: 'esz6.json',
     mimeType: 'application/json',
@@ -36,16 +37,16 @@ test('draws Rust/WASM indicators over price and in their own pane', async ({ pag
   });
   await expect(page.getByTestId('status')).toHaveText('200 bars · ESZ6@cme 1m · esz6.json');
 
-  await page.getByTestId('indicator-select').selectOption('bbands');
+  await setIndicators(page, 'bbands');
   await expect(page.getByTestId('indicator-status')).toHaveText('Bollinger Bands: upper, middle, lower');
   await expect(page.getByTestId('chart-pane')).toHaveAttribute('data-indicator-lines', '3');
   await expect(page.getByTestId('chart-pane')).toHaveAttribute('data-panes', '1');
 
-  await page.getByTestId('indicator-select').selectOption('rsi');
+  await setIndicators(page, 'rsi');
   await expect(page.getByTestId('indicator-status')).toHaveText('Relative Strength Index: value');
   await expect(page.getByTestId('chart-pane')).toHaveAttribute('data-panes', '2');
 
-  await page.getByTestId('indicator-select').selectOption('ichimoku');
+  await setIndicators(page, 'ichimoku');
   await expect(page.getByTestId('chart-pane')).toHaveAttribute('data-indicator-lines', '5');
   await expect(page.getByTestId('chart-pane')).toHaveAttribute('data-panes', '1');
   await expect(page.getByTestId('indicator-error')).toHaveCount(0);

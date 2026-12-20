@@ -25,9 +25,11 @@ const SELECTED = '#ffd54f';
 const UP_FILL = 'rgba(38, 166, 154, 0.18)';
 const DOWN_FILL = 'rgba(239, 83, 80, 0.18)';
 const RANGE_FILL = 'rgba(79, 195, 247, 0.14)';
+const ZOOM_FILL = 'rgba(79, 195, 247, 0.10)';
 const FIB_COLORS = ['#787b86', '#f23645', '#ff9800', '#4caf50', '#089981', '#00bcd4', '#787b86'];
-const FONT = '11px ui-sans-serif, system-ui, sans-serif';
-const NOTE_FONT = '12px ui-sans-serif, system-ui, sans-serif';
+const FAMILY = '"IBM Plex Sans", ui-sans-serif, system-ui, sans-serif';
+const FONT = `11px ${FAMILY}`;
+const NOTE_FONT = `12px ${FAMILY}`;
 const widths = createTextWidthCache();
 
 function textWidth(font: string, text: string): number {
@@ -39,6 +41,13 @@ export function noteBox(at: Point, text: string): { x: number; y: number; width:
   return { x: at.x, y: at.y - 20, width: textWidth(NOTE_FONT, text) + 12, height: 20 };
 }
 
+/** A measurement or zoom span being dragged: nothing is stored. */
+export interface Measure {
+  kind: 'ruler' | 'zoom';
+  a: Anchor;
+  b: Anchor;
+}
+
 /** What the layer draws. */
 export interface DrawingScene {
   drawings: readonly Drawing[];
@@ -48,6 +57,7 @@ export interface DrawingScene {
   index: TimeIndex | null;
   barTimes: readonly number[];
   priceDecimals: number;
+  measure?: Measure | null;
 }
 
 /** The canvas target LWC hands a renderer (from `fancy-canvas`, which the chart bundles). */
@@ -133,16 +143,67 @@ export class DrawingsPrimitive extends PluginBase {
         this.paint(ctx, placed, mediaSize.width, mediaSize.height, selected);
         if (selected || placed.drawing === this.scene.preview) {
           ctx.fillStyle = SELECTED;
-          for (const p of placed.points) ctx.fillRect(p.x - 4, p.y - 4, 8, 8);
+          // A brush stroke shows its two ends; other drawings a handle per anchor.
+          const handles = placed.drawing.kind === 'brush' ? [placed.points[0], placed.points.at(-1)] : placed.points;
+          for (const p of handles) if (p !== undefined) ctx.fillRect(p.x - 4, p.y - 4, 8, 8);
         }
       }
+      if (this.scene.measure) this.paintMeasure(ctx, this.scene.measure, mediaSize.height);
       ctx.restore();
     });
   }
 
+  /** The ruler's box with change, percent, bars and time, or the zoom tool's band. */
+  private paintMeasure(ctx: CanvasRenderingContext2D, measure: Measure, height: number): void {
+    const ax = this.timeToX(measure.a.time);
+    const bx = this.timeToX(measure.b.time);
+    if (ax === null || bx === null) return;
+    const left = Math.min(ax, bx);
+    const w = Math.abs(bx - ax);
+    if (measure.kind === 'zoom') {
+      ctx.fillStyle = ZOOM_FILL;
+      ctx.fillRect(left, 0, w, height);
+      ctx.strokeStyle = COLOR;
+      ctx.setLineDash([4, 3]);
+      ctx.strokeRect(left, 0, w, height);
+      ctx.setLineDash([]);
+      return;
+    }
+    const ay = this.priceToY(measure.a.price);
+    const by = this.priceToY(measure.b.price);
+    if (ay === null || by === null) return;
+    const top = Math.min(ay, by);
+    const h = Math.abs(by - ay);
+    const price = priceRangeStats(measure.a, measure.b);
+    const span = dateRangeStats(measure.a, measure.b, this.scene.barTimes);
+    const up = price.change >= 0;
+    ctx.fillStyle = up ? UP_FILL : DOWN_FILL;
+    ctx.fillRect(left, top, w, h);
+    ctx.strokeStyle = up ? '#26a69a' : '#ef5350';
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.moveTo(ax, ay);
+    ctx.lineTo(bx, by);
+    ctx.stroke();
+    const sign = up ? '+' : '';
+    const lines = [
+      `${sign}${this.format(price.change)} (${sign}${(price.percent * 100).toFixed(2)}%)`,
+      `${span.bars} bars, ${formatDuration(span.ms)}`,
+    ];
+    const boxW = Math.max(...lines.map((l) => textWidth(FONT, l))) + 16;
+    const boxX = left + w / 2 - boxW / 2;
+    const boxY = up ? top - 44 : top + h + 6;
+    ctx.fillStyle = up ? 'rgba(38, 166, 154, 0.92)' : 'rgba(239, 83, 80, 0.92)';
+    ctx.fillRect(boxX, boxY, boxW, 38);
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    lines.forEach((line, i) => ctx.fillText(line, boxX + boxW / 2, boxY + 11 + i * 16));
+  }
+
   private label(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, color: string): void {
     const w = textWidth(FONT, text) + 8;
-    ctx.fillStyle = 'rgba(15, 20, 26, 0.85)';
+    ctx.fillStyle = 'rgba(15, 15, 15, 0.88)';
     ctx.fillRect(x - w / 2, y - 9, w, 18);
     ctx.fillStyle = color;
     ctx.textAlign = 'center';
@@ -243,13 +304,24 @@ export class DrawingsPrimitive extends PluginBase {
         this.label(ctx, text, x + w / 2, Math.max(y - 12, 10), stroke);
         return;
       }
+      case 'brush': {
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        for (const p of points.slice(1)) ctx.lineTo(p.x, p.y);
+        ctx.stroke();
+        ctx.lineWidth = 1.5;
+        return;
+      }
       case 'note': {
         const box = placed.box ?? noteBox(a, drawing.text ?? '');
-        ctx.fillStyle = 'rgba(30, 41, 54, 0.92)';
+        ctx.fillStyle = 'rgba(30, 34, 45, 0.94)';
         ctx.fillRect(box.x, box.y, box.width, box.height);
         ctx.strokeRect(box.x, box.y, box.width, box.height);
         ctx.font = NOTE_FONT;
-        ctx.fillStyle = '#e6edf3';
+        ctx.fillStyle = '#e3e5ea';
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
         ctx.fillText(drawing.text ?? '', box.x + 6, box.y + box.height / 2);

@@ -20,6 +20,7 @@ import {
   browserSocketFactory,
   bookRowToUpdate,
   liveKey,
+  newestHole,
   tradeToTick,
   type HistoryUpdate,
   type LiveVenue,
@@ -46,6 +47,8 @@ export interface LiveTapeSource {
   changes(): number;
   trades(): TradeColumns;
   book(): BookColumns;
+  /** Best bid and ask now (`null` before the first quote). */
+  best(): { bid: number | null; ask: number | null };
 }
 
 export interface LivePersisted {
@@ -99,6 +102,9 @@ export function useLiveFeed({ enabled, wants, tapeMarket, recordBook, lake, pers
   const tapeRef = useRef<{ market: string; tape: LiveTape; sampledAt: number; sampledChanges: number } | null>(null);
   const queues = useRef<Queues>({ bars: new Map(), ticks: [], book: [] });
   const seeded = useRef(new Set<string>());
+  /** Series whose first REST page arrived, and holes already stitched (`key after before`). */
+  const initialized = useRef(new Set<string>());
+  const stitched = useRef(new Set<string>());
   const loading = useRef(new Set<string>());
   const lakeRef = useRef(lake);
   lakeRef.current = lake;
@@ -132,6 +138,23 @@ export function useLiveFeed({ enabled, wants, tapeMarket, recordBook, lake, pers
     [flushSnapshot],
   );
 
+  /**
+   * Cached lake bars can end hours before the first REST page starts (the app was closed in
+   * between): the chart would join them across the hole as one jump. Once both are in, the
+   * newest hole is fetched over REST, once per hole; the stitched bars reach the lake like any
+   * closed bar.
+   */
+  const stitchHole = (key: string) => {
+    const hub = hubRef.current;
+    if (hub === null || !initialized.current.has(key)) return;
+    const hole = newestHole(store.bars(key), key.slice(key.lastIndexOf(' ') + 1));
+    if (hole === null) return;
+    const id = `${key} ${hole.afterOpenMs} ${hole.beforeOpenMs}`;
+    if (stitched.current.has(id)) return;
+    stitched.current.add(id);
+    hub.stitch(key, hole.afterOpenMs, hole.beforeOpenMs).catch((e: unknown) => setError(`${key} gap: ${message(e)}`));
+  };
+
   const queueClosed = (change: Change) => {
     for (const bar of change.closed) queues.current.bars.set(`${bar.symbol}@${bar.venue} ${bar.timeframe} ${bar.ts_open}`, bar);
   };
@@ -149,6 +172,10 @@ export function useLiveFeed({ enabled, wants, tapeMarket, recordBook, lake, pers
           const change = store.history(key, update);
           queueClosed(change);
           publish(true);
+          if (update.reason === 'initial') {
+            initialized.current.add(key);
+            stitchHole(key);
+          }
         },
         bars: (key, updates) => {
           const change = store.updates(key, updates);
@@ -201,6 +228,7 @@ export function useLiveFeed({ enabled, wants, tapeMarket, recordBook, lake, pers
       window.clearInterval(poll);
       hub.stop();
       hubRef.current = null;
+      initialized.current.clear();
     };
   }, [enabled, store, publish]);
 
@@ -223,6 +251,7 @@ export function useLiveFeed({ enabled, wants, tapeMarket, recordBook, lake, pers
             if (bars.length > 0) {
               store.seed(key, bars);
               publish(true);
+              stitchHole(key);
             }
           })
           .catch((e: unknown) => setError(`lake: ${message(e)}`));
@@ -240,7 +269,16 @@ export function useLiveFeed({ enabled, wants, tapeMarket, recordBook, lake, pers
     if (tapeRef.current?.market === tapeMarket) return;
     const t = new LiveTape({ windowMs: TAPE_WINDOW_MS });
     tapeRef.current = { market: tapeMarket, tape: t, sampledAt: 0, sampledChanges: -1 };
-    setTape({ market: tapeMarket, changes: () => t.changes, trades: () => t.tradeColumns(), book: () => t.bookColumns() });
+    setTape({
+      market: tapeMarket,
+      changes: () => t.changes,
+      trades: () => t.tradeColumns(),
+      book: () => t.bookColumns(),
+      best: () => {
+        const top = t.currentLevels(1);
+        return { bid: top.bids[0]?.price ?? null, ask: top.asks[0]?.price ?? null };
+      },
+    });
   }, [enabled, tapeMarket]);
 
   // Online / offline.
