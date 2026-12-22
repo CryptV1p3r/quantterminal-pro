@@ -1,4 +1,4 @@
-import { computeIndicator, indicatorCatalog, loadQuantCore, sessionAnalytics, type ChartContext, type IndicatorSpec } from '@quantterminal/quant-wasm';
+import { computeIndicator, indicatorCatalog, loadQuantCore, sessionAnalytics, type BarArrays, type ChartContext, type IndicatorSpec } from '@quantterminal/quant-wasm';
 import {
   EXPORT_FORMATS,
   FILE_SUFFIXES,
@@ -191,6 +191,7 @@ function computeIndicators(
   }
   const indicators: ChartIndicator[] = [];
   const errors: string[] = [];
+  let arrays: BarArrays | null = null;
   for (const id of ids) {
     let entry = cache.get(id);
     if (entry === undefined) {
@@ -199,7 +200,8 @@ function computeIndicators(
         entry = `unknown indicator ${id}`;
       } else {
         try {
-          entry = { spec, series: computeIndicator(spec.id, {}, toBarArrays(bars)) };
+          arrays ??= toBarArrays(bars);
+          entry = { spec, series: computeIndicator(spec.id, {}, arrays) };
         } catch (error) {
           entry = message(error);
         }

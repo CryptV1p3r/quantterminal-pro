@@ -48,6 +48,29 @@ export function toLineData(
   return out;
 }
 
+/** A line as it stands on the chart: the values given to it and the bar times they were drawn at. */
+export interface DrawnLine {
+  series: IndicatorSeries;
+  times: readonly number[];
+}
+
+/**
+ * The first bar whose point must be drawn again to turn `drawn` into `series`, when updating the
+ * newest points is enough: a tick or a new bar leaves every earlier value alone, and redrawing
+ * 50,000 points of six lines blocks the page for a third of a second, against 4 ms for their
+ * tails. `null` asks for the whole line: Lightweight Charts can only change its newest point or
+ * append, and shifted lines (`offset`) end elsewhere than the bars do.
+ */
+export function changedFrom(drawn: DrawnLine | undefined, series: IndicatorSeries, times: readonly number[]): number | null {
+  if (drawn === undefined || series.offset !== 0 || drawn.series.offset !== 0 || series.values.length !== times.length) return null;
+  const count = drawn.times.length;
+  if (count === 0 || times.length < count || drawn.series.values.length !== count) return null;
+  for (let i = 0; i < count - 1; i += 1) {
+    if (times[i] !== drawn.times[i] || !Object.is(series.values[i], drawn.series.values[i])) return null;
+  }
+  return times[count - 1] === drawn.times[count - 1] ? count - 1 : null;
+}
+
 /** Catalog entries grouped by category, in catalog order, for the indicator picker. */
 export function groupByCategory(catalog: readonly IndicatorSpec[]): [string, IndicatorSpec[]][] {
   const groups = new Map<string, IndicatorSpec[]>();

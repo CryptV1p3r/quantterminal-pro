@@ -16,10 +16,8 @@ import {
   type ISeriesApi,
   type IPriceLine,
   type ISeriesMarkersPluginApi,
-  type LineData,
   type MouseEventParams,
   type SeriesMarker,
-  type WhitespaceData,
   type SeriesType,
   type Time,
 } from 'lightweight-charts';
@@ -46,7 +44,7 @@ import { heikinAshi, heikinAshiNext, type HeikinAshiBar } from './heikinAshi.ts'
 import { zonedFormatters } from './timeFormat.ts';
 import { CollabLayer, EMPTY_COLLAB_SCENE, type CollabScene } from '../collab/primitive.ts';
 import { DrawingsPrimitive } from '../drawings/primitive.ts';
-import { breakAtGaps, toLineData } from '../indicators/series.ts';
+import { breakAtGaps, changedFrom, toLineData, type DrawnLine } from '../indicators/series.ts';
 import { EMPTY_SCENE, type OverlayLine, type SessionScene } from '../sessions/model.ts';
 import { SessionLayer } from '../sessions/primitive.ts';
 import type { LiveTap } from '../live/store.ts';
@@ -225,14 +223,20 @@ const VOLUME_COLORS = { up: COLORS.upVolume, down: COLORS.downVolume };
 /** Pixels the pointer must travel for a press to count as a drag. */
 const DRAG_PX = 5;
 
-/** The compared instrument's close at or before each of the pane's bar times. */
-function alignCloses(compared: readonly NormalizedBar[], bars: readonly NormalizedBar[]): (LineData<Time> | WhitespaceData<Time>)[] {
-  const times = compared.map((b) => b.ts_open);
-  return bars.map((bar) => {
-    const at = indexAtOrBefore(times, bar.ts_open);
-    const close = compared[at]?.close;
-    return close === undefined ? { time: toChartTime(bar.ts_open) } : { time: toChartTime(bar.ts_open), value: close };
-  });
+/** The compared instrument's close at or before each of the pane's bar times (`NaN` before its first). */
+function alignCloses(name: string, compared: readonly NormalizedBar[], times: readonly number[]): IndicatorSeries {
+  const opens = compared.map((b) => b.ts_open);
+  return { name, offset: 0, values: Float64Array.from(times, (time) => compared[indexAtOrBefore(opens, time)]?.close ?? Number.NaN) };
+}
+
+/** Draws `series`, only its newest points when the rest of the line is on the chart already. */
+function drawLine(line: ISeriesApi<'Line'>, drawn: DrawnLine | undefined, series: IndicatorSeries, times: readonly number[], stepMs: number, gaps = false): DrawnLine {
+  const from = changedFrom(drawn, series, times);
+  const tail = from === null ? toLineData(series, times, stepMs) : toLineData({ ...series, values: series.values.slice(from) }, times.slice(from), stepMs);
+  const points = gaps ? breakAtGaps(tail) : tail;
+  if (from === null) line.setData(points);
+  else for (const point of points) line.update(point);
+  return { series, times };
 }
 
 /** Series data for a chart type that is drawn by a second series. */
@@ -297,7 +301,9 @@ export function ChartPane({
   const containerRef = useRef<HTMLDivElement>(null);
   const handlesRef = useRef<ChartHandles | null>(null);
   const linesRef = useRef<ISeriesApi<'Line'>[]>([]);
-  const compareRef = useRef<{ layout: string; series: ISeriesApi<'Line'>[]; closes: (number | null)[][] }>({ layout: '', series: [], closes: [] });
+  /** What each line of `linesRef` shows. */
+  const drawnRef = useRef<DrawnLine[]>([]);
+  const compareRef = useRef<{ layout: string; series: ISeriesApi<'Line'>[]; drawn: DrawnLine[] }>({ layout: '', series: [], drawn: [] });
   const priceLinesRef = useRef<IPriceLine[]>([]);
   const shownRef = useRef<{ key: string; bars: readonly NormalizedBar[] }>({ key: '\u0000', bars: [] });
   /** `ts_open` of the newest candle the series holds (React data or live ticks). */
@@ -382,7 +388,10 @@ export function ChartPane({
     }
     const values: (number | null)[] = [];
     for (const indicator of shown) for (const series of indicator.series) values.push(at >= 0 ? (series.values[at] ?? null) : null);
-    for (const closes of compareRef.current.closes) values.push(at >= 0 ? (closes[at] ?? null) : null);
+    for (const line of compareRef.current.drawn) {
+      const close = at >= 0 ? line.series.values[at] : undefined;
+      values.push(close === undefined || Number.isNaN(close) ? null : close);
+    }
     legendApi.set(bar, previous, d, values);
   };
 
@@ -531,8 +540,9 @@ export function ChartPane({
       chart.timeScale().unsubscribeVisibleLogicalRangeChange(onRange);
       handlesRef.current = null;
       linesRef.current = [];
+      drawnRef.current = [];
       lineLayoutRef.current = '';
-      compareRef.current = { layout: '', series: [], closes: [] };
+      compareRef.current = { layout: '', series: [], drawn: [] };
       priceLinesRef.current = [];
       livePriceRef.current = null;
       lastTimeRef.current = null;
@@ -757,16 +767,20 @@ export function ChartPane({
           ]);
     if (layout !== '' && layout === lineLayoutRef.current) {
       let k = 0;
-      for (const overlay of overlayLines) {
-        linesRef.current[k++]?.setData(breakAtGaps(toLineData({ name: overlay.name, offset: 0, values: Float64Array.from(overlay.values) }, times, stepMs)));
-      }
-      for (const indicator of indicators) for (const series of indicator.series) linesRef.current[k++]?.setData(toLineData(series, times, stepMs));
+      const draw = (series: IndicatorSeries, gaps: boolean) => {
+        const line = linesRef.current[k];
+        if (line !== undefined) drawnRef.current[k] = drawLine(line, drawnRef.current[k], series, times, stepMs, gaps);
+        k += 1;
+      };
+      for (const overlay of overlayLines) draw({ name: overlay.name, offset: 0, values: Float64Array.from(overlay.values) }, true);
+      for (const indicator of indicators) for (const series of indicator.series) draw(series, false);
       paintLegend();
       return;
     }
     lineLayoutRef.current = layout;
     for (const line of linesRef.current) chart.removeSeries(line);
     linesRef.current = [];
+    drawnRef.current = [];
     while (chart.panes().length > 1) chart.removePane(chart.panes().length - 1);
     if (bars.length > 0) {
       for (const overlay of overlayLines) {
@@ -779,7 +793,7 @@ export function ChartPane({
           lastValueVisible: false,
           crosshairMarkerVisible: false,
         });
-        line.setData(breakAtGaps(toLineData({ name: overlay.name, offset: 0, values: Float64Array.from(overlay.values) }, times, stepMs)));
+        drawnRef.current.push(drawLine(line, undefined, { name: overlay.name, offset: 0, values: Float64Array.from(overlay.values) }, times, stepMs, true));
         linesRef.current.push(line);
       }
       let colour = 0;
@@ -798,7 +812,7 @@ export function ChartPane({
             },
             pane,
           );
-          line.setData(toLineData(series, times, stepMs));
+          drawnRef.current.push(drawLine(line, undefined, series, times, stepMs));
           linesRef.current.push(line);
         }
       }
@@ -828,16 +842,17 @@ export function ChartPane({
         }),
       );
       state.layout = layout;
+      state.drawn = [];
     }
-    state.closes = compare.map((c, k) => {
-      const data = alignCloses(c.bars, bars);
-      state.series[k]?.setData(data);
-      return data.map((point) => ('value' in point ? point.value : null));
+    state.drawn = compare.map((c, k) => {
+      const closes = alignCloses(c.instrument, c.bars, times);
+      const line = state.series[k];
+      return line === undefined ? { series: closes, times } : drawLine(line, state.drawn[k], closes, times, stepMs);
     });
     chart.priceScale('right').applyOptions({ mode: compare.length > 0 ? PriceScaleMode.Percentage : PriceScaleMode.Normal });
     paintLegend();
     if (wrapperRef.current !== null) wrapperRef.current.dataset.compare = String(compare.length);
-  }, [compare, bars]);
+  }, [compare, bars, times, stepMs]);
 
   // A date range picked in the bottom bar (`null` ends: the whole series).
   useEffect(() => {
