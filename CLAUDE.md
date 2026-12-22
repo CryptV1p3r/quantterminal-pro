@@ -220,6 +220,25 @@ y-indexeddb 9.0, pycrdt 0.14 (server), vite-plugin-pwa 2.0 + workbox 7.4, CodeMi
 * OMS: CCXT sends Binance USD-M stops to the algo-order service (`clientAlgoId`; cancel and fetch
   need `{"trigger": True}`); Binance amends limit orders only, hence `amend_stops`.
 * OMS: Starlette's `TestClient` wants httpx 2; API stream tests run a real uvicorn server.
+* OMS: a fill can arrive after its order's cancel, even after the bracket ended. The engine
+  re-applies fills of ended brackets for `LATE_FILL_MS` (15 min) and looks a cancelled entry or
+  target up once more after `confirm_s` (5 s); a late entry fill reopens the bracket so its stop
+  goes back on. Never drop an event because its bracket is closed.
+* OMS: refused closing orders (stop, flatten) are retried with doubling waits (1 s to 60 s,
+  `RetryDue`) until the venue takes them, with one alert; only take-profits are given up after
+  `MAX_REJECTIONS`. A position is never left without an order trying to protect or close it.
+* OMS: spot venues take a buy's fee in the coin bought (Binance unless BNB pays), so the account
+  holds less than it filled. `OrderFilled.base_fee` carries that part, `position` subtracts it and
+  exit quantities round down to the lot; what is left below the smallest order is dust.
+* OMS: the Hyperliquid SDK's websocket never reconnects, so the adapter runs its own
+  (`venues/hyperliquid_stream.py`: backoff, resubscribe, ping, silence watchdog) and opens the
+  SDK's `Info` with `skip_ws=True`.
+* OMS: a venue can push an order's fill before the answer to its placement. Adapters hold fills
+  they cannot attribute in `EarlyFills` and claim them once the order id is known.
+* Backtest rules are three-valued: a condition is unknown while its indicators warm up, and only
+  a rule that is certainly true trades. With two values `not (rsi > 70)` was true on bar 0.
+* Yjs deletions leave a document's state vector unchanged. Ask `doc.observe` what an update
+  changed; comparing `get_state()` before and after dropped every shared deletion.
 * DuckDB 2.0.1 cannot take `epoch_ms()` of a `TIMESTAMP_MS` column ("Unimplemented type for
   cast (INT64 -> INT64)"): cast to `TIMESTAMP` first. DuckDB 2.0 Python's relation `.arrow()`
   returns a `RecordBatchReader`; use `.to_arrow_table()`.
@@ -403,6 +422,16 @@ y-indexeddb 9.0, pycrdt 0.14 (server), vite-plugin-pwa 2.0 + workbox 7.4, CodeMi
   them; `useLiveFeed` finds it with `newestHole` and fills it with `LiveHub.stitch` (paged REST, once per hole). This
   was the vertical jump on `BTC@hyperliquid 1m`. Hyperliquid serves only its newest ~5,000 candles per interval, so
   an older hole can stay; the chart then shows it as a gap rather than joining unrelated prices.
+* Live: a backfill or gap fill that fails is owed (`Series.owed`) and retried with backoff from the
+  oldest missing bar; HTTP 4xx other than 408 and 429 is final. The hub passes each trade on once
+  per market (`RecentIds`): rotations overlap two sockets, and tapes would double their CVD.
+* Live: streams changed while a socket is still opening are aligned in `onOpen`, never earlier (a
+  Binance URL has its streams fixed); a socket that has not opened after `deadAfterMs` is replaced.
+* Live: rows wait for the lake in `LiveSaver` (`apps/web/src/live/saver.ts`), which keeps what a
+  failed write left and drops only rows the lake can never accept.
+* Charts: a tick redraws indicator and compare lines through `drawLine` (`changedFrom` in
+  `src/indicators/series.ts`), which updates the newest points and calls `setData` only when an
+  earlier value moved. `setData` on six lines of 50,000 bars blocks the page for about 375 ms.
 * Live: Hyperliquid builder-deployed (HIP-3) perps are named `dex:COIN` (`xyz:SP500`,
   case-sensitive, lower-case dex) in every subscription and `candleSnapshot`. The market list
   asks `perpDexs` for the dex names and `metaAndAssetCtxs` with `dex` for each (`[meta,
