@@ -11,13 +11,16 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ChartMarker } from '../chart/ChartPane.tsx';
 import { toBarArrays } from '../indicators/series.ts';
 import { useOms } from '../oms/session.tsx';
+import { cn } from '../ui/cn.ts';
 import { ConnectOms, useOmsReady } from '../ui/ConnectOms.tsx';
-import { LineChart } from '../ui/charts.tsx';
-import { formatNumber, formatPercent, formatTime } from '../ui/format.ts';
+import { formatNumber, formatPercent } from '../ui/format.ts';
 import { TesterClient } from './client.ts';
 import { specToSource } from './codegen.ts';
 import { Diagnostics } from './Diagnostics.tsx';
 import type { Compiled, StrategyLanguage } from './protocol.ts';
+import { Report } from './Report.tsx';
+import { EXIT_WORDS } from './report.ts';
+import { TradeList } from './TradeList.tsx';
 import { PALETTE } from '../ui/palette.ts';
 
 /** The series the tester runs on. */
@@ -29,8 +32,16 @@ export interface TesterTarget {
 
 interface StrategyTesterProps {
   target: TesterTarget | null;
-  /** Trade markers for the pane the last run used (`null` clears them). */
-  onTrades: (paneId: string | null, markers: ChartMarker[]) => void;
+  /** Trade markers for the pane and the series the last run used (`null` clears them). */
+  onTrades: (paneId: string | null, markers: ChartMarker[], key?: string) => void;
+  /** Brings a span of time into view on a pane that still shows the series `key`. */
+  onShow: (paneId: string, key: string, from: number, to: number) => void;
+}
+
+/** What a run was made on, kept with its result: the chart may show other bars by the time it is read. */
+interface Ran {
+  target: TesterTarget;
+  initial: number;
 }
 
 const LANGUAGES: { id: StrategyLanguage; label: string }[] = [
@@ -41,6 +52,7 @@ const LANGUAGES: { id: StrategyLanguage; label: string }[] = [
 
 const DAY_MS = 86_400_000;
 const input = 'w-20 rounded-md bg-panel-raised px-2 py-0.5';
+const PRIMARY = 'rounded-md bg-ink px-2.5 py-0.5 font-medium text-canvas hover:bg-accent-strong disabled:opacity-40';
 const button = 'rounded-md bg-panel-raised px-2 py-0.5 hover:bg-panel-hover disabled:opacity-40';
 
 /** Bars per year of a series, as the OMS derives it (calendar time, so 24/7 and session markets both work). */
@@ -60,7 +72,7 @@ function tradeMarkers(result: StrategyBacktest | ValidationReport): ChartMarker[
   for (const t of result.trades) {
     const long = t.side === 'LONG';
     markers.push({ time: t.entry_ts, position: long ? 'belowBar' : 'aboveBar', shape: long ? 'arrowUp' : 'arrowDown', color: long ? PALETTE.up : PALETTE.down, text: long ? 'Long' : 'Short' });
-    markers.push({ time: t.exit_ts, position: long ? 'aboveBar' : 'belowBar', shape: 'circle', color: t.pnl >= 0 ? '#81c784' : '#e57373', text: `${t.exit_reason.toLowerCase()} ${formatPercent(t.return_on_equity, 1, true)}` });
+    markers.push({ time: t.exit_ts, position: long ? 'aboveBar' : 'belowBar', shape: 'circle', color: t.pnl >= 0 ? PALETTE.up : PALETTE.down, text: `${t.exit_reason === 'SIGNAL' ? '' : `${EXIT_WORDS[t.exit_reason]} `}${formatPercent(t.return_on_equity, 1, true)}` });
   }
   return markers;
 }
@@ -70,7 +82,7 @@ function tradeMarkers(result: StrategyBacktest | ValidationReport): ChartMarker[
  * specification and hash), backtested bar by bar or vectorized on the active chart's bars, the
  * six graduation checks with their figures, and submission to the OMS graduation lock.
  */
-export function StrategyTester({ target, onTrades }: StrategyTesterProps) {
+export function StrategyTester({ target, onTrades, onShow }: StrategyTesterProps) {
   const client = useMemo(() => new TesterClient(), []);
   useEffect(() => () => client.terminate(), [client]);
 
@@ -86,8 +98,11 @@ export function StrategyTester({ target, onTrades }: StrategyTesterProps) {
   const [spreadBps, setSpreadBps] = useState('2');
   const [slippageBps, setSlippageBps] = useState('1');
   const [maxTrials, setMaxTrials] = useState('100');
-  const [backtest, setBacktest] = useState<StrategyBacktest | null>(null);
-  const [report, setReport] = useState<ValidationReport | null>(null);
+  const [capital, setCapital] = useState('100000');
+  const [backtest, setBacktest] = useState<(Ran & { result: StrategyBacktest }) | null>(null);
+  const [report, setReport] = useState<(Ran & { result: ValidationReport }) | null>(null);
+  /** The trades listed are those of the newest run, whichever kind it was. */
+  const [latest, setLatest] = useState<(Ran & { result: StrategyBacktest | ValidationReport }) | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
   const [view, setView] = useState<'overview' | 'trades' | 'checks'>('overview');
   const oms = useOms().session.connection;
@@ -136,27 +151,31 @@ export function StrategyTester({ target, onTrades }: StrategyTesterProps) {
 
   const bars = target?.bars ?? [];
   const ppy = useMemo(() => periodsPerYear(bars), [bars]);
+  const initial = Number(capital);
+  const canRun = compiled !== null && busy === null && bars.length >= 2 && Number.isFinite(initial) && initial > 0;
   const costs = { fee_rate: Number(feeBps) / 10_000, spread_bps: Number(spreadBps), slippage_bps: Number(slippageBps) };
 
   async function run(kind: 'backtest' | 'validate') {
-    if (compiled === null || target === null || bars.length < 2) return;
+    if (compiled === null || target === null || !canRun) return;
     setRunError(null);
     setGraduation(null);
     setBusy(kind === 'backtest' ? 'Backtesting…' : 'Running the six checks…');
     try {
       const columns = toBarArrays(bars);
-      const backtestConfig = { initial_equity: 100_000, periods_per_year: ppy, costs };
+      const backtestConfig = { initial_equity: initial, periods_per_year: ppy, costs };
       if (kind === 'backtest') {
         const result = await client.request('backtest', { spec: compiled.spec, bars: columns, config: backtestConfig, mode });
-        setBacktest(result);
+        setBacktest({ target, initial, result });
+        setLatest({ target, initial, result });
         setView('overview');
-        onTrades(target.paneId, tradeMarkers(result));
+        onTrades(target.paneId, tradeMarkers(result), target.key);
       } else {
         const config: ValidationConfigInput = { backtest: backtestConfig, max_trials: Number(maxTrials) };
         const result = await client.request('validate', { spec: compiled.spec, bars: columns, config });
-        setReport(result);
+        setReport({ target, initial, result });
+        setLatest({ target, initial, result });
         setView('checks');
-        onTrades(target.paneId, tradeMarkers(result));
+        onTrades(target.paneId, tradeMarkers(result), target.key);
       }
     } catch (error) {
       setRunError(error instanceof Error ? error.message : String(error));
@@ -201,9 +220,8 @@ export function StrategyTester({ target, onTrades }: StrategyTesterProps) {
     }
   }
 
-  const metrics = backtest?.metrics;
   return (
-    <div data-testid="tester-panel" className="grid h-full grid-cols-[minmax(22rem,2fr)_3fr] gap-3 p-3 text-xs">
+    <div data-testid="tester-panel" className="grid h-full grid-cols-[minmax(22rem,2fr)_3fr] gap-3 p-3 text-[12px]">
       <div className="flex min-h-0 flex-col gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <select data-testid="tester-sample" aria-label="Sample strategy" className="rounded-md bg-panel-raised px-2 py-0.5" value={sampleId} onChange={(e) => setSampleId(e.target.value)}>
@@ -247,7 +265,10 @@ export function StrategyTester({ target, onTrades }: StrategyTesterProps) {
           </pre>
         )}
         <div className="flex flex-wrap items-center gap-2">
-          <select data-testid="tester-mode" aria-label="Backtest runner" className="w-28 rounded-md bg-panel-raised px-2 py-0.5" value={mode} onChange={(e) => setMode(e.target.value as 'bars' | 'vectorized')}>
+          <label className="flex items-center gap-1">
+            Starting capital <input data-testid="tester-capital" inputMode="decimal" aria-invalid={!(initial > 0)} className={cn(input, 'w-24')} value={capital} onChange={(e) => setCapital(e.target.value)} />
+          </label>
+          <select data-testid="tester-mode" aria-label="Backtest runner" className="rounded-md bg-panel-raised px-2 py-0.5" value={mode} onChange={(e) => setMode(e.target.value as 'bars' | 'vectorized')}>
             <option value="bars">Event-driven</option>
             <option value="vectorized">Vectorized</option>
           </select>
@@ -265,10 +286,10 @@ export function StrategyTester({ target, onTrades }: StrategyTesterProps) {
           </label>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <button type="button" data-testid="tester-run" className={button} disabled={compiled === null || busy !== null || bars.length < 2} onClick={() => run('backtest')}>
+          <button type="button" data-testid="tester-run" className={PRIMARY} disabled={!canRun} onClick={() => run('backtest')}>
             Run backtest
           </button>
-          <button type="button" data-testid="tester-validate" className={button} disabled={compiled === null || busy !== null || bars.length < 2} onClick={() => run('validate')}>
+          <button type="button" data-testid="tester-validate" className={button} disabled={!canRun} onClick={() => run('validate')}>
             Run 6 quant checks
           </button>
           <span className="text-ink-muted">
@@ -294,7 +315,7 @@ export function StrategyTester({ target, onTrades }: StrategyTesterProps) {
           {graduation !== null && <span data-testid="tester-graduation">{graduation}</span>}
         </div>
       </div>
-      <div className="flex min-h-0 flex-col gap-2 overflow-auto">
+      <div className="@container flex min-h-0 flex-col gap-3 overflow-auto pr-1 text-[12px]">
         <div className="flex gap-1" role="tablist">
           {(['overview', 'trades', 'checks'] as const).map((v) => (
             <button
@@ -316,68 +337,24 @@ export function StrategyTester({ target, onTrades }: StrategyTesterProps) {
           </span>
         )}
         {view === 'overview' &&
-          (backtest === null || metrics === undefined ? (
-            <span className="text-ink-muted">Run a backtest to see its equity curve and statistics.</span>
+          (backtest === null ? (
+            <span className="text-ink-muted">Run a backtest to see its report.</span>
           ) : (
-            <div data-testid="tester-overview" className="flex flex-col gap-2">
-              <div className="grid grid-cols-4 gap-x-4 gap-y-1 tabular-nums">
-                <span>
-                  Return <b data-testid="tester-return">{formatPercent(metrics.total_return)}</b>
-                </span>
-                <span>CAGR {formatPercent(metrics.cagr)}</span>
-                <span>
-                  Sharpe <b data-testid="tester-sharpe">{formatNumber(metrics.sharpe)}</b>
-                </span>
-                <span>Sortino {formatNumber(metrics.sortino)}</span>
-                <span>Max DD {formatPercent(metrics.max_drawdown)}</span>
-                <span>Calmar {formatNumber(metrics.calmar)}</span>
-                <span>
-                  Trades <b data-testid="tester-trades">{metrics.trade_count}</b>
-                </span>
-                <span>Win rate {formatPercent(metrics.win_rate, 1)}</span>
-                <span>Profit factor {formatNumber(metrics.profit_factor)}</span>
-                <span>Avg R {formatNumber(metrics.avg_r_multiple)}</span>
-                <span>Exposure {formatPercent(metrics.exposure, 1)}</span>
-                <span>Fees {formatNumber(metrics.fees)}</span>
-              </div>
-              <LineChart testId="tester-backtest-equity" values={backtest.equity} baseline={backtest.equity[0] ?? 0} height={110} />
-              <span className="text-ink-muted">
-                {backtest.mode === 'bars' ? 'Event-driven' : 'Vectorized'} run · hash {backtest.strategy_hash.slice(0, 12)}…
-              </span>
-            </div>
+            <Report result={backtest.result} bars={backtest.target.bars} initial={backtest.initial} />
           ))}
-        {view === 'trades' && (
-          <table className="w-full text-left tabular-nums">
-            <thead className="text-ink-muted">
-              <tr>
-                <th>Side</th>
-                <th>Entry</th>
-                <th>Exit</th>
-                <th>Entry price</th>
-                <th>Exit price</th>
-                <th>P&L</th>
-                <th>R</th>
-                <th>Reason</th>
-              </tr>
-            </thead>
-            <tbody>
-              {(backtest ?? report)?.trades.map((t) => (
-                <tr key={`${t.entry_index}-${t.exit_index}`} data-testid="tester-trade">
-                  <td className={t.side === 'LONG' ? 'text-up' : 'text-down'}>{t.side}</td>
-                  <td>{formatTime(t.entry_ts)}</td>
-                  <td>{formatTime(t.exit_ts)}</td>
-                  <td>{formatNumber(t.entry_price)}</td>
-                  <td>{formatNumber(t.exit_price)}</td>
-                  <td className={t.pnl >= 0 ? 'text-up' : 'text-down'}>{formatNumber(t.pnl)}</td>
-                  <td>{formatNumber(t.r_multiple)}</td>
-                  <td>{t.exit_reason}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
+        {view === 'trades' &&
+          (latest === null ? (
+            <span className="text-ink-muted">Run a backtest to see its trades.</span>
+          ) : (
+            <TradeList
+              trades={latest.result.trades}
+              bars={latest.target.bars}
+              name={latest.target.key.replace(/[^A-Za-z0-9._-]+/g, '_')}
+              onShow={(t) => onShow(latest.target.paneId, latest.target.key, t.entry_ts, t.exit_ts)}
+            />
+          ))}
         {view === 'checks' &&
-          (report === null ? <span className="text-ink-muted">Run the six checks to see whether this strategy may trade live.</span> : <Diagnostics report={report} />)}
+          (report === null ? <span className="text-ink-muted">Run the six checks to see whether this strategy may trade live.</span> : <Diagnostics report={report.result} />)}
       </div>
     </div>
   );

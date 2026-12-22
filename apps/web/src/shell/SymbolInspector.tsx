@@ -3,10 +3,12 @@ import { Star } from 'lucide-react';
 import { useContext, useEffect, useState } from 'react';
 
 import { PairMark } from '../coins/PairMark.tsx';
+import { compactNumber } from '../chart/compactNumber.ts';
 import { venueLabel } from '../live/markets.ts';
 import { formatPct, formatUsd, marketTitle } from '../live/browse.ts';
 import { cn } from '../ui/cn.ts';
 import { DAY_MS, formatChange, formatChangePct, formatQuote, formatSpread, performance, PERFORMANCE_PERIODS, QuoteContext, spanRange, toneOf, useQuote } from './quotes.ts';
+import { Technicals } from './Technicals.tsx';
 import { useDescription } from './Watchlist.tsx';
 
 const YEAR_MS = 365 * DAY_MS;
@@ -15,6 +17,8 @@ interface SymbolInspectorProps {
   instrument: string | null;
   /** Daily bars, for the 52-week range, when the lake has them. */
   daily: readonly NormalizedBar[] | null;
+  /** The bars of the chart it is on, for the technical rating. */
+  chart: readonly NormalizedBar[] | null;
   /** Best bid and ask of the instrument's live book, when it streams one. */
   best: (() => { bid: number | null; ask: number | null }) | null;
   streaming: boolean;
@@ -24,10 +28,10 @@ interface SymbolInspectorProps {
 
 /**
  * The selected symbol: last price and 24 h change, best bid and ask, the day's range and the
- * 52-week range as bars with the price marked, performance over 1W to 1Y, and key figures (24 h volume; funding, open
+ * 52-week range as bars with the price marked, performance over 1W to 1Y, the technical rating on the chart's timeframe, and key figures (24 h volume; funding, open
  * interest and leverage for perps; what the lake holds).
  */
-export function SymbolInspector({ instrument, daily, best, streaming, starred, onStar }: SymbolInspectorProps) {
+export function SymbolInspector({ instrument, daily, chart, best, streaming, starred, onStar }: SymbolInspectorProps) {
   const quote = useQuote(instrument);
   const source = useContext(QuoteContext);
   const description = useDescription(instrument ?? '');
@@ -160,8 +164,10 @@ export function SymbolInspector({ instrument, daily, best, streaming, starred, o
         </div>
       )}
 
+      {chart?.[0] !== undefined && <Technicals bars={chart} timeframe={chart[0].timeframe} />}
+
       <dl className="tnum mt-3 grid grid-cols-2 gap-x-4 text-[12px]">
-        <Stat label="Volume 24 h" value={market?.volumeUsd != null ? formatUsd(market.volumeUsd) : day !== null && day.traded > 0 ? formatQuote(day.traded, 0) : '—'} />
+        <Stat label="Volume 24h" value={market?.volumeUsd != null ? formatUsd(market.volumeUsd) : day !== null && day.traded > 0 ? compactNumber(day.traded) : '—'} />
         {market?.funding != null && <Stat label="Funding / h" value={formatPct(market.funding * 100, 4)} />}
         {market?.openInterestUsd != null && <Stat label="Open interest" value={formatUsd(market.openInterestUsd)} />}
         {market?.maxLeverage != null && <Stat label="Max leverage" value={`${market.maxLeverage}×`} />}
@@ -175,8 +181,10 @@ export function SymbolInspector({ instrument, daily, best, streaming, starred, o
 function Stat({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex items-baseline justify-between gap-2 py-1">
-      <dt className="text-ink-faint">{label}</dt>
-      <dd className="text-ink">{value}</dd>
+      <dt className="whitespace-nowrap text-ink-faint">{label}</dt>
+      <dd className="truncate text-ink" title={value}>
+        {value}
+      </dd>
     </div>
   );
 }

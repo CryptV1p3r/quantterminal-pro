@@ -54,6 +54,8 @@ test('lays out 1 to 16 synchronized chart panes', async ({ page }) => {
 });
 
 test('syncs symbol, timeframe, crosshair, date range and drawings across panes', async ({ page }) => {
+  // Four charts redrawn on every step: about 20 s alone and close to 30 s beside another spec on a slow machine.
+  test.setTimeout(60_000);
   await page.setViewportSize({ width: 1600, height: 1000 });
   await loadMarket(page);
   await pickLayout(page, '4');
@@ -78,11 +80,23 @@ test('syncs symbol, timeframe, crosshair, date range and drawings across panes',
   }
 
   // Crosshair sync: hovering one pane moves the crosshair of the others to the same bar.
+  await page.mouse.move(700, 2);
+  const newest = await page.getByTestId('legend-close').allTextContents();
   const hover = await at(page, 0, 0.5, 0.4);
   await page.mouse.move(hover.x, hover.y);
   await expect(page.getByTestId('chart-surface').nth(1)).toHaveAttribute('data-crosshair', /^\d+$/);
   const crossTime = await page.getByTestId('chart-surface').nth(1).getAttribute('data-crosshair');
   await expect(page.getByTestId('chart-surface').nth(3)).toHaveAttribute('data-crosshair', crossTime ?? '');
+  // The legends follow it too, also straight from one pane to the next, and go back to the newest bar with it.
+  const closes = () => page.getByTestId('legend-close').allTextContents();
+  const next = await at(page, 1, 0.3, 0.4);
+  await page.mouse.move(next.x, next.y);
+  await expect(page.getByTestId('chart-surface').nth(3)).not.toHaveAttribute('data-crosshair', crossTime ?? '');
+  const hovered = await closes();
+  expect(hovered.every((close, i) => close !== '' && close !== newest[i])).toBe(true);
+  await page.mouse.move(next.x, 2);
+  await expect(page.locator('[data-crosshair]')).toHaveCount(0);
+  await expect.poll(closes).toEqual(newest);
 
   // Date range sync: zooming one pane zooms the others to the same dates.
   await setSync(page, 'dateRange', true);

@@ -1,5 +1,5 @@
 import type { NormalizedBar } from '@quantterminal/sdk';
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type RefObject } from 'react';
 
 import {
   ReplayEngine,
@@ -45,6 +45,11 @@ export interface ReplayControls {
   /** Places an order; returns the refusal reason, or `null` once placed. */
   place(request: OrderRequest): string | null;
   cancel(id: string): void;
+  /** The chart waits for a click on the bar to start from. */
+  picking: boolean;
+  setPicking(on: boolean): void;
+  /** Called with the time of the clicked bar; set by the panel, which knows how the replay is to be run. */
+  onPicked: RefObject<((time: number) => void) | null>;
 }
 
 /** Replay state for the workspace: one session at a time, played back on animation frames. */
@@ -55,6 +60,8 @@ export function useReplay(): ReplayControls {
   const [speed, setSpeed] = useState(1);
   const [mode, setModeState] = useState<ReplayMode>('bar');
   const carry = useRef(0);
+  const [picking, setPicking] = useState(false);
+  const onPicked = useRef<((time: number) => void) | null>(null);
 
   const snapshot = useMemo(() => (session === null ? null : session.engine.snapshot()), [session, version]);
 
@@ -88,6 +95,7 @@ export function useReplay(): ReplayControls {
     });
     setModeState(options.mode);
     setPlaying(false);
+    setPicking(false);
     setSession({ engine, paneId: options.paneId, key: options.key });
     bump();
   }, []);
@@ -139,5 +147,8 @@ export function useReplay(): ReplayControls {
     cancel: (id) => {
       if (session !== null && session.engine.cancel(id)) bump();
     },
+    picking,
+    setPicking,
+    onPicked,
   };
 }

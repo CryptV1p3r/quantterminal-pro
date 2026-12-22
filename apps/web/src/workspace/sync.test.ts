@@ -30,6 +30,23 @@ describe('sync hub', () => {
     expect(hub.lastRange?.from).toBe(5);
   });
 
+  it('keeps the crosshair of the pane the pointer moved to when the one it left reports late', () => {
+    const hub = new SyncHub();
+    const at: Record<string, number | null> = {};
+    const off = new Map(['a', 'b', 'c'].map((id) => [id, hub.subscribe(id, { crosshair: (e) => void (at[id] = e.time), range: () => undefined })]));
+    const move = (source: string, time: number | null) => hub.publishCrosshair({ source, instrument: null, time, price: null });
+    move('a', 1);
+    move('b', 2);
+    move('a', null);
+    expect(at).toEqual({ a: 2, b: 1, c: 2 });
+    move('b', null);
+    expect(at).toEqual({ a: null, b: 1, c: null });
+    // A pane that closes under the pointer leaves no crosshair behind.
+    move('c', 3);
+    off.get('c')?.();
+    expect(at).toEqual({ a: null, b: null, c: null });
+  });
+
   it('unsubscribes only its own listener', () => {
     const hub = new SyncHub();
     const calls: string[] = [];

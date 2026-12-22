@@ -30,7 +30,7 @@ import {
   type Role,
   type Room,
 } from './api.ts';
-import { DrawingSync } from './drawingSync.ts';
+import { DrawingSync, extrasOf } from './drawingSync.ts';
 import { Huddle } from './huddle.ts';
 import { EMPTY_COLLAB_SCENE, type CollabScene } from './primitive.ts';
 import { RoomSession, type Presence, type RoomStatus } from './room.ts';
@@ -181,7 +181,7 @@ export function useCollab({ oms, me, hub, drawings, panes, dispatch, timeframes 
           instrument: s.chart,
           paneId: live.current.roomPaneId ?? paneId,
           room: roomId,
-          ...(s.text === undefined ? {} : { text: s.text }),
+          ...extrasOf(s),
         }),
         apply: (change) => dispatch({ type: 'merge-drawings', upsert: change.upsert, remove: change.remove }),
         writable: () => next.role === 'edit',

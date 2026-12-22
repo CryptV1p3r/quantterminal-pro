@@ -1,15 +1,16 @@
 import {
   AlarmClockPlus,
-  AreaChart,
-  BarChart3,
-  CandlestickChart,
+  Camera,
   ChevronDown,
   CirclePlus,
-  LineChart,
+  ClipboardCopy,
+  Download,
+  Plus,
   Redo2,
   Rewind,
+  Star,
   Undo2,
-  type LucideIcon,
+  X,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
 
@@ -17,22 +18,13 @@ import type { Badge } from '../live/controls.ts';
 import { venueLabel } from '../live/markets.ts';
 import { PairMark } from '../coins/PairMark.tsx';
 import { cn } from '../ui/cn.ts';
-import { Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger, Tip } from '../ui/primitives.tsx';
-import { LAYOUTS } from '../workspace/layouts.ts';
-import { CHART_TYPES, CHART_TYPE_LABELS, type ChartType } from '../workspace/state.ts';
-import { LayoutIcon } from './icons.tsx';
+import { Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuShortcut, MenuTrigger, Tip } from '../ui/primitives.tsx';
+import { CHART_TYPE_GROUPS, CHART_TYPE_LABELS, type ChartType } from '../chart/types.ts';
+import type { IntervalBook } from './intervals.ts';
+import { ChartTypeIcon } from './toolIcons.tsx';
 
 const BUTTON = 'flex h-8 items-center gap-1.5 rounded-md px-2 text-[13px] text-ink hover:bg-panel-hover disabled:pointer-events-none disabled:opacity-40 data-[state=open]:bg-panel-hover';
 const ICON_BUTTON = 'grid size-8 place-items-center rounded-md text-ink-muted hover:bg-panel-hover hover:text-ink disabled:pointer-events-none disabled:opacity-35 data-[state=open]:bg-panel-hover';
-
-export const CHART_TYPE_ICONS: Record<ChartType, LucideIcon> = {
-  candles: CandlestickChart,
-  hollow: CandlestickChart,
-  heikin_ashi: CandlestickChart,
-  bars: BarChart3,
-  line: LineChart,
-  area: AreaChart,
-};
 
 const UNIT_GROUPS: Record<string, string> = { s: 'Seconds', m: 'Minutes', h: 'Hours', d: 'Days', w: 'Weeks', M: 'Months' };
 
@@ -80,6 +72,9 @@ interface TopToolbarProps {
   /** Timeframes of loaded bars and of the live venue's streams. */
   timeframes: readonly { tf: string; live: boolean; loaded: boolean }[];
   onTimeframe: (tf: string) => void;
+  /** Starred and hand-made intervals. */
+  intervals: IntervalBook;
+  onCustomInterval: () => void;
   chartType: ChartType;
   onChartType: (type: ChartType) => void;
   indicatorsReady: boolean;
@@ -91,9 +86,12 @@ interface TopToolbarProps {
   canRedo: boolean;
   onUndo: () => void;
   onRedo: () => void;
-  layoutId: string;
-  onLayout: (id: string) => void;
+  /** Saves the active chart as a picture, to a file or the clipboard. */
+  onSnapshot: (to: 'file' | 'clipboard') => void;
+  canSnapshot: boolean;
   onTrade: () => void;
+  /** The layout picker. */
+  layoutMenu: ReactNode;
   /** The `⋯` menu. */
   dataMenu: ReactNode;
   /** The OMS connection menu (sign-in, status and workstation-wide actions). */
@@ -102,19 +100,20 @@ interface TopToolbarProps {
 
 /**
  * The one toolbar above the charts: symbol search, compare, timeframe, chart type, indicators,
- * alert, replay, undo and redo; on the right the layout picker, the `⋯` menu, the account, the Live
+ * alert, replay, undo and redo; on the right the layout picker, snapshots, the `⋯` menu, the account, the Live
  * switch (its dot is the connection; latency in its tooltip and the `⋯` menu) and the Trade button.
  */
 export function TopToolbar(p: TopToolbarProps) {
   const symbol = p.instrument?.split('@')[0] ?? null;
   const venue = p.instrument?.split('@')[1] ?? null;
-  const ChartIcon = CHART_TYPE_ICONS[p.chartType];
   const groups = new Map<string, typeof p.timeframes>();
   for (const t of p.timeframes) groups.set(unitOf(t.tf), [...(groups.get(unitOf(t.tf)) ?? []), t]);
-  const layout = LAYOUTS.find((l) => l.id === p.layoutId) ?? LAYOUTS[0];
+  const starred = p.intervals.favorites.filter((tf) => p.timeframes.some((t) => t.tf === tf));
+  /** The strip already says which interval is on, where it fits. */
+  const onStrip = p.timeframe !== null && starred.includes(p.timeframe);
   const latency = p.live.badge === 'live' && p.live.latencyMs !== null ? Math.max(0, Math.round(p.live.latencyMs)) : null;
   return (
-    <div data-testid="toolbar" role="toolbar" aria-label="Chart toolbar" className="flex h-10 shrink-0 items-center gap-0.5 px-1.5 pb-1.5">
+    <div data-testid="toolbar" role="toolbar" aria-label="Chart toolbar" className="@container/toolbar flex h-10 shrink-0 items-center gap-0.5 px-1.5 pb-1.5">
       <Tip
         label={
           <span data-testid="live-tooltip" className="block max-w-72">
@@ -175,15 +174,32 @@ export function TopToolbar(p: TopToolbarProps) {
         </MenuContent>
       </Menu>
       <Sep />
+      {starred.length > 0 && (
+        <div role="group" aria-label="Favorite intervals" className="hidden items-center @[1100px]/toolbar:flex">
+          {starred.map((tf) => (
+            <button
+              key={tf}
+              type="button"
+              data-testid={`favorite-interval-${tf}`}
+              aria-pressed={tf === p.timeframe}
+              className="tnum h-8 rounded-md px-2 text-[13px] text-ink-muted hover:bg-panel-hover hover:text-ink aria-pressed:bg-panel-raised aria-pressed:font-medium aria-pressed:text-ink"
+              onClick={() => p.onTimeframe(tf)}
+            >
+              {tf}
+            </button>
+          ))}
+        </div>
+      )}
       <Menu modal={false}>
         <Tip label="Interval">
           <MenuTrigger asChild>
-            <button type="button" data-testid="timeframe-button" data-timeframe={p.timeframe ?? ''} aria-label="Interval" className={cn(BUTTON, 'tnum min-w-10 justify-center font-medium')} disabled={p.timeframes.length === 0}>
-              {p.timeframe ?? '—'}
+            <button type="button" data-testid="timeframe-button" data-timeframe={p.timeframe ?? ''} aria-label="Interval" className={cn(BUTTON, 'tnum min-w-10 justify-center font-medium', onStrip && '@[1100px]/toolbar:min-w-0 @[1100px]/toolbar:px-1')} disabled={p.timeframes.length === 0}>
+              <span className={cn(onStrip && '@[1100px]/toolbar:hidden')}>{p.timeframe ?? '—'}</span>
+              {onStrip && <ChevronDown className="hidden size-4 text-ink-muted @[1100px]/toolbar:block" />}
             </button>
           </MenuTrigger>
         </Tip>
-        <MenuContent className="min-w-44">
+        <MenuContent className="min-w-52">
           <MenuRadioGroup value={p.timeframe ?? ''} onValueChange={p.onTimeframe}>
             {[...groups].map(([unit, list], i) => (
               <div key={unit}>
@@ -194,37 +210,60 @@ export function TopToolbar(p: TopToolbarProps) {
                     key={t.tf}
                     value={t.tf}
                     data-testid={`timeframe-option-${t.tf}`}
-                    className="tnum data-[state=checked]:bg-accent/12 data-[state=checked]:font-medium data-[state=checked]:shadow-[inset_2px_0_0_var(--color-accent)]"
+                    className="group tnum data-[state=checked]:bg-edge-strong data-[state=checked]:font-medium"
                   >
                     <span className="flex-1">{t.tf}</span>
                     {t.live && <span className="text-[11px] text-up">live</span>}
                     {!t.live && t.loaded && <span className="text-[11px] text-ink-faint">lake</span>}
+                    {p.intervals.custom.includes(t.tf) && (
+                      <button
+                        type="button"
+                        data-testid={`interval-remove-${t.tf}`}
+                        aria-label={`Remove ${t.tf}`}
+                        className="grid size-6 place-items-center rounded text-ink-muted opacity-0 group-hover:opacity-100 hover:bg-edge-strong hover:text-ink focus-visible:opacity-100"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          p.intervals.remove(t.tf);
+                        }}
+                      >
+                        <X className="size-3.5!" />
+                      </button>
+                    )}
+                    <IntervalStar tf={t.tf} on={p.intervals.favorites.includes(t.tf)} onStar={p.intervals.star} />
                   </MenuRadioItem>
                 ))}
               </div>
             ))}
           </MenuRadioGroup>
+          <MenuSeparator />
+          <MenuItem data-testid="interval-custom" onSelect={p.onCustomInterval}>
+            <Plus />
+            Other interval
+            <MenuShortcut>Type a number</MenuShortcut>
+          </MenuItem>
         </MenuContent>
       </Menu>
       <Menu modal={false}>
         <Tip label={CHART_TYPE_LABELS[p.chartType]}>
           <MenuTrigger asChild>
             <button type="button" data-testid="chart-type-button" data-chart-type={p.chartType} aria-label="Chart type" className={ICON_BUTTON}>
-              <ChartIcon className="size-[18px]" strokeWidth={1.5} />
+              <ChartTypeIcon type={p.chartType} />
             </button>
           </MenuTrigger>
         </Tip>
         <MenuContent className="min-w-48">
           <MenuRadioGroup value={p.chartType} onValueChange={(v) => p.onChartType(v as ChartType)}>
-            {CHART_TYPES.map((t) => {
-              const I = CHART_TYPE_ICONS[t];
-              return (
-                <MenuRadioItem key={t} value={t} data-testid={`chart-type-${t}`}>
-                  <I strokeWidth={1.5} />
-                  {CHART_TYPE_LABELS[t]}
-                </MenuRadioItem>
-              );
-            })}
+            {CHART_TYPE_GROUPS.map((group, i) => (
+              <div key={group[0]}>
+                {i > 0 && <MenuSeparator />}
+                {group.map((t) => (
+                  <MenuRadioItem key={t} value={t} data-testid={`chart-type-${t}`}>
+                    <ChartTypeIcon type={t} />
+                    {CHART_TYPE_LABELS[t]}
+                  </MenuRadioItem>
+                ))}
+              </div>
+            ))}
           </MenuRadioGroup>
         </MenuContent>
       </Menu>
@@ -235,7 +274,7 @@ export function TopToolbar(p: TopToolbarProps) {
         </svg>
         Indicators
       </button>
-      <Tip label="New alert">
+      <Tip label="New alert" shortcut="Alt A">
         <button type="button" data-testid="alert-button" aria-label="New alert" className={ICON_BUTTON} onClick={p.onAlert}>
           <AlarmClockPlus className="size-[18px]" strokeWidth={1.5} />
         </button>
@@ -256,31 +295,25 @@ export function TopToolbar(p: TopToolbarProps) {
         </button>
       </Tip>
       <div className="flex-1" />
+      {p.layoutMenu}
       <Menu modal={false}>
-        <Tip label="Layout">
+        <Tip label="Chart image">
           <MenuTrigger asChild>
-            <button type="button" data-testid="layout-button" data-layout={p.layoutId} aria-label="Layout" className={cn(BUTTON, 'gap-1 px-1.5 text-ink-muted hover:text-ink')}>
-              {layout !== undefined && <LayoutIcon layout={layout} />}
-              <ChevronDown className="size-3" />
+            <button type="button" data-testid="snapshot-button" aria-label="Chart image" className={ICON_BUTTON} disabled={!p.canSnapshot}>
+              <Camera className="size-[18px]" strokeWidth={1.5} />
             </button>
           </MenuTrigger>
         </Tip>
-        <MenuContent align="end" className="w-[292px] p-2">
-          <MenuLabel className="px-1 pt-0">Layout</MenuLabel>
-          <div className="grid grid-cols-6 gap-1">
-            {LAYOUTS.map((l) => (
-              <MenuItem
-                key={l.id}
-                data-testid={`layout-option-${l.id}`}
-                aria-checked={l.id === p.layoutId}
-                title={l.label}
-                className={cn('h-10 justify-center px-0 [&_svg]:size-5', l.id === p.layoutId && 'bg-accent/12 [&_svg]:text-accent')}
-                onSelect={() => p.onLayout(l.id)}
-              >
-                <LayoutIcon layout={l} className="size-5" />
-              </MenuItem>
-            ))}
-          </div>
+        <MenuContent align="end" className="min-w-52">
+          <MenuItem data-testid="snapshot-file" onSelect={() => p.onSnapshot('file')}>
+            <Download />
+            Save image
+            <MenuShortcut>Ctrl+Alt+S</MenuShortcut>
+          </MenuItem>
+          <MenuItem data-testid="snapshot-copy" onSelect={() => p.onSnapshot('clipboard')}>
+            <ClipboardCopy />
+            Copy image
+          </MenuItem>
         </MenuContent>
       </Menu>
       {p.dataMenu}
@@ -299,4 +332,23 @@ export function TopToolbar(p: TopToolbarProps) {
 
 function Sep() {
   return <span aria-hidden="true" className="w-3 shrink-0" />;
+}
+
+function IntervalStar({ tf, on, onStar }: { tf: string; on: boolean; onStar: (tf: string, on: boolean) => void }) {
+  return (
+    <button
+      type="button"
+      data-testid={`interval-star-${tf}`}
+      aria-pressed={on}
+      aria-label={on ? `Take ${tf} off the toolbar` : `Keep ${tf} on the toolbar`}
+      title={on ? 'Take off the toolbar' : 'Keep on the toolbar'}
+      className={cn('grid size-6 place-items-center rounded hover:bg-edge-strong focus-visible:opacity-100', on ? 'text-warn' : 'text-ink-faint opacity-0 group-hover:opacity-100')}
+      onClick={(e) => {
+        e.stopPropagation();
+        onStar(tf, !on);
+      }}
+    >
+      <Star className={cn('size-3.5!', on && 'fill-warn text-warn!')} strokeWidth={1.75} />
+    </button>
+  );
 }

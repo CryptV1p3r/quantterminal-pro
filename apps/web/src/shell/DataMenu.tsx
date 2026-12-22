@@ -1,5 +1,5 @@
 import { EXPORT_FORMATS, type ExportFormat } from '@quantterminal/sdk';
-import { Command, Download, Ellipsis, FileJson, Info, Upload } from 'lucide-react';
+import { Command, Download, Ellipsis, FileJson, Info, Keyboard, Upload } from 'lucide-react';
 import { useCallback, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
 
 import { cn } from '../ui/cn.ts';
@@ -22,6 +22,7 @@ interface DataMenuProps {
   sync: SyncSettings;
   onSync: (key: SyncKey, on: boolean) => void;
   onPalette: () => void;
+  onShortcuts: () => void;
   /** Status lines (lake, series, live saves, errors); always in the page so scripts can read them. */
   status: ReactNode;
   /** A problem worth a dot on the button (a rejected row, a lake error). */
@@ -146,6 +147,19 @@ export function DataMenu(props: DataMenuProps) {
             <Command />
             Command palette
             <kbd className="ml-auto font-sans text-[11px] text-ink-faint">Ctrl K</kbd>
+          </button>
+          <button
+            type="button"
+            data-testid="shortcuts-button"
+            className={ROW}
+            onClick={() => {
+              setOpen(false);
+              props.onShortcuts();
+            }}
+          >
+            <Keyboard />
+            Keyboard shortcuts
+            <kbd className="ml-auto font-sans text-[11px] text-ink-faint">Ctrl /</kbd>
           </button>
           <div data-testid="about" className="flex items-start gap-2.5 px-2 py-1.5 text-[12px] leading-snug text-ink-muted">
             <Info className="mt-0.5 size-4 shrink-0" />

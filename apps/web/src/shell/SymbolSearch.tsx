@@ -33,6 +33,8 @@ interface Row {
 interface SymbolSearchProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** What the search starts with: the letter that opened it. */
+  initial?: string;
   /** Instruments in the lake with their timeframes. */
   lake: readonly { instrument: string; timeframes: readonly string[] }[];
   current: string | null;
@@ -46,7 +48,7 @@ interface SymbolSearchProps {
  * of the live venues (Binance spot pairs, Hyperliquid perps on every perp dex), best matches
  * first. Arrow keys move, Enter charts the highlighted row.
  */
-export function SymbolSearch({ open, onOpenChange, lake, current, onPick, onBrowse }: SymbolSearchProps) {
+export function SymbolSearch({ open, onOpenChange, initial = '', lake, current, onPick, onBrowse }: SymbolSearchProps) {
   const [query, setQuery] = useState('');
   const [source, setSource] = useState<Source>('all');
   const [highlight, setHighlight] = useState(0);
@@ -56,10 +58,10 @@ export function SymbolSearch({ open, onOpenChange, lake, current, onPick, onBrow
 
   useEffect(() => {
     if (open) {
-      setQuery('');
+      setQuery(initial);
       setHighlight(0);
     }
-  }, [open]);
+  }, [open, initial]);
   useEffect(() => setHighlight(0), [query, source]);
 
   const rows = useMemo((): Row[] => {

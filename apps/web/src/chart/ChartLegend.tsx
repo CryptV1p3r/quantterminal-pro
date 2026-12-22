@@ -1,10 +1,13 @@
 import type { NormalizedBar } from '@quantterminal/sdk';
-import { X } from 'lucide-react';
-import { useImperativeHandle, useRef, type ReactNode, type Ref } from 'react';
+import { ChevronDown, ChevronUp, Eye, EyeOff, Settings2, X, type LucideIcon } from 'lucide-react';
+import { useImperativeHandle, useRef, useState, type MouseEvent, type ReactNode, type Ref } from 'react';
 
 import { PairMark } from '../coins/PairMark.tsx';
 import { venueLabel } from '../live/markets.ts';
 import { cn } from '../ui/cn.ts';
+import { compactNumber } from './compactNumber.ts';
+import { priceFormatter } from './priceFormat.ts';
+import type { ChartSettings } from './settings.ts';
 
 /** Where the pane's data comes from, shown as a dot beside the symbol. */
 export type LegendStatus = 'live' | 'connecting' | 'reconnecting' | 'offline' | 'replay' | null;
@@ -19,17 +22,28 @@ export interface LegendInfo {
   status: LegendStatus;
 }
 
-/** One indicator line in the legend. */
-export interface LegendIndicator {
+/** One indicator or compared instrument in the legend. */
+export interface LegendRow {
+  key: string;
+  /** The catalog id, or `compare`. */
   id: string;
   name: string;
-  /** Output names and their line colours, in the order values arrive. */
+  inputs: string;
+  fullName: string;
+  hidden: boolean;
+  /** Values and their colours, in the order they arrive. */
   outputs: { name: string; color: string }[];
+  /** Top of the indicator's own pane, or `null` on the price pane. */
+  top: number | null;
+  /** Compared instruments can only be removed. */
+  removeOnly?: boolean;
 }
+
+export type LegendAction = 'hide' | 'settings' | 'remove';
 
 /** Updates the numbers without a React render (crosshair moves and live ticks). */
 export interface LegendHandle {
-  set(bar: NormalizedBar | null, previous: NormalizedBar | null, decimals: number, values: readonly (number | null)[]): void;
+  set(bar: NormalizedBar | null, previous: NormalizedBar | null, decimals: number, values: readonly string[]): void;
 }
 
 const STATUS: Record<Exclude<LegendStatus, null>, { color: string; label: string }> = {
@@ -40,48 +54,41 @@ const STATUS: Record<Exclude<LegendStatus, null>, { color: string; label: string
   replay: { color: 'bg-mark', label: 'Replay' },
 };
 
-/** `1.23K`, `4.5M`, `6.78B`: volume in at most four significant figures. */
-export function compactNumber(value: number): string {
-  const abs = Math.abs(value);
-  for (const [unit, size] of [
-    ['T', 1e12],
-    ['B', 1e9],
-    ['M', 1e6],
-    ['K', 1e3],
-  ] as const) {
-    if (abs >= size) return `${(value / size).toFixed(abs / size >= 100 ? 1 : 2)}${unit}`;
-  }
-  return abs >= 100 ? value.toFixed(0) : value.toFixed(abs >= 1 ? 2 : 4);
-}
-
 /** The change takes the colour of its direction; the prices stay neutral. */
 const CHANGE = 'group-data-[tone=up]/legend:text-up group-data-[tone=down]/legend:text-down';
+const ROW_BUTTON =
+  'grid size-[18px] place-items-center rounded-sm text-ink-faint opacity-0 transition-opacity group-hover/row:opacity-100 hover:bg-panel-hover hover:text-ink focus-visible:opacity-100';
 
-const formatPrice = (value: number, decimals: number) =>
-  value.toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+type LegendSettings = Pick<ChartSettings, 'legendTitle' | 'legendValues' | 'legendChange' | 'legendVolume' | 'indicatorInputs' | 'indicatorValues'>;
 
 interface ChartLegendProps {
   info: LegendInfo;
-  indicators: readonly LegendIndicator[];
-  onRemoveIndicator?: ((id: string, index: number) => void) | undefined;
+  rows: readonly LegendRow[];
+  settings: LegendSettings;
+  onAction?: ((key: string, action: LegendAction) => void) | undefined;
+  onMenu?: ((key: string, event: MouseEvent) => void) | undefined;
   children?: ReactNode;
   ref?: Ref<LegendHandle>;
 }
 
 /**
  * The top-left overlay of a chart pane: symbol, venue, timeframe, a status dot and the OHLCV of
- * the bar under the crosshair (the newest bar otherwise), then one line per indicator with its
- * values and a remove button. Numbers are written straight into the DOM.
+ * the bar under the crosshair (the newest bar otherwise), then one line per indicator on the
+ * price. Indicators with a pane of their own have their line at the top of that pane. Numbers
+ * are written straight into the DOM.
  */
-export function ChartLegend({ info, indicators, onRemoveIndicator, children, ref }: ChartLegendProps) {
+export function ChartLegend({ info, rows, settings, onAction, onMenu, children, ref }: ChartLegendProps) {
   const fields = useRef<Record<string, HTMLSpanElement | null>>({});
-  const valueRefs = useRef<(HTMLSpanElement | null)[]>([]);
+  const values = useRef(new Map<string, HTMLSpanElement>());
+  const order = useRef<string[]>([]);
   const rootRef = useRef<HTMLDivElement>(null);
+  const [collapsed, setCollapsed] = useState(false);
+  order.current = rows.flatMap((row) => row.outputs.map((o) => `${row.key}/${o.name}`));
 
   useImperativeHandle(
     ref,
     () => ({
-      set(bar, previous, decimals, values) {
+      set(bar, previous, decimals, texts) {
         const f = fields.current;
         const text = (key: string, value: string) => {
           const el = f[key];
@@ -90,103 +97,163 @@ export function ChartLegend({ info, indicators, onRemoveIndicator, children, ref
         if (bar === null) {
           for (const key of ['o', 'h', 'l', 'c', 'v', 'd']) text(key, '');
         } else {
-          text('o', formatPrice(bar.open, decimals));
-          text('h', formatPrice(bar.high, decimals));
-          text('l', formatPrice(bar.low, decimals));
-          text('c', formatPrice(bar.close, decimals));
+          const price = priceFormatter(decimals);
+          text('o', price(bar.open));
+          text('h', price(bar.high));
+          text('l', price(bar.low));
+          text('c', price(bar.close));
           text('v', compactNumber(bar.volume));
           const base = previous?.close ?? bar.open;
           const change = bar.close - base;
           const pct = base === 0 ? 0 : (change / base) * 100;
           const sign = change > 0 ? '+' : change < 0 ? '−' : '';
-          text('d', `${sign}${formatPrice(Math.abs(change), decimals)} (${sign}${Math.abs(pct).toFixed(2)}%)`);
+          text('d', `${sign}${price(Math.abs(change))} (${sign}${Math.abs(pct).toFixed(2)}%)`);
           const tone = change > 0 ? 'up' : change < 0 ? 'down' : 'flat';
           if (rootRef.current !== null && rootRef.current.dataset.tone !== tone) rootRef.current.dataset.tone = tone;
         }
-        valueRefs.current.forEach((el, i) => {
-          if (el === null) return;
-          const v = values[i];
-          const next = v === null || v === undefined || !Number.isFinite(v) ? '∅' : formatPrice(v, Math.max(2, Math.min(decimals, 6)));
-          if (el.textContent !== next) el.textContent = next;
+        order.current.forEach((key, i) => {
+          const el = values.current.get(key);
+          const next = texts[i] ?? '';
+          if (el !== undefined && el.textContent !== next) el.textContent = next;
         });
       },
     }),
     [],
   );
 
+  const field = (key: string) => (el: HTMLSpanElement | null) => void (fields.current[key] = el);
   const status = info.status === null ? null : STATUS[info.status];
-  let output = 0;
-  valueRefs.current.length = indicators.reduce((n, i) => n + i.outputs.length, 0);
-  return (
+  const onPrice = rows.filter((row) => row.top === null);
+  const line = (row: LegendRow) => (
     <div
-      ref={rootRef}
-      data-testid="chart-legend"
-      data-tone="flat"
-      className="group/legend pointer-events-none absolute top-2.5 left-3 z-[2] flex max-w-[calc(100%-5rem)] flex-col gap-0.5 text-[12px] leading-[18px] select-none"
+      key={row.key}
+      data-testid="legend-indicator"
+      data-indicator={row.id}
+      data-key={row.key}
+      data-hidden={row.hidden}
+      className="group/row pointer-events-auto flex w-fit max-w-full items-center gap-x-2 rounded-sm bg-panel/65"
+      onDoubleClick={() => row.removeOnly !== true && onAction?.(row.key, 'settings')}
+      onContextMenu={(e) => {
+        if (onMenu === undefined || row.removeOnly === true) return;
+        e.preventDefault();
+        e.stopPropagation();
+        onMenu(row.key, e);
+      }}
     >
-      <div className="flex min-w-0 flex-wrap items-center gap-x-2">
-        <span className="flex items-center gap-1.5 font-medium text-ink" title={info.title ?? undefined}>
-          <PairMark instrument={`${info.symbol}@${info.venue}`} size={18} className="mr-0.5" />
-          <span data-testid="legend-symbol" className="text-[13px] font-semibold">
-            {info.symbol}
-          </span>
-          {info.timeframe !== null && <span className="text-ink-muted">{info.timeframe}</span>}
-          <span className="text-ink-muted">{venueLabel(info.venue)}</span>
-          {status !== null && (
+      <span title={row.fullName} className={cn('cursor-default whitespace-nowrap text-ink-muted', row.hidden && 'opacity-45')}>
+        {row.name}
+        {settings.indicatorInputs && row.inputs !== '' && <span className="text-ink-faint"> {row.inputs}</span>}
+      </span>
+      {settings.indicatorValues && !row.hidden && row.outputs.length > 0 && (
+        <span className="tnum flex gap-x-2 whitespace-nowrap">
+          {row.outputs.map((o) => (
             <span
-              data-testid="legend-status"
-              data-state={info.status}
-              aria-label={status.label}
-              title={status.label}
-              className={cn('pointer-events-auto inline-block size-1.5 rounded-full', status.color)}
+              key={o.name}
+              title={o.name}
+              style={{ color: o.color }}
+              ref={(el) => {
+                const key = `${row.key}/${o.name}`;
+                if (el === null) values.current.delete(key);
+                else values.current.set(key, el);
+              }}
             />
+          ))}
+        </span>
+      )}
+      {onAction !== undefined && (
+        <span className="flex items-center">
+          {row.removeOnly !== true && (
+            <>
+              <RowButton icon={row.hidden ? EyeOff : Eye} testId="legend-indicator-hide" label={`${row.hidden ? 'Show' : 'Hide'} ${row.name}`} onClick={() => onAction(row.key, 'hide')} />
+              <RowButton icon={Settings2} testId="legend-indicator-settings" label={`Settings of ${row.name}`} onClick={() => onAction(row.key, 'settings')} />
+            </>
           )}
+          <RowButton icon={X} testId="legend-indicator-remove" label={`Remove ${row.name}`} onClick={() => onAction(row.key, 'remove')} />
         </span>
-        <span className="tnum flex items-center gap-x-2 text-ink-muted">
-          <span>
-            <b className="font-normal text-ink-faint">O</b> <span className="text-ink" ref={(el) => void (fields.current.o = el)} />
-          </span>
-          <span>
-            <b className="font-normal text-ink-faint">H</b> <span className="text-ink" ref={(el) => void (fields.current.h = el)} />
-          </span>
-          <span>
-            <b className="font-normal text-ink-faint">L</b> <span className="text-ink" ref={(el) => void (fields.current.l = el)} />
-          </span>
-          <span>
-            <b className="font-normal text-ink-faint">C</b> <span className="text-ink" data-testid="legend-close" ref={(el) => void (fields.current.c = el)} />
-          </span>
-          <span className={CHANGE} data-testid="legend-change" ref={(el) => void (fields.current.d = el)} />
-          <span>
-            <b className="font-normal text-ink-faint">Vol</b> <span ref={(el) => void (fields.current.v = el)} className="text-ink-muted" />
-          </span>
-        </span>
-      </div>
-      {indicators.map((indicator, row) => (
-        <div key={`${indicator.id}:${row}`} data-testid="legend-indicator" data-indicator={indicator.id} className="group/row flex items-center gap-x-2">
-          <span className="text-ink-muted">{indicator.name}</span>
-          <span className="tnum flex gap-x-2">
-            {indicator.outputs.map((o) => {
-              const at = output++;
-              return (
-                <span key={o.name} title={o.name} style={{ color: o.color }} ref={(el) => void (valueRefs.current[at] = el)} />
-              );
-            })}
-          </span>
-          {onRemoveIndicator !== undefined && (
+      )}
+    </div>
+  );
+
+  return (
+    <>
+      <div className="pointer-events-none absolute inset-0 z-[2] [container-type:size]">
+        <div
+          ref={rootRef}
+          data-testid="chart-legend"
+          data-tone="flat"
+          className="group/legend pointer-events-none absolute top-2.5 left-3 flex max-w-[calc(100%-7.5rem)] flex-col gap-0.5 text-[12px] leading-[18px] select-none"
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2">
+            <span className={cn('flex items-center gap-1.5 font-medium text-ink', !settings.legendTitle && 'hidden')} title={info.title ?? undefined}>
+              <PairMark instrument={`${info.symbol}@${info.venue}`} size={18} className="mr-0.5" />
+              <span data-testid="legend-symbol" className="text-[13px] font-semibold">
+                {info.symbol}
+              </span>
+              {info.timeframe !== null && <span className="text-ink-muted">{info.timeframe}</span>}
+              <span className="hidden text-ink-muted roomy:inline">{venueLabel(info.venue)}</span>
+              {status !== null && (
+                <span
+                  data-testid="legend-status"
+                  data-state={info.status}
+                  aria-label={status.label}
+                  title={status.label}
+                  className={cn('pointer-events-auto inline-block size-1.5 rounded-full', status.color)}
+                />
+              )}
+            </span>
+            <span className="tnum flex flex-wrap items-center gap-x-2 text-ink-muted *:whitespace-nowrap">
+              <span className={cn('hidden flex-wrap gap-x-2', settings.legendValues && 'roomy:flex')}>
+                <span>
+                  <b className="font-normal text-ink-faint">O</b> <span className="text-ink" ref={field('o')} />
+                </span>
+                <span>
+                  <b className="font-normal text-ink-faint">H</b> <span className="text-ink" ref={field('h')} />
+                </span>
+                <span>
+                  <b className="font-normal text-ink-faint">L</b> <span className="text-ink" ref={field('l')} />
+                </span>
+                <span>
+                  <b className="font-normal text-ink-faint">C</b> <span className="text-ink" data-testid="legend-close" ref={field('c')} />
+                </span>
+              </span>
+              <span className={cn(CHANGE, !settings.legendChange && 'hidden')} data-testid="legend-change" ref={field('d')} />
+              <span className={cn('hidden', settings.legendVolume && 'roomy:inline')}>
+                <b className="font-normal text-ink-faint">Vol</b> <span ref={field('v')} className="text-ink-muted" />
+              </span>
+            </span>
+          </div>
+          {children !== undefined && <div className="pointer-events-auto my-1 hidden self-start roomy:block">{children}</div>}
+          {!collapsed && onPrice.map(line)}
+          {onPrice.length > 1 && (
             <button
               type="button"
-              data-testid="legend-indicator-remove"
-              aria-label={`Remove ${indicator.name}`}
-              title="Remove"
-              className="pointer-events-auto rounded-sm p-0.5 text-ink-faint opacity-0 transition-opacity group-hover/row:opacity-100 hover:bg-panel-hover hover:text-ink focus-visible:opacity-100"
-              onClick={() => onRemoveIndicator(indicator.id, row)}
+              data-testid="legend-collapse"
+              aria-expanded={!collapsed}
+              aria-label={collapsed ? 'Show indicator titles' : 'Hide indicator titles'}
+              className="pointer-events-auto mt-0.5 flex h-[18px] w-fit items-center gap-1 rounded bg-panel-raised/80 px-1 text-[11px] text-ink-muted hover:bg-panel-hover hover:text-ink"
+              onClick={() => setCollapsed((c) => !c)}
             >
-              <X className="size-3" />
+              {collapsed ? <ChevronDown className="size-3" /> : <ChevronUp className="size-3" />}
+              {collapsed && onPrice.length}
             </button>
           )}
         </div>
-      ))}
-      {children !== undefined && <div className="pointer-events-auto mt-1 self-start">{children}</div>}
-    </div>
+      </div>
+      {rows.map((row) =>
+        row.top === null ? null : (
+          <div key={row.key} className="pointer-events-none absolute left-3 z-[2] max-w-[calc(100%-5rem)] text-[12px] leading-[18px] select-none" style={{ top: row.top + 5 }}>
+            {line(row)}
+          </div>
+        ),
+      )}
+    </>
+  );
+}
+
+function RowButton({ icon: Icon, testId, label, onClick }: { icon: LucideIcon; testId: string; label: string; onClick: () => void }) {
+  return (
+    <button type="button" data-testid={testId} aria-label={label} title={label} className={ROW_BUTTON} onClick={onClick} onDoubleClick={(e) => e.stopPropagation()}>
+      <Icon className="size-3" />
+    </button>
   );
 }

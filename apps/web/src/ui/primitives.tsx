@@ -71,11 +71,12 @@ export function DialogContent({
   children,
   title,
   description,
+  dim = true,
   ...props
-}: ComponentProps<typeof DialogPrimitive.Content> & { title: string; description?: string }) {
+}: ComponentProps<typeof DialogPrimitive.Content> & { title: string; description?: string; /** `false` keeps the page visible behind it: settings that show on the chart as they change. */ dim?: boolean }) {
   return (
     <DialogPrimitive.Portal>
-      <DialogPrimitive.Overlay className="fixed inset-0 z-[60] bg-black/55" />
+      <DialogPrimitive.Overlay className={cn('fixed inset-0 z-[60]', dim ? 'bg-black/55' : 'bg-transparent')} />
       <DialogPrimitive.Content
         className={cn(
           SURFACE,
@@ -109,6 +110,28 @@ export const MenuTrigger = MenuPrimitive.Trigger;
 export const MenuGroup = MenuPrimitive.Group;
 export const MenuSub = MenuPrimitive.Sub;
 export const MenuRadioGroup = MenuPrimitive.RadioGroup;
+
+/** A menu opened at the pointer: a right click, or a button on the chart. `at` is the window position, `null` when closed. */
+export function PointerMenu({ at, onClose, children, ...props }: { at: { x: number; y: number } | null; onClose: () => void } & Omit<ComponentProps<typeof MenuContent>, 'align' | 'sideOffset'>) {
+  return (
+    <Menu open={at !== null} onOpenChange={(open) => !open && onClose()} modal={false}>
+      <MenuTrigger asChild>
+        <span aria-hidden="true" className="pointer-events-none fixed size-0" style={at === null ? { display: 'none' } : { left: at.x, top: at.y }} />
+      </MenuTrigger>
+      {at !== null && (
+        // A new position is a new menu, so a second right click moves it.
+        <MenuContent key={`${at.x},${at.y}`} align="start" sideOffset={2} onCloseAutoFocus={(e) => e.preventDefault()} onContextMenu={(e) => e.preventDefault()} {...props}>
+          {children}
+        </MenuContent>
+      )}
+    </Menu>
+  );
+}
+
+/** The keys of a menu item, at its right edge. */
+export function MenuShortcut({ children }: { children: ReactNode }) {
+  return <span className="ml-auto pl-6 text-[11px] text-ink-faint">{children}</span>;
+}
 
 export function MenuContent({ className, sideOffset = 6, align = 'start', ...props }: ComponentProps<typeof MenuPrimitive.Content>) {
   return (

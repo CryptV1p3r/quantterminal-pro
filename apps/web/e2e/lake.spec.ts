@@ -208,6 +208,8 @@ test('exports only the selected series', async ({ page }) => {
 });
 
 test('imports CSV, Parquet and Arrow exports back without losing anything', async ({ browser }) => {
+  // Four fresh browsers, each opening a lake of its own: close to the default 30 s on a busy machine.
+  test.setTimeout(60_000);
   const source = await browser.newPage();
   await source.goto('/');
   await lakeReady(source);

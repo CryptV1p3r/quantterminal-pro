@@ -7,7 +7,16 @@
 import { expect, type Page } from '@playwright/test';
 
 /** Drawing rail groups whose other tools sit in a flyout. */
-const GROUPED: Record<string, string> = { trendline: 'lines', hline: 'lines', vline: 'lines', price_range: 'measure', date_range: 'measure', ruler: 'measure' };
+const GROUPS = {
+  lines: ['trendline', 'ray', 'extended', 'info_line', 'arrow', 'hline', 'hray', 'vline', 'crossline', 'channel', 'regression', 'pitchfork'],
+  fib: ['fib', 'fib_ext', 'fib_fan', 'fib_time', 'gann_fan', 'cyclic'],
+  patterns: ['xabcd', 'abcd', 'head_shoulders', 'elliott_impulse', 'elliott_abc'],
+  position: ['long_position', 'short_position', 'avwap', 'vp_fixed'],
+  brush: ['brush', 'highlighter', 'rectangle', 'ellipse', 'triangle', 'path', 'arrow_up', 'arrow_down'],
+  text: ['note', 'callout', 'price_label', 'flag'],
+  measure: ['price_range', 'date_range', 'date_price_range', 'ruler'],
+};
+const GROUPED: Record<string, string> = Object.fromEntries(Object.entries(GROUPS).flatMap(([group, tools]) => tools.map((tool) => [tool, group])));
 
 /** Picks a drawing tool on the left rail (opening its group's flyout when it has one). */
 export async function pickTool(page: Page, tool: string): Promise<void> {

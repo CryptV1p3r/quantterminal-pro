@@ -19,10 +19,11 @@ import { Bell, ChartCandlestick, FlaskConical } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 
 import { pushSupported, subscribeToPush } from '../alerts/smartAlerts.ts';
-import { ChartPane, type ChartIndicator } from '../chart/ChartPane.tsx';
+import { ChartPane } from '../chart/ChartPane.tsx';
 import { PairMark } from '../coins/PairMark.tsx';
 import { isStored, type CatalogSeries } from '../data/lakeSeries.ts';
 import type { Drawing } from '../drawings/model.ts';
+import type { ChartIndicator } from '../indicators/instance.ts';
 import { toBarArrays } from '../indicators/series.ts';
 import { venueLabel } from '../live/markets.ts';
 import { OmsSignInForm } from '../oms/SignInForm.tsx';

@@ -55,9 +55,11 @@ describe('workspace reducer', () => {
       { type: 'indicators', pane: 0, ids: ['bbands'] },
       { type: 'add-indicator', pane: 0, id: 'rsi' },
       { type: 'add-indicator', pane: 0, id: 'rsi' },
-      { type: 'remove-indicator', pane: 0, id: 'rsi' },
     ]);
-    expect(s.panes[0]?.indicators).toEqual(['bbands', 'rsi']);
+    const keys = s.panes[0]?.indicators.map((x) => x.key) ?? [];
+    expect(new Set(keys).size).toBe(3);
+    const after = run([{ type: 'remove-indicator', pane: 0, key: keys[1] ?? '' }], s);
+    expect(after.panes[0]?.indicators.map((x) => [x.id, x.key])).toEqual([['bbands', keys[0]], ['rsi', keys[2]]]);
   });
 
   it('shares drawings between panes on the same instrument when drawings are synced', () => {
@@ -75,5 +77,73 @@ describe('workspace reducer', () => {
     s = run([{ type: 'delete-drawing', id: 'd1' }], s);
     expect(s.drawings).toEqual([]);
     expect(s.selectedDrawing).toBeNull();
+  });
+
+  it('undoes and redoes everything a chart shows, drawings included, in order', () => {
+    const drawing: Drawing = { id: 'd1', kind: 'hline', anchors: [{ time: 0, price: 1 }], paneId: 'p0', instrument: 'BTCUSDT@binance' };
+    const steps: WorkspaceAction[] = [
+      { type: 'chart-type', pane: 0, chartType: 'line' },
+      { type: 'add-indicator', pane: 0, id: 'ema' },
+      { type: 'update-indicator', pane: 0, key: 'i1', change: { params: { period: 50 } } },
+      { type: 'draw', drawing },
+      { type: 'scale', pane: 0, change: { inverted: true } },
+      { type: 'compare', pane: 0, instrument: 'ETHUSDT@binance', on: true },
+    ];
+    const seen = [run([{ type: 'data', available }])];
+    for (const step of steps) seen.push(workspaceReducer(seen.at(-1) as WorkspaceState, step));
+    const shown = (s: WorkspaceState | undefined) => [s?.panes[0], s?.drawings];
+    let s = seen.at(-1) as WorkspaceState;
+    for (let i = steps.length - 1; i >= 0; i -= 1) {
+      s = workspaceReducer(s, { type: 'undo' });
+      expect(shown(s)).toEqual(shown(seen[i]));
+    }
+    expect(workspaceReducer(s, { type: 'undo' })).toBe(s);
+    for (let i = 1; i <= steps.length; i += 1) {
+      s = workspaceReducer(s, { type: 'redo' });
+      expect(shown(s)).toEqual(shown(seen[i]));
+    }
+    // A new change forgets what was undone.
+    s = run([{ type: 'undo' }, { type: 'chart-type', pane: 0, chartType: 'bars' }], s);
+    expect(workspaceReducer(s, { type: 'redo' })).toBe(s);
+  });
+
+  it('copies, moves and restyles one of several copies of an indicator', () => {
+    let s = run([
+      { type: 'add-indicator', pane: 0, id: 'ema' },
+      { type: 'add-indicator', pane: 0, id: 'rsi' },
+      { type: 'update-indicator', pane: 0, key: 'i1', change: { params: { period: 50 } } },
+      { type: 'duplicate-indicator', pane: 0, key: 'i1' },
+    ]);
+    const list = () => s.panes[0]?.indicators ?? [];
+    expect(list().map((x) => [x.key, x.id, x.params.period])).toEqual([['i1', 'ema', 50], ['i3', 'ema', 50], ['i2', 'rsi', undefined]]);
+    expect(new Set(list().map((x) => x.tint)).size).toBe(3);
+    s = run([{ type: 'update-indicator', pane: 0, key: 'i3', change: { hidden: true } }, { type: 'move-indicator', pane: 0, key: 'i3', by: 1 }], s);
+    expect(list().map((x) => [x.key, x.hidden])).toEqual([['i1', false], ['i2', false], ['i3', true]]);
+    expect(run([{ type: 'move-indicator', pane: 0, key: 'i3', by: 1 }], s)).toBe(s);
+    // A template replaces what is there, under keys of its own.
+    s = run([{ type: 'apply-indicators', pane: 1, indicators: list() }], s);
+    expect(s.panes[1]?.indicators.map((x) => x.key)).toEqual(['i4', 'i5', 'i6']);
+  });
+
+  it('leaves a brick size chosen by hand with the instrument it was chosen for', () => {
+    const size = (s: WorkspaceState, pane = 0) => s.panes[pane]?.synthetic;
+    let s = run([{ type: 'data', available }, { type: 'synthetic', pane: 0, change: { step: 25, lines: 2 } }]);
+    s = run([{ type: 'series', pane: 0, instrument: s.panes[0]?.instrument ?? '', timeframe: '1h' }], s);
+    expect(size(s)).toMatchObject({ step: 25, lines: 2 });
+    expect(size(run([{ type: 'series', pane: 0, instrument: 'ETHUSDT@binance' }], s))).toMatchObject({ step: null, lines: 2 });
+    // Turning symbol sync on moves the other charts too.
+    let two = run([{ type: 'layout', id: '2v' }, { type: 'series', pane: 1, instrument: 'ETHUSDT@binance' }, { type: 'synthetic', pane: 1, change: { step: 5 } }], s);
+    two = run([{ type: 'sync', key: 'symbol', on: true }], two);
+    expect([size(two)?.step, size(two, 1)?.step]).toEqual([25, null]);
+  });
+
+  it('keeps locked drawings where they are and shows hidden ones when a drawing tool is picked', () => {
+    const drawing: Drawing = { id: 'd1', kind: 'hline', anchors: [{ time: 0, price: 1 }], paneId: 'p0', instrument: 'BTCUSDT@binance' };
+    let s = run([{ type: 'data', available }, { type: 'draw', drawing }, { type: 'drawing-pref', key: 'locked', on: true }]);
+    expect(run([{ type: 'update-drawing', drawing: { ...drawing, anchors: [{ time: 0, price: 2 }] } }], s)).toBe(s);
+    s = run([{ type: 'drawing-pref', key: 'hidden', on: true }], s);
+    expect(s.selectedDrawing).toBeNull();
+    expect(run([{ type: 'tool', tool: 'ruler' }], s).drawingPrefs.hidden).toBe(true);
+    expect(run([{ type: 'tool', tool: 'trendline' }], s).drawingPrefs.hidden).toBe(false);
   });
 });

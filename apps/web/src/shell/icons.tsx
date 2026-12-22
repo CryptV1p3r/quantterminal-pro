@@ -1,4 +1,4 @@
-/** Icons Lucide does not have: the brand mark, Fibonacci levels and layout thumbnails. */
+/** Icons Lucide does not have: the brand mark and layout thumbnails (drawing tools and chart types are in `toolIcons.tsx`). */
 
 import type { Layout } from '../workspace/layouts.ts';
 
@@ -16,34 +16,6 @@ export function BrandMark({ className = 'size-5' }: IconProps) {
       <rect x="3.5" y="3.5" width="17" height="17" rx="5" stroke="currentColor" strokeWidth="1.6" />
       <rect x="9.5" y="7.5" width="5" height="7.5" rx="1" fill="currentColor" />
       <path d="M12 5.5v2M12 15v2.5l5.5 3.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-    </svg>
-  );
-}
-
-/** Fibonacci retracement: unevenly spaced levels and the swing they come from. */
-export function FibIcon({ className = 'size-[18px]' }: IconProps) {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true" className={className}>
-      <path d="M3 4h18M3 9.5h18M3 13h18M3 20h18" />
-      <path d="M5 20 19 4" strokeDasharray="2 2.5" />
-    </svg>
-  );
-}
-
-/** Price range: a vertical span between two levels. */
-export function PriceRangeIcon({ className = 'size-[18px]' }: IconProps) {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={className}>
-      <path d="M5 4h14M5 20h14M12 7v10M9 9.5 12 6.5l3 3M9 14.5l3 3 3-3" />
-    </svg>
-  );
-}
-
-/** Date range: a horizontal span between two times. */
-export function DateRangeIcon({ className = 'size-[18px]' }: IconProps) {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={className}>
-      <path d="M4 5v14M20 5v14M7 12h10M9.5 9 6.5 12l3 3M14.5 9l3 3-3 3" />
     </svg>
   );
 }

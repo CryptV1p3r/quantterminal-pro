@@ -1,10 +1,28 @@
 /**
  * Drawings: what they are (anchored to time and price, so they survive zooming, timeframe
- * changes and panes of other timeframes), their derived figures, and hit testing in pixels.
+ * changes and panes of other timeframes), what of them can be changed, and their derived
+ * figures. `shapes.ts` turns a drawing into what is painted and what the pointer can hit.
  */
 
-/** The drawing tools. */
-export const DRAWING_KINDS = ['trendline', 'hline', 'vline', 'fib', 'price_range', 'date_range', 'note', 'brush'] as const;
+import { PALETTE } from '../ui/palette.ts';
+
+/** The drawing tools, grouped as the rail shows them. */
+export const DRAWING_KINDS = [
+  // Lines
+  'trendline', 'ray', 'extended', 'info_line', 'arrow', 'hline', 'hray', 'vline', 'crossline',
+  // Channels and pitchforks
+  'channel', 'regression', 'pitchfork',
+  // Fibonacci, Gann and cycles
+  'fib', 'fib_ext', 'fib_fan', 'fib_time', 'gann_fan', 'cyclic',
+  // Patterns
+  'xabcd', 'abcd', 'head_shoulders', 'elliott_impulse', 'elliott_abc',
+  // Forecasts and measures
+  'long_position', 'short_position', 'price_range', 'date_range', 'date_price_range', 'avwap', 'vp_fixed',
+  // Shapes and brushes
+  'brush', 'highlighter', 'rectangle', 'ellipse', 'triangle', 'path', 'arrow_up', 'arrow_down',
+  // Text
+  'note', 'callout', 'price_label', 'flag',
+] as const;
 export type DrawingKind = (typeof DRAWING_KINDS)[number];
 
 /**
@@ -15,35 +33,122 @@ export type ChartTool = DrawingKind | 'zoom' | 'ruler';
 
 /** Points a brush stroke keeps at most (older points are thinned out beyond this). */
 export const MAX_BRUSH_POINTS = 512;
+/** Points a path takes at most. */
+export const MAX_PATH_POINTS = 64;
 /** Pixels the pointer moves before a brush stroke takes another point. */
 export const BRUSH_STEP_PX = 3;
 
 /** Tool names for menus and the command palette. */
 export const DRAWING_LABELS: Record<DrawingKind, string> = {
   trendline: 'Trend line',
+  ray: 'Ray',
+  extended: 'Extended line',
+  info_line: 'Info line',
+  arrow: 'Arrow',
   hline: 'Horizontal line',
+  hray: 'Horizontal ray',
   vline: 'Vertical line',
+  crossline: 'Cross line',
+  channel: 'Parallel channel',
+  regression: 'Regression trend',
+  pitchfork: 'Pitchfork',
   fib: 'Fibonacci retracement',
+  fib_ext: 'Fibonacci extension',
+  fib_fan: 'Fibonacci fan',
+  fib_time: 'Fibonacci time zones',
+  gann_fan: 'Gann fan',
+  cyclic: 'Cyclic lines',
+  xabcd: 'XABCD pattern',
+  abcd: 'ABCD pattern',
+  head_shoulders: 'Head and shoulders',
+  elliott_impulse: 'Elliott impulse wave',
+  elliott_abc: 'Elliott correction wave',
+  long_position: 'Long position',
+  short_position: 'Short position',
   price_range: 'Price range',
   date_range: 'Date range',
-  note: 'Annotation',
+  date_price_range: 'Date and price range',
+  avwap: 'Anchored VWAP',
+  vp_fixed: 'Fixed range volume profile',
   brush: 'Brush',
+  highlighter: 'Highlighter',
+  rectangle: 'Rectangle',
+  ellipse: 'Ellipse',
+  triangle: 'Triangle',
+  path: 'Path',
+  arrow_up: 'Arrow up',
+  arrow_down: 'Arrow down',
+  note: 'Annotation',
+  callout: 'Callout',
+  price_label: 'Price label',
+  flag: 'Flag',
 };
 
 /** Labels of every chart tool. */
 export const TOOL_LABELS: Record<ChartTool, string> = { ...DRAWING_LABELS, zoom: 'Zoom in', ruler: 'Measure' };
 
-/** Points a drawing needs; `free` follows the pointer while the button is down (brush). */
-export const ANCHOR_COUNT: Record<DrawingKind, 1 | 2 | 'free'> = {
+/**
+ * Points a drawing is placed with. `free` follows the pointer while the button is down (brush);
+ * `path` takes a point per click until a double click or Enter. Positions are placed with one
+ * click and keep three points: entry, target and stop.
+ */
+export const ANCHOR_COUNT: Record<DrawingKind, number | 'free' | 'path'> = {
   trendline: 2,
+  ray: 2,
+  extended: 2,
+  info_line: 2,
+  arrow: 2,
   hline: 1,
+  hray: 1,
   vline: 1,
+  crossline: 1,
+  channel: 3,
+  regression: 2,
+  pitchfork: 3,
   fib: 2,
+  fib_ext: 3,
+  fib_fan: 2,
+  fib_time: 2,
+  gann_fan: 2,
+  cyclic: 2,
+  xabcd: 5,
+  abcd: 4,
+  head_shoulders: 7,
+  elliott_impulse: 6,
+  elliott_abc: 4,
+  long_position: 1,
+  short_position: 1,
   price_range: 2,
   date_range: 2,
-  note: 1,
+  date_price_range: 2,
+  avwap: 1,
+  vp_fixed: 2,
   brush: 'free',
+  highlighter: 'free',
+  rectangle: 2,
+  ellipse: 2,
+  triangle: 3,
+  path: 'path',
+  arrow_up: 1,
+  arrow_down: 1,
+  note: 1,
+  callout: 2,
+  price_label: 1,
+  flag: 1,
 };
+
+/** Kinds that need text at once: the editor opens when they are placed. */
+export const NEEDS_TEXT: readonly DrawingKind[] = ['note', 'callout'];
+/** What a new drawing of those kinds says until the user writes something. */
+export const PLACEHOLDER_TEXT = 'Note';
+
+/** Points a stored drawing of `kind` may have, fewest and most. */
+export function anchorBounds(kind: DrawingKind): [number, number] {
+  const count = ANCHOR_COUNT[kind];
+  if (count === 'free') return [1, MAX_BRUSH_POINTS];
+  if (count === 'path') return [2, MAX_PATH_POINTS];
+  return kind === 'long_position' || kind === 'short_position' ? [3, 3] : [count, count];
+}
 
 /** A point on the chart: epoch milliseconds and price. */
 export interface Anchor {
@@ -51,10 +156,26 @@ export interface Anchor {
   price: number;
 }
 
+export const LINE_DASHES = ['solid', 'dashed', 'dotted'] as const;
+export type LineDash = (typeof LINE_DASHES)[number];
+
+/** How a drawing looks. */
+export interface DrawingStyle {
+  color: string;
+  width: 1 | 2 | 3 | 4;
+  dash: LineDash;
+  /** Opacity of the filled area, 0 to 0.6. */
+  fill: number;
+  /** Text size in pixels. */
+  size: number;
+}
+
+export type PropValue = number | string | boolean;
+
 /**
  * One drawing. `instrument` (`symbol@venue`) lets synchronized panes share it. `room` marks a
  * drawing of a multiplayer chart room: it lives in the room's shared document, not in this
- * browser's workspace.
+ * browser's workspace. `style` and `props` hold only what the user changed.
  */
 export interface Drawing {
   id: string;
@@ -64,7 +185,102 @@ export interface Drawing {
   instrument: string;
   text?: string;
   room?: string;
+  style?: Partial<DrawingStyle>;
+  props?: Record<string, PropValue>;
+  /** This one cannot be moved, whatever the workspace-wide lock says. */
+  locked?: boolean;
+  hidden?: boolean;
 }
+
+/** An option of a drawing kind, edited in its settings. */
+export type PropSpec =
+  | { name: string; label: string; type: 'toggle'; default: boolean }
+  | { name: string; label: string; type: 'number'; default: number; min: number; max: number; step: number }
+  | { name: string; label: string; type: 'choice'; default: string; options: readonly string[] }
+  /** Numbers separated by spaces (Fibonacci levels). */
+  | { name: string; label: string; type: 'ratios'; default: string };
+
+const toggle = (name: string, label: string, on = false): PropSpec => ({ name, label, type: 'toggle', default: on });
+const number = (name: string, label: string, value: number, min: number, max: number, step: number): PropSpec => ({ name, label, type: 'number', default: value, min, max, step });
+const EXTEND = [toggle('extendLeft', 'Extend left'), toggle('extendRight', 'Extend right')];
+const RISK = [number('account', 'Account size', 10_000, 1, 1e12, 100), number('risk', 'Risk, % of the account', 1, 0.01, 100, 0.25)];
+
+/** Options of each kind beyond colour and line. */
+export const KIND_PROPS: Partial<Record<DrawingKind, readonly PropSpec[]>> = {
+  trendline: [...EXTEND, toggle('stats', 'Show price change and bars')],
+  channel: [...EXTEND, toggle('middle', 'Middle line', true)],
+  regression: [number('deviations', 'Standard deviations', 2, 0.1, 10, 0.1), toggle('extendRight', 'Extend right')],
+  pitchfork: [{ name: 'variant', label: 'Kind', type: 'choice', default: 'Andrews', options: ['Andrews', 'Schiff', 'Modified Schiff'] }],
+  fib: [{ name: 'levels', label: 'Levels', type: 'ratios', default: '0 0.236 0.382 0.5 0.618 0.786 1' }, toggle('reverse', 'Reverse'), toggle('extendRight', 'Extend right'), toggle('prices', 'Prices', true)],
+  fib_ext: [{ name: 'levels', label: 'Levels', type: 'ratios', default: '0 0.382 0.618 1 1.272 1.618 2.618' }, toggle('extendRight', 'Extend right'), toggle('prices', 'Prices', true)],
+  fib_fan: [{ name: 'levels', label: 'Levels', type: 'ratios', default: '0.236 0.382 0.5 0.618 0.786 1' }],
+  long_position: RISK,
+  short_position: RISK,
+  avwap: [toggle('bands', 'Standard deviation bands'), number('deviations', 'Band width, deviations', 1, 0.1, 10, 0.1)],
+  vp_fixed: [number('rows', 'Rows', 24, 4, 200, 1), number('area', 'Value area, %', 70, 10, 100, 1)],
+  rectangle: [toggle('extendRight', 'Extend right'), toggle('middle', 'Middle line')],
+  path: [toggle('closed', 'Close the shape'), toggle('arrowEnd', 'Arrow at the end', true)],
+};
+
+/** The value of an option: the user's, or the default of the kind. */
+export function propOf<T extends PropValue>(drawing: Pick<Drawing, 'kind' | 'props'>, name: string): T {
+  const spec = KIND_PROPS[drawing.kind]?.find((p) => p.name === name);
+  const value = drawing.props?.[name];
+  return (value !== undefined && spec !== undefined && typeof value === typeof spec.default ? value : spec?.default) as T;
+}
+
+/** The ratios written in a `ratios` option; nothing readable gives the default. */
+export function ratiosOf(drawing: Pick<Drawing, 'kind' | 'props'>, name = 'levels'): number[] {
+  const read = (text: string) => [...new Set(text.split(/[\s,;]+/).filter((x) => x !== '').map(Number))].filter((x) => Number.isFinite(x) && Math.abs(x) <= 1000).slice(0, 24).sort((x, y) => x - y);
+  const own = read(propOf<string>(drawing, name));
+  if (own.length > 0) return own;
+  const spec = KIND_PROPS[drawing.kind]?.find((p) => p.name === name);
+  return read(String(spec?.default ?? ''));
+}
+
+const BASE_STYLE: DrawingStyle = { color: PALETTE.mark, width: 2, dash: 'solid', fill: 0.12, size: 12 };
+const KIND_STYLE: Partial<Record<DrawingKind, Partial<DrawingStyle>>> = {
+  hline: { width: 1 },
+  hray: { width: 1 },
+  vline: { width: 1 },
+  crossline: { width: 1 },
+  cyclic: { width: 1 },
+  fib: { width: 1, fill: 0.08, color: PALETTE.muted },
+  fib_ext: { width: 1, fill: 0.08, color: PALETTE.muted },
+  fib_fan: { width: 1, fill: 0.06, color: PALETTE.muted },
+  fib_time: { width: 1, color: PALETTE.muted },
+  gann_fan: { width: 1, fill: 0.05, color: PALETTE.muted },
+  price_range: { width: 1, fill: 0.16 },
+  date_range: { width: 1, fill: 0.14 },
+  date_price_range: { width: 1, fill: 0.14 },
+  long_position: { width: 1, fill: 0.18 },
+  short_position: { width: 1, fill: 0.18 },
+  avwap: { color: '#eba53a' },
+  vp_fixed: { width: 1, fill: 0.4 },
+  highlighter: { color: '#f0d35b', width: 4, fill: 0.3 },
+  arrow_up: { color: PALETTE.up },
+  arrow_down: { color: PALETTE.down },
+  xabcd: { color: '#b388eb' },
+  abcd: { color: '#b388eb' },
+  head_shoulders: { color: '#b388eb' },
+  elliott_impulse: { color: '#b388eb' },
+  elliott_abc: { color: '#b388eb' },
+  note: { width: 1 },
+  callout: { width: 1 },
+};
+
+/** The look of a kind before the user changes it. */
+export const defaultStyle = (kind: DrawingKind): DrawingStyle => ({ ...BASE_STYLE, ...KIND_STYLE[kind] });
+/** The look of a drawing. */
+export const styleOf = (drawing: Pick<Drawing, 'kind' | 'style'>): DrawingStyle => ({ ...defaultStyle(drawing.kind), ...drawing.style });
+
+/** Kinds with an area to fill. */
+export const FILLED: ReadonlySet<DrawingKind> = new Set([
+  'channel', 'regression', 'pitchfork', 'fib', 'fib_ext', 'fib_fan', 'gann_fan', 'xabcd', 'head_shoulders', 'long_position', 'short_position', 'price_range', 'date_range', 'date_price_range',
+  'vp_fixed', 'rectangle', 'ellipse', 'triangle', 'path', 'highlighter',
+]);
+/** Kinds that carry the user's text. */
+export const WITH_TEXT: ReadonlySet<DrawingKind> = new Set(['trendline', 'ray', 'extended', 'arrow', 'hline', 'hray', 'vline', 'channel', 'rectangle', 'ellipse', 'triangle', 'arrow_up', 'arrow_down', 'note', 'callout', 'flag']);
 
 /** Fibonacci retracement ratios. */
 export const FIB_RATIOS = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1] as const;
@@ -73,8 +289,8 @@ export const FIB_RATIOS = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1] as const;
  * Retracement levels between the first point `a` and the second `b`: ratio 0 sits at `b`
  * (the end of the move) and 1 at `a` (its start).
  */
-export function fibLevels(a: Anchor, b: Anchor): { ratio: number; price: number }[] {
-  return FIB_RATIOS.map((ratio) => ({ ratio, price: b.price + (a.price - b.price) * ratio }));
+export function fibLevels(a: Anchor, b: Anchor, ratios: readonly number[] = FIB_RATIOS): { ratio: number; price: number }[] {
+  return ratios.map((ratio) => ({ ratio, price: b.price + (a.price - b.price) * ratio }));
 }
 
 /** What a price range measures. */
@@ -148,88 +364,40 @@ export function distanceToSegment(p: Point, a: Point, b: Point): number {
   return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
 }
 
-/** A drawing in pixels, as the renderer places it (`null` coordinates are off the visible scale). */
-export interface Placed {
-  drawing: Drawing;
-  points: Point[];
-  /** Y of each Fibonacci level, for `fib`. */
-  levels?: number[];
-  /** Note box, for `note`. */
-  box?: { x: number; y: number; width: number; height: number };
+/** Whether `kind` is a planned trade: entry, target and stop. */
+export const isPosition = (kind: DrawingKind): kind is 'long_position' | 'short_position' => kind === 'long_position' || kind === 'short_position';
+
+/** The points of a new position at `entry`: a stop `risk` away and a target at twice that. */
+export function positionAnchors(kind: 'long_position' | 'short_position', entry: Anchor, risk: number, endTime: number): Anchor[] {
+  const side = kind === 'long_position' ? 1 : -1;
+  return [entry, { time: endTime, price: entry.price + side * 2 * risk }, { time: endTime, price: entry.price - side * risk }];
 }
 
-/** What a pointer hit: the drawing, and the anchor handle when it was on one. */
-export interface Hit {
-  id: string;
-  anchor: number | null;
-}
-
-/** Pixels within which a pointer hits a line or handle. */
-export const HIT_TOLERANCE = 6;
-
-function hitsShape(placed: Placed, p: Point, tolerance: number): boolean {
-  const [a, b] = placed.points;
-  if (a === undefined) return false;
-  switch (placed.drawing.kind) {
-    case 'trendline':
-      return b !== undefined && distanceToSegment(p, a, b) <= tolerance;
-    case 'hline':
-      return Math.abs(p.y - a.y) <= tolerance;
-    case 'vline':
-      return Math.abs(p.x - a.x) <= tolerance;
-    case 'fib': {
-      if (b === undefined) return false;
-      const [left, right] = a.x <= b.x ? [a.x, b.x] : [b.x, a.x];
-      if (p.x < left - tolerance || p.x > right + tolerance) return false;
-      return (placed.levels ?? []).some((y) => Math.abs(p.y - y) <= tolerance);
-    }
-    case 'price_range':
-    case 'date_range': {
-      if (b === undefined) return false;
-      const [left, right] = a.x <= b.x ? [a.x, b.x] : [b.x, a.x];
-      const [top, bottom] = a.y <= b.y ? [a.y, b.y] : [b.y, a.y];
-      return p.x >= left - tolerance && p.x <= right + tolerance && p.y >= top - tolerance && p.y <= bottom + tolerance;
-    }
-    case 'note': {
-      const box = placed.box;
-      if (box === undefined) return Math.hypot(p.x - a.x, p.y - a.y) <= tolerance;
-      return p.x >= box.x && p.x <= box.x + box.width && p.y >= box.y && p.y <= box.y + box.height;
-    }
-    case 'brush': {
-      for (let i = 1; i < placed.points.length; i += 1) {
-        const from = placed.points[i - 1];
-        const to = placed.points[i];
-        if (from !== undefined && to !== undefined && distanceToSegment(p, from, to) <= tolerance) return true;
-      }
-      return placed.points.length === 1 && Math.hypot(p.x - a.x, p.y - a.y) <= tolerance;
-    }
-  }
+/** What a planned trade risks and could make, sized so that the stop costs `risk` percent of `account`. */
+export function positionStats(drawing: Pick<Drawing, 'kind' | 'anchors' | 'props'>): { reward: number; risk: number; ratio: number; qty: number; gain: number; loss: number; rewardPercent: number; riskPercent: number } | null {
+  const [entry, target, stop] = drawing.anchors;
+  if (entry === undefined || target === undefined || stop === undefined) return null;
+  const reward = Math.abs(target.price - entry.price);
+  const risk = Math.abs(entry.price - stop.price);
+  const loss = (propOf<number>(drawing, 'account') * propOf<number>(drawing, 'risk')) / 100;
+  const qty = risk > 0 ? loss / risk : 0;
+  const base = Math.abs(entry.price);
+  return { reward, risk, ratio: risk > 0 ? reward / risk : 0, qty, gain: qty * reward, loss, rewardPercent: base > 0 ? (reward / base) * 100 : 0, riskPercent: base > 0 ? (risk / base) * 100 : 0 };
 }
 
 /**
- * The topmost drawing under `p` (later drawings are drawn on top), preferring an anchor handle
- * of the selected drawing so a point can be dragged on its own.
+ * `drawing` moved by a time and price offset (every anchor), or one anchor moved to `to`. The
+ * target and the stop of a position keep their side of the entry and end at the same time.
  */
-export function hitTest(placed: readonly Placed[], p: Point, selectedId: string | null, tolerance = HIT_TOLERANCE): Hit | null {
-  const selected = placed.find((d) => d.drawing.id === selectedId);
-  // A brush stroke moves as a whole: its points are not handles.
-  if (selected !== undefined && selected.drawing.kind !== 'brush') {
-    const anchor = selected.points.findIndex((q) => Math.hypot(p.x - q.x, p.y - q.y) <= tolerance + 2);
-    if (anchor >= 0) return { id: selected.drawing.id, anchor };
-  }
-  for (let i = placed.length - 1; i >= 0; i -= 1) {
-    const d = placed[i];
-    if (d !== undefined && hitsShape(d, p, tolerance)) return { id: d.drawing.id, anchor: null };
-  }
-  return null;
-}
-
-/** `drawing` moved by a time and price offset (every anchor), or one anchor moved to `to`. */
 export function moveDrawing(drawing: Drawing, anchor: number | null, delta: Anchor, to: Anchor): Drawing {
-  if (anchor !== null) {
-    return { ...drawing, anchors: drawing.anchors.map((a, i) => (i === anchor ? to : a)) };
-  }
-  return { ...drawing, anchors: drawing.anchors.map((a) => ({ time: a.time + delta.time, price: a.price + delta.price })) };
+  if (anchor === null) return { ...drawing, anchors: drawing.anchors.map((a) => ({ time: a.time + delta.time, price: a.price + delta.price })) };
+  if (!isPosition(drawing.kind)) return { ...drawing, anchors: drawing.anchors.map((a, i) => (i === anchor ? to : a)) };
+  const [entry, target, stop] = drawing.anchors;
+  if (entry === undefined || target === undefined || stop === undefined) return drawing;
+  if (anchor === 0) return { ...drawing, anchors: [to, target, stop] };
+  const side = (drawing.kind === 'long_position' ? 1 : -1) * (anchor === 1 ? 1 : -1);
+  const price = side > 0 ? Math.max(to.price, entry.price) : Math.min(to.price, entry.price);
+  return { ...drawing, anchors: [entry, { time: to.time, price: anchor === 1 ? price : target.price }, { time: to.time, price: anchor === 2 ? price : stop.price }] };
 }
 
 /**

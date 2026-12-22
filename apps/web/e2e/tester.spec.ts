@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+
 import { expect, test, type Page } from '@playwright/test';
 
 import { SCREENSHOT_DIR, market, swingDaily } from './fixtures.ts';
@@ -107,4 +109,61 @@ test('fails strategies without an edge', async ({ page }) => {
   await page.getByTestId('tester-validate').click();
   await expect(page.getByTestId('tester-verdict')).toHaveAttribute('data-passed', 'false', { timeout: 120_000 });
   await expect(page.getByTestId('tester-verdict')).toContainText('Not ready for live trading');
+});
+
+test('reports a backtest: capital, periods, sides, and trades that open on the chart', async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize({ width: 1600, height: 1100 });
+  await page.goto('/');
+  await load(page, swingDaily(1500), 'swing.json');
+  await expect(page.getByTestId('status')).toHaveText('1500 bars · SWING@sim 1d · swing.json');
+  await page.getByTestId('panel-tester').click();
+  await hash(page);
+
+  await page.getByTestId('tester-capital').fill('0');
+  await expect(page.getByTestId('tester-run')).toBeDisabled();
+  await page.getByTestId('tester-capital').fill('25000');
+  await page.getByTestId('tester-run').click();
+  const overview = page.getByTestId('tester-overview');
+  await expect(overview).toBeVisible({ timeout: 60_000 });
+  await expect(overview).toContainText('on 25.0K');
+  const trades = Number(await page.getByTestId('tester-trades').textContent());
+
+  // The account beside buying and holding, in money or percent.
+  const legend = page.getByTestId('tester-equity-legend');
+  await expect(legend).toContainText('Buy and hold');
+  await page.getByTestId('tester-hold').click();
+  await expect(legend).not.toContainText('Buy and hold');
+  await page.getByTestId('tester-unit-percent').click();
+  await expect(legend).toContainText('%');
+
+  // 1,500 days from January 2021 are 50 months in 5 years.
+  await expect(page.getByTestId('tester-period')).toHaveCount(50);
+  await page.getByTestId('tester-by-year').click();
+  await expect(page.getByTestId('tester-period')).toHaveCount(5);
+  await page.getByTestId('tester-period').first().hover();
+  await expect(page.getByTestId('tester-period-detail')).toContainText('2021');
+  await expect(page.getByTestId('tester-sides')).toContainText('Average win');
+  await expect(page.getByTestId('tester-returns')).toBeVisible();
+  await page.screenshot({ path: `${SCREENSHOT_DIR}/strategy-report.png` });
+
+  // A trade in the list brings its bars on the chart.
+  await page.getByTestId('tester-view-trades').click();
+  const rows = page.getByTestId('tester-trade');
+  await expect(rows).toHaveCount(trades);
+  await expect(rows.first()).toHaveAttribute('data-number', String(trades));
+  await page.getByTestId('tester-sort-number').click();
+  await expect(rows.first()).toHaveAttribute('data-number', '1');
+  const [entry = ''] = /\d{4}-\d\d-\d\d/.exec((await rows.first().textContent()) ?? '') ?? [];
+  await rows.first().click();
+  const surface = page.getByTestId('chart-surface');
+  await expect.poll(async () => Number(await surface.getAttribute('data-range-from')) <= Date.parse(entry) && Number(await surface.getAttribute('data-range-to')) >= Date.parse(entry)).toBe(true);
+
+  const download = page.waitForEvent('download');
+  await page.getByTestId('tester-trades-csv').click();
+  const file = await download;
+  expect(file.suggestedFilename()).toBe('SWING_sim_1d_trades.csv');
+  const csv = readFileSync(await file.path(), 'utf8').trimEnd().split('\n');
+  expect(csv).toHaveLength(trades + 1);
+  expect(csv[1]).toContain(entry);
 });

@@ -6,11 +6,9 @@ import {
   distanceToSegment,
   fibLevels,
   formatDuration,
-  hitTest,
   moveDrawing,
   priceRangeStats,
   type Drawing,
-  type Placed,
 } from './model.ts';
 
 const drawing = (id: string, kind: Drawing['kind']): Drawing => ({ id, kind, anchors: [], paneId: 'p0', instrument: 'X@v' });
@@ -38,26 +36,6 @@ describe('hit testing', () => {
     expect(distanceToSegment({ x: 5, y: 5 }, { x: 0, y: 0 }, { x: 10, y: 0 })).toBe(5);
     expect(distanceToSegment({ x: 20, y: 0 }, { x: 0, y: 0 }, { x: 10, y: 0 })).toBe(10);
     expect(distanceToSegment({ x: 3, y: 4 }, { x: 0, y: 0 }, { x: 0, y: 0 })).toBe(5);
-  });
-
-  it('finds the topmost shape and anchor handles of the selected one', () => {
-    const placed: Placed[] = [
-      { drawing: drawing('t', 'trendline'), points: [{ x: 0, y: 0 }, { x: 100, y: 100 }] },
-      { drawing: drawing('h', 'hline'), points: [{ x: 50, y: 52 }] },
-      { drawing: drawing('f', 'fib'), points: [{ x: 200, y: 0 }, { x: 300, y: 100 }], levels: [0, 50, 100] },
-      { drawing: drawing('r', 'price_range'), points: [{ x: 400, y: 10 }, { x: 450, y: 60 }] },
-      { drawing: drawing('n', 'note'), points: [{ x: 600, y: 20 }], box: { x: 600, y: 20, width: 40, height: 16 } },
-      { drawing: drawing('v', 'vline'), points: [{ x: 700, y: 0 }] },
-    ];
-    expect(hitTest(placed, { x: 50, y: 50 }, null)).toEqual({ id: 'h', anchor: null });
-    expect(hitTest(placed, { x: 20, y: 22 }, null)).toEqual({ id: 't', anchor: null });
-    expect(hitTest(placed, { x: 20, y: 22 }, 't')).toEqual({ id: 't', anchor: null });
-    expect(hitTest(placed, { x: 99, y: 101 }, 't')).toEqual({ id: 't', anchor: 1 });
-    expect(hitTest(placed, { x: 250, y: 49 }, null)).toEqual({ id: 'f', anchor: null });
-    expect(hitTest(placed, { x: 250, y: 25 }, null)).toBeNull();
-    expect(hitTest(placed, { x: 420, y: 30 }, null)).toEqual({ id: 'r', anchor: null });
-    expect(hitTest(placed, { x: 610, y: 30 }, null)).toEqual({ id: 'n', anchor: null });
-    expect(hitTest(placed, { x: 703, y: 300 }, null)).toEqual({ id: 'v', anchor: null });
   });
 
   it('moves whole drawings or single anchors', () => {

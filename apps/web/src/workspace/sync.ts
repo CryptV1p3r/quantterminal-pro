@@ -34,11 +34,16 @@ export class SyncHub {
   settings: Pick<SyncSettings, 'crosshair' | 'dateRange'> = { crosshair: true, dateRange: false };
   /** The last range a pane published, so a pane that appears can join it. */
   lastRange: RangeEvent | null = null;
+  /** The pane whose crosshair the others follow. */
+  private leader: string | null = null;
 
   subscribe(paneId: string, listener: SyncListener): () => void {
     this.listeners.set(paneId, listener);
     return () => {
-      if (this.listeners.get(paneId) === listener) this.listeners.delete(paneId);
+      if (this.listeners.get(paneId) !== listener) return;
+      this.listeners.delete(paneId);
+      // A pane that closes under the pointer takes its crosshair with it.
+      if (this.leader === paneId) this.publishCrosshair({ source: paneId, instrument: null, time: null, price: null });
     };
   }
 
@@ -63,8 +68,16 @@ export class SyncHub {
     };
   }
 
+  /**
+   * A pane often reports that the pointer left it only after the next pane has the pointer. Such
+   * a late report is dropped, or it would take the new crosshair away.
+   */
   publishCrosshair(event: CrosshairEvent): void {
-    if (!this.forwarding) for (const tap of this.taps) tap(event);
+    if (!this.forwarding) {
+      if (event.time === null && this.leader !== null && this.leader !== event.source) return;
+      this.leader = event.time === null ? null : event.source;
+      for (const tap of this.taps) tap(event);
+    }
     if (!this.settings.crosshair) return;
     this.forward(event.source, (l) => l.crosshair(event));
   }

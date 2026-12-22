@@ -1,7 +1,7 @@
 import type { LiveVenueStatus } from '@quantterminal/sdk/live';
 import { describe, expect, it } from 'vitest';
 
-import { badgeOf, controlsOf, type LiveChart } from './controls.ts';
+import { badgeOf, controlsOf, streamInterval, type LiveChart } from './controls.ts';
 import { DEFAULT_SETTINGS, type LiveSettings } from './markets.ts';
 
 function status(state: LiveVenueStatus['state'], venue: LiveVenueStatus['venue'] = 'binance'): LiveVenueStatus {
@@ -35,11 +35,21 @@ describe('controlsOf', () => {
     expect(controlsOf(settings, null)).toEqual({ venue: 'hyperliquid', symbol: 'ETH', timeframe: '5m', streaming: false });
   });
 
-  it('does not stream a chart timeframe the venue has no stream for', () => {
-    const chart: LiveChart = { venue: 'binance', symbol: 'BTCUSDT', timeframe: '7m' };
-    expect(controlsOf(ON, chart)).toEqual({ venue: 'binance', symbol: 'BTCUSDT', timeframe: '1m', streaming: false });
+  it('streams an interval the venue lacks from the coarsest one that adds up to it', () => {
+    expect(streamInterval('binance', '15m')).toBe('15m');
+    expect(streamInterval('binance', '7m')).toBe('1m');
+    expect(streamInterval('binance', '45m')).toBe('15m');
+    expect(streamInterval('hyperliquid', '6h')).toBe('2h');
+    const chart: LiveChart = { venue: 'binance', symbol: 'BTCUSDT', timeframe: '45m' };
+    expect(controlsOf(ON, chart)).toEqual({ venue: 'binance', symbol: 'BTCUSDT', timeframe: '45m', streaming: true });
+  });
+
+  it('does not stream a chart timeframe finer than anything the venue has', () => {
+    expect(streamInterval('hyperliquid', '30s')).toBeNull();
+    const chart: LiveChart = { venue: 'hyperliquid', symbol: 'BTC', timeframe: '30s' };
+    expect(controlsOf({ ...ON, timeframe: '5m' }, chart)).toEqual({ venue: 'hyperliquid', symbol: 'BTC', timeframe: '5m', streaming: false });
     // A saved timeframe the chart's venue lacks falls back to 1m.
-    expect(controlsOf({ ...ON, timeframe: '7m' }, chart).timeframe).toBe('1m');
+    expect(controlsOf({ ...ON, timeframe: '30s' }, chart).timeframe).toBe('1m');
   });
 
   it('streams nothing while Live is off, but still shows the chart market', () => {

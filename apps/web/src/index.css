@@ -135,6 +135,13 @@ table {
 }
 
 /* Selects and number fields: a filled well without an outline, brighter while used. */
+/* A chart with room for its full legend. Small ones, as in a grid of nine or sixteen, name the market and its change only. */
+@custom-variant roomy {
+  @container (min-width: 420px) or (min-height: 320px) {
+    @slot;
+  }
+}
+
 @utility field {
   height: 28px;
   border-radius: 6px;

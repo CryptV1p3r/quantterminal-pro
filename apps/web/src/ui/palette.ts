@@ -33,3 +33,13 @@ export function alpha(hex: string, a: number): string {
 /** Type for canvas text, the same families as the interface. */
 export const CANVAS_SANS = '"IBM Plex Sans", ui-sans-serif, system-ui, sans-serif';
 export const CANVAS_MONO = '"IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
+
+/** Lines the user adds to a chart, in the order they are handed out. None of them reads as an up or a down. */
+export const SERIES_COLORS = ['#eba53a', '#5ab0f2', '#b388eb', '#4dc4c9', '#f08ab4', '#b9c95a', '#f2825a', '#8b9cf5'] as const;
+
+/** Swatches offered for drawings and indicator lines: greys, then one row of hues. */
+export const SWATCHES = [
+  '#e6e8ea', '#b4b8bd', '#8d9299', '#5e636a', '#2c2f34', '#08090a',
+  '#ee5d6c', '#f2825a', '#eba53a', '#f0d35b', '#b9c95a', '#2fb98a',
+  '#4dc4c9', '#5ab0f2', '#4f7df0', '#8b9cf5', '#b388eb', '#f08ab4',
+] as const;
