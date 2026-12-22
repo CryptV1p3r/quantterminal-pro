@@ -1,4 +1,5 @@
-//! Trend-following overlays: Parabolic SAR, Supertrend, Ichimoku and the Alligator.
+//! Trend-following overlays: Parabolic SAR, Supertrend, Ichimoku, the Alligator and trailing
+//! stops.
 
 use super::kernels::{max_from, min_from, nan_vec, wilder_from, zip_map};
 use super::{Result, check_inputs, check_period, check_range, price, volatility};
@@ -205,4 +206,101 @@ pub fn alligator(
         teeth: wilder_from(&src, teeth_period, 0),
         lips: wilder_from(&src, lips_period, 0),
     })
+}
+
+/// The two sides of a trailing stop.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stops {
+    /// Stop of a long position, below the price in a rise.
+    pub long: Vec<f64>,
+    /// Stop of a short position, above the price in a fall.
+    pub short: Vec<f64>,
+}
+
+/// Chandelier Exit (Le Beau): `long = highest(high) - multiplier * ATR` and
+/// `short = lowest(low) + multiplier * ATR`, all over `period` bars. Warm-up `period`.
+pub fn chandelier_exit(
+    high: &[f64],
+    low: &[f64],
+    close: &[f64],
+    period: usize,
+    multiplier: f64,
+) -> Result<Stops> {
+    check_range("multiplier", multiplier, 0.0, 1e6)?;
+    let atr = volatility::atr(high, low, close, period)?;
+    Ok(Stops {
+        long: zip_map(&max_from(high, period, 0), &atr, |h, a| h - multiplier * a),
+        short: zip_map(&min_from(low, period, 0), &atr, |l, a| l + multiplier * a),
+    })
+}
+
+/// Chande Kroll Stop: the chandelier levels over `atr_period`, then the highest of the long
+/// one as the short stop and the lowest of the short one as the long stop over `stop_period`
+/// bars. Warm-up `atr_period + stop_period - 1`.
+pub fn chande_kroll_stop(
+    high: &[f64],
+    low: &[f64],
+    close: &[f64],
+    atr_period: usize,
+    multiplier: f64,
+    stop_period: usize,
+) -> Result<Stops> {
+    check_period("atr_period", atr_period, 1)?;
+    check_period("stop_period", stop_period, 1)?;
+    let first = chandelier_exit(high, low, close, atr_period, multiplier)?;
+    Ok(Stops {
+        long: min_from(&first.short, stop_period, atr_period),
+        short: max_from(&first.long, stop_period, atr_period),
+    })
+}
+
+/// Volatility stop: the stop and the side it is on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VolatilityStop {
+    /// The stop.
+    pub value: Vec<f64>,
+    /// `1` while the stop trails below the price, `-1` while it is above.
+    pub direction: Vec<f64>,
+}
+
+/// Volatility Stop (Wilder): `multiplier * ATR` behind the best price since the trend began,
+/// never moving against it; a close beyond the stop turns the trend, and the stop starts again
+/// on the other side of that close. The first trend is up. Warm-up `period`.
+pub fn volatility_stop(
+    input: &[f64],
+    high: &[f64],
+    low: &[f64],
+    close: &[f64],
+    period: usize,
+    multiplier: f64,
+) -> Result<VolatilityStop> {
+    check_range("multiplier", multiplier, 0.0, 1e6)?;
+    check_inputs(&[("close", close), ("input", input)])?;
+    let atr = volatility::atr(high, low, close, period)?;
+    let len = close.len();
+    let (mut value, mut direction) = (nan_vec(len), nan_vec(len));
+    let (mut best, mut stop, mut up) = (f64::NAN, f64::NAN, true);
+    for t in 0..len {
+        if atr[t].is_nan() {
+            continue;
+        }
+        let distance = multiplier * atr[t];
+        let x = input[t];
+        // `f64::max` and `f64::min` ignore the NaN of the first bar.
+        if up {
+            best = best.max(x);
+            stop = stop.max(best - distance);
+        } else {
+            best = best.min(x);
+            stop = stop.min(best + distance);
+        }
+        if (x >= stop) != up {
+            up = !up;
+            best = x;
+            stop = if up { x - distance } else { x + distance };
+        }
+        value[t] = stop;
+        direction[t] = if up { 1.0 } else { -1.0 };
+    }
+    Ok(VolatilityStop { value, direction })
 }

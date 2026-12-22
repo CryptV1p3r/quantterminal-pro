@@ -4,7 +4,9 @@ use super::kernels::{
     ema_from, max_from, mean, min_from, nan_vec, pvariance, rolling_apply, sma_from, wilder_from,
     wma_from, zip_map,
 };
-use super::{Bands, MaType, Result, check_inputs, check_period, check_range, volatility};
+use super::{
+    Bands, MaType, Result, check_inputs, check_period, check_range, statistic, volatility,
+};
 
 /// Simple moving average. Warm-up `period - 1`. *TA-Lib `SMA`.*
 pub fn sma(input: &[f64], period: usize) -> Result<Vec<f64>> {
@@ -322,5 +324,54 @@ pub fn donchian(high: &[f64], low: &[f64], period: usize) -> Result<Bands> {
         middle: zip_map(&upper, &lower, |u, l| (u + l) / 2.0),
         upper,
         lower,
+    })
+}
+
+/// Moving median: the middle value of the last `period` bars, the mean of the middle two when
+/// `period` is even. Warm-up `period - 1`.
+pub fn median(input: &[f64], period: usize) -> Result<Vec<f64>> {
+    check_period("period", period, 1)?;
+    check_inputs(&[("input", input)])?;
+    let mut sorted: Vec<f64> = Vec::with_capacity(period);
+    Ok(rolling_apply(input, period, |w| {
+        sorted.clear();
+        sorted.extend_from_slice(w);
+        sorted.sort_by(f64::total_cmp);
+        (sorted[(period - 1) / 2] + sorted[period / 2]) / 2.0
+    }))
+}
+
+/// Moving-average ribbon: four averages of one kind. Warm-up: each line's own period minus one.
+pub fn ma_ribbon(input: &[f64], periods: [usize; 4], ma: MaType) -> Result<[Vec<f64>; 4]> {
+    const NAMES: [&str; 4] = ["period_1", "period_2", "period_3", "period_4"];
+    for (name, period) in NAMES.into_iter().zip(periods) {
+        check_period(name, period, 1)?;
+    }
+    check_inputs(&[("input", input)])?;
+    Ok(periods.map(|n| match ma {
+        MaType::Sma => sma_from(input, n, 0),
+        MaType::Ema => ema_from(input, n, 0),
+    }))
+}
+
+/// Linear regression channel: the end point of the `period`-bar least-squares line, with bands
+/// `deviations` standard deviations of the closes around that line away. Each bar uses only the
+/// bars up to it, so the channel never repaints. Warm-up `period - 1`.
+pub fn linreg_channel(input: &[f64], period: usize, deviations: f64) -> Result<Bands> {
+    check_range("deviations", deviations, 0.0, 1e6)?;
+    let middle = statistic::linearreg(input, period)?;
+    let slope = statistic::linearreg_slope(input, period)?;
+    let len = input.len();
+    let mut spread = nan_vec(len);
+    for t in period - 1..len {
+        let squares: f64 = (0..period)
+            .map(|back| (input[t - back] - (middle[t] - slope[t] * back as f64)).powi(2))
+            .sum();
+        spread[t] = deviations * (squares / period as f64).sqrt();
+    }
+    Ok(Bands {
+        upper: zip_map(&middle, &spread, |m, s| m + s),
+        lower: zip_map(&middle, &spread, |m, s| m - s),
+        middle,
     })
 }

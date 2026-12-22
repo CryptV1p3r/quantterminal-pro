@@ -22,6 +22,7 @@ generator. Regenerate with:
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 from collections.abc import Callable, Sequence
@@ -464,7 +465,7 @@ def anchor_key(ms: int, anchor: str) -> tuple[int, ...]:
         # 1970-01-01 was a Thursday; ISO weeks start on Monday.
         return ((days + 3) // 7,)
     y, m, _ = civil(ms)
-    return (y, m)
+    return {"month": (y, m), "quarter": (y, (m - 1) // 3), "year": (y,)}[anchor]
 
 
 def vwap(
@@ -799,6 +800,14 @@ def talib_cases(d: dict[str, np.ndarray]) -> list[Case]:
     add("dx", {"period": 14}, "DX(14)", value=talib.DX(h, lo, c, 14))
     add("plus_di", {"period": 14}, "PLUS_DI(14)", value=talib.PLUS_DI(h, lo, c, 14))
     add("minus_di", {"period": 14}, "MINUS_DI(14)", value=talib.MINUS_DI(h, lo, c, 14))
+    add(
+        "dmi",
+        {"period": 14},
+        "PLUS_DI(14), MINUS_DI(14), ADX(14)",
+        plus_di=talib.PLUS_DI(h, lo, c, 14),
+        minus_di=talib.MINUS_DI(h, lo, c, 14),
+        adx=talib.ADX(h, lo, c, 14),
+    )
     add("plus_dm", {"period": 14}, "PLUS_DM(14)", value=talib.PLUS_DM(h, lo, 14))
     add("minus_dm", {"period": 14}, "MINUS_DM(14)", value=talib.MINUS_DM(h, lo, 14))
     add("cci", {"period": 20}, "CCI(20)", value=talib.CCI(h, lo, c, 20))
@@ -910,6 +919,387 @@ def talib_cases(d: dict[str, np.ndarray]) -> list[Case]:
     return cases
 
 
+# --- More TradingView built-ins ---
+
+
+def median(x: Series, n: int) -> Series:
+    def middle(w: Series) -> float:
+        s = sorted(w)
+        return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2.0
+
+    return rolling(x, n, middle)
+
+
+def linreg_channel(x: Series, n: int, k: float) -> tuple[Series, Series, Series]:
+    """Ordinary least squares with x = 0 (oldest) .. n - 1 (newest)."""
+    up, mid, dn = nans(len(x)), nans(len(x)), nans(len(x))
+    for t in range(n - 1, len(x)):
+        w = x[t - n + 1 : t + 1]
+        mx, my = (n - 1) / 2.0, mean(w)
+        slope = sum((i - mx) * (y - my) for i, y in enumerate(w)) / sum(
+            (i - mx) ** 2 for i in range(n)
+        )
+        fitted = [my + slope * (i - mx) for i in range(n)]
+        sd = math.sqrt(sum((y - f) ** 2 for y, f in zip(w, fitted, strict=True)) / n)
+        mid[t] = fitted[-1]
+        up[t], dn[t] = mid[t] + k * sd, mid[t] - k * sd
+    return up, mid, dn
+
+
+def twap(x: Series, ts: list[int], anchor: str) -> Series:
+    """Mean of every value since the bar whose anchor period is the current one."""
+    out: Series = []
+    for t in range(len(x)):
+        same = [
+            x[i] for i in range(t + 1) if anchor_key(ts[i], anchor) == anchor_key(ts[t], anchor)
+        ]
+        out.append(mean(same))
+    return out
+
+
+PIVOT_LEVELS = ("pivot", "r1", "r2", "r3", "r4", "r5", "s1", "s2", "s3", "s4", "s5")
+
+
+def pivot_levels(
+    kind: str, op: float, hi: float, lo: float, cl: float, now: float
+) -> dict[str, float]:
+    """The published formulas, from the previous period's prices and the new period's open."""
+    p = (hi + lo + cl) / 3
+    r = hi - lo
+    if kind == "traditional":
+        return {
+            "pivot": p,
+            "r1": p * 2 - lo,
+            "s1": p * 2 - hi,
+            "r2": p + r,
+            "s2": p - r,
+            "r3": p * 2 + (hi - 2 * lo),
+            "s3": p * 2 - (2 * hi - lo),
+            "r4": p * 3 + (hi - 3 * lo),
+            "s4": p * 3 - (3 * hi - lo),
+            "r5": p * 4 + (hi - 4 * lo),
+            "s5": p * 4 - (4 * hi - lo),
+        }
+    if kind == "fibonacci":
+        out = {"pivot": p}
+        for i, f in enumerate((0.382, 0.618, 1.0), start=1):
+            out[f"r{i}"], out[f"s{i}"] = p + f * r, p - f * r
+        return out
+    if kind == "woodie":
+        p = (hi + lo + 2 * now) / 4
+        r3, s3 = hi + 2 * (p - lo), lo - 2 * (hi - p)
+        return {
+            "pivot": p,
+            "r1": 2 * p - lo,
+            "s1": 2 * p - hi,
+            "r2": p + r,
+            "s2": p - r,
+            "r3": r3,
+            "s3": s3,
+            "r4": r3 + r,
+            "s4": s3 - r,
+        }
+    if kind == "classic":
+        out = {"pivot": p, "r1": 2 * p - lo, "s1": 2 * p - hi}
+        for i in (2, 3, 4):
+            out[f"r{i}"], out[f"s{i}"] = p + (i - 1) * r, p - (i - 1) * r
+        return out
+    if kind == "dm":
+        if op == cl:
+            x = hi + lo + 2 * cl
+        elif cl > op:
+            x = 2 * hi + lo + cl
+        else:
+            x = 2 * lo + hi + cl
+        return {"pivot": x / 4, "r1": x / 2 - lo, "s1": x / 2 - hi}
+    out = {"pivot": p}
+    for i, d in enumerate((12, 6, 4, 2), start=1):
+        out[f"r{i}"], out[f"s{i}"] = cl + 1.1 * r / d, cl - 1.1 * r / d
+    out["r5"] = hi / lo * cl
+    out["s5"] = cl - (out["r5"] - cl)
+    return out
+
+
+def pivot_points(
+    o: Series, h: Series, lo: Series, c: Series, ts: list[int], kind: str, anchor: str
+) -> dict[str, Series]:
+    """Levels of each period from the one before; the first period, joined halfway, is skipped."""
+    out = {name: nans(len(c)) for name in PIVOT_LEVELS}
+    keys = [anchor_key(t, anchor) for t in ts]
+    periods = sorted(set(keys))
+    for before, period in itertools.pairwise(periods[1:]):
+        prev = [i for i, k in enumerate(keys) if k == before]
+        bars = [i for i, k in enumerate(keys) if k == period]
+        levels = pivot_levels(
+            kind,
+            o[prev[0]],
+            max(h[i] for i in prev),
+            min(lo[i] for i in prev),
+            c[prev[-1]],
+            o[bars[0]],
+        )
+        for name, value in levels.items():
+            for i in bars:
+                out[name][i] = value
+    return out
+
+
+def chandelier(h: Series, lo: Series, c: Series, n: int, k: float) -> tuple[Series, Series]:
+    a = atr(h, lo, c, n)
+    long = [x - k * y for x, y in zip(highest(h, n), a, strict=True)]
+    short = [x + k * y for x, y in zip(lowest(lo, n), a, strict=True)]
+    return long, short
+
+
+def volatility_stop(
+    x: Series, h: Series, lo: Series, c: Series, n: int, k: float
+) -> tuple[Series, Series]:
+    a = atr(h, lo, c, n)
+    start = first_finite(a)
+    stop, side = nans(len(c)), nans(len(c))
+    since = start  # the bar the current trend began on
+    up = True
+    for t in range(start, len(c)):
+        d = k * a[t]
+        extreme = max(x[since : t + 1]) if up else min(x[since : t + 1])
+        level = extreme - d if up else extreme + d
+        if t > since:
+            level = max(stop[t - 1], level) if up else min(stop[t - 1], level)
+        if (x[t] >= level) != up:
+            up, since = not up, t
+            level = x[t] - d if up else x[t] + d
+        stop[t], side[t] = level, 1.0 if up else -1.0
+    return stop, side
+
+
+def fractals(x: Series, n: int, sign: float) -> Series:
+    """Williams fractals of `sign * x`, written `n` bars after the point."""
+    y = [sign * v for v in x]
+    out = nans(len(x))
+    for p in range(n, len(x) - n):
+        if any(y[p + i] >= y[p] for i in range(1, n + 1)):
+            continue
+        for run in range(5):
+            if p - run - n < 0:
+                break
+            level = all(y[p - i] <= y[p] for i in range(1, run + 1))
+            if level and all(y[p - run - i] < y[p] for i in range(1, n + 1)):
+                out[p + n] = x[p]
+                break
+    return out
+
+
+def swing_points(x: Series, left: int, right: int, sign: float) -> Series:
+    y = [sign * v for v in x]
+    out = nans(len(x))
+    for p in range(left, len(x) - right):
+        if y[p] >= max(y[p - left : p]) and y[p] > max(y[p + 1 : p + right + 1]):
+            out[p + right] = x[p]
+    return out
+
+
+def zigzag(h: Series, lo: Series, pct: float) -> dict[str, Series]:
+    """Replays the bars seen so far from the last turning point, without running state."""
+    out = {k: nans(len(h)) for k in ("pivot", "pivot_age", "swing", "swing_age")}
+    k = pct / 100.0
+    side = 0  # 1: the leg under way rises, -1: it falls, 0: no turning point yet
+    start = 0  # first bar of the leg under way
+    for t in range(len(h)):
+        bars = range(start, t + 1)
+        top = max(bars, key=lambda i: (h[i], i))
+        bottom = min(bars, key=lambda i: (lo[i], -i))
+        turned = None
+        if side >= 0 and top != t and lo[t] <= h[top] * (1.0 - k):
+            turned = (h[top], top, -1)
+        elif side <= 0 and bottom != t and h[t] >= lo[bottom] * (1.0 + k):
+            turned = (lo[bottom], bottom, 1)
+        if turned is not None:
+            price, at, side = turned
+            start = t
+            top = bottom = t
+            out["pivot"][t], out["pivot_age"][t] = price, float(t - at)
+        if side != 0:
+            at = top if side > 0 else bottom
+            out["swing"][t] = h[at] if side > 0 else lo[at]
+            out["swing_age"][t] = float(t - at)
+    return out
+
+
+def kst(x: Series, rocs: Sequence[int], smas: Sequence[int], signal: int) -> tuple[Series, Series]:
+    parts = [sma(roc(x, r), s) for r, s in zip(rocs, smas, strict=True)]
+    value = [sum((k + 1) * p[t] for k, p in enumerate(parts)) for t in range(len(x))]
+    return value, sma(value, signal)
+
+
+def stochastic_momentum(
+    h: Series, lo: Series, c: Series, n: int, smooth: int, signal: int
+) -> tuple[Series, Series]:
+    hh, ll = highest(h, n), lowest(lo, n)
+    rel = [x - (a + b) / 2.0 for x, a, b in zip(c, hh, ll, strict=True)]
+    rng = [a - b for a, b in zip(hh, ll, strict=True)]
+    num, den = ema(ema(rel, smooth), smooth), ema(ema(rng, smooth), smooth)
+    value = [
+        NAN if isnan(d) else (0.0 if d == 0.0 else 200.0 * a / d)
+        for a, d in zip(num, den, strict=True)
+    ]
+    return value, ema(value, signal)
+
+
+def swma(x: Series) -> Series:
+    return rolling(x, 4, lambda w: (w[0] + 2.0 * w[1] + 2.0 * w[2] + w[3]) / 6.0)
+
+
+def relative_vigor(o: Series, h: Series, lo: Series, c: Series, n: int) -> tuple[Series, Series]:
+    num = rolling_sum(swma([a - b for a, b in zip(c, o, strict=True)]), n)
+    den = rolling_sum(swma([a - b for a, b in zip(h, lo, strict=True)]), n)
+    value = [
+        NAN if isnan(d) else (0.0 if d == 0.0 else a / d) for a, d in zip(num, den, strict=True)
+    ]
+    return value, swma(value)
+
+
+def relative_volatility(x: Series, n: int, smooth: int) -> Series:
+    dev = rolling(x, n, pstdev)
+    d = change(x)
+    up = [
+        NAN if isnan(s) or isnan(v) else (s if v > 0 else 0.0) for s, v in zip(dev, d, strict=True)
+    ]
+    dn = [
+        NAN if isnan(s) or isnan(v) else (0.0 if v > 0 else s) for s, v in zip(dev, d, strict=True)
+    ]
+    return [
+        NAN if isnan(a) else (0.0 if a + b == 0.0 else 100.0 * a / (a + b))
+        for a, b in zip(ema(up, smooth), ema(dn, smooth), strict=True)
+    ]
+
+
+def pearson(a: Sequence[float], b: Sequence[float]) -> float:
+    ma, mb = mean(a), mean(b)
+    num = sum((x - ma) * (y - mb) for x, y in zip(a, b, strict=True))
+    den = math.sqrt(sum((x - ma) ** 2 for x in a) * sum((y - mb) ** 2 for y in b))
+    return 0.0 if den == 0.0 else num / den
+
+
+def rank_correlation(x: Series, n: int) -> Series:
+    """Spearman: Pearson correlation of the bar number with the average rank of the price."""
+
+    def one(w: Series) -> float:
+        ranks = [sum(v < u for v in w) + (sum(v == u for v in w) + 1) / 2.0 for u in w]
+        return 100.0 * pearson(list(range(n)), ranks)
+
+    return rolling(x, n, one)
+
+
+def trend_strength(x: Series, n: int) -> Series:
+    return rolling(x, n, lambda w: pearson(list(range(n)), w))
+
+
+def bbtrend(x: Series, short: int, long: int, mult: float) -> Series:
+    su, sm, sl = bbands(x, short, mult)
+    lu, _, ll = bbands(x, long, mult)
+    return [
+        (abs(sl[t] - ll[t]) - abs(su[t] - lu[t])) / sm[t] * 100.0 if not isnan(ll[t]) else NAN
+        for t in range(len(x))
+    ]
+
+
+def klinger(
+    h: Series, lo: Series, c: Series, v: Series, fast: int, slow: int, signal: int
+) -> tuple[Series, Series]:
+    d = change(hlc3(h, lo, c))
+    signed = [NAN if isnan(x) else (y if x >= 0 else -y) for x, y in zip(d, v, strict=True)]
+    value = [a - b for a, b in zip(ema(signed, fast), ema(signed, slow), strict=True)]
+    return value, ema(value, signal)
+
+
+def volume_index(c: Series, v: Series, falling: bool) -> Series:
+    out = [1000.0]
+    for t in range(1, len(c)):
+        counts = v[t] < v[t - 1] if falling else v[t] > v[t - 1]
+        out.append(out[-1] * (c[t] / c[t - 1]) if counts else out[-1])
+    return out
+
+
+def technical_ratings(h: Series, lo: Series, c: Series, v: Series) -> dict[str, Series]:
+    """TradingView's published rules, bar by bar; indicators still warming up do not vote."""
+    ha, la, ca = (np.asarray(x, dtype=np.float64) for x in (h, lo, c))
+    lines = [f(c, n) for n in (10, 20, 30, 50, 100, 200) for f in (sma, ema)]
+    lines += [hma(c, 9), vwma(c, v, 20)]
+    cloud = ichimoku(h, lo, c, 9, 26, 52)
+    rsi14 = rsi(c, 14)
+    k, d = (list(x) for x in talib.STOCH(ha, la, ca, 14, 3, 0, 3, 0))
+    cci = list(talib.CCI(ha, la, ca, 20))
+    adx, plus, minus = (list(f(ha, la, ca, 14)) for f in (talib.ADX, talib.PLUS_DI, talib.MINUS_DI))
+    mid = hl2(h, lo)
+    ao = [a - b for a, b in zip(sma(mid, 5), sma(mid, 34), strict=True)]
+    mom = [NAN if t < 10 else c[t] - c[t - 10] for t in range(len(c))]
+    macd, macd_signal, _ = (list(x) for x in talib.MACD(ca, 12, 26, 9))
+    r = np.asarray(rsi14)
+    rk, rd = (list(x) for x in talib.STOCH(r, r, r, 14, 3, 0, 3, 0))
+    wr = list(talib.WILLR(ha, la, ca, 14))
+    e13, e50 = ema(c, 13), ema(c, 50)
+    bull = [a - b for a, b in zip(h, e13, strict=True)]
+    bear = [a - b for a, b in zip(lo, e13, strict=True)]
+    uo = list(talib.ULTOSC(ha, la, ca, 7, 14, 28))
+    out = {name: nans(len(c)) for name in ("value", "averages", "oscillators")}
+    for t in range(len(c)):
+        # Each ballot is (values the rule needs, buy, sell); a NaN among the values: no vote.
+        ma = [([x[t]], x[t] < c[t], x[t] > c[t]) for x in lines]
+        a, b, base, conv = (cloud[n][t] for n in ("span_a", "span_b", "base", "conversion"))
+        ma.append(([a, b, base, conv], c[t] > conv > base > a > b, c[t] < conv < base < a < b))
+        p = t - 1
+
+        def back(x: Series, n: int = 1, t: int = t) -> float:
+            return x[t - n] if t >= n else NAN
+
+        osc = [
+            (
+                [rsi14[t], back(rsi14)],
+                rsi14[t] < 30 and rsi14[t] > rsi14[p],
+                rsi14[t] > 70 and rsi14[t] < rsi14[p],
+            ),
+            ([k[t], d[t]], d[t] < k[t] < 20, 80 < k[t] < d[t]),
+            ([cci[t], back(cci)], cci[p] < cci[t] < -100, 100 < cci[t] < cci[p]),
+            (
+                [adx[t], back(adx)],
+                adx[t] > max(20.0, adx[p]) and plus[t] > minus[t],
+                adx[t] > max(20.0, adx[p]) and plus[t] < minus[t],
+            ),
+            (
+                [ao[t], back(ao), back(ao, 2)],
+                ao[t] > 0 and (ao[p] <= 0 or (ao[t] > ao[p] and ao[p] < ao[t - 2])),
+                ao[t] < 0 and (ao[p] >= 0 or (ao[t] < ao[p] and ao[p] > ao[t - 2])),
+            ),
+            ([mom[t], back(mom)], mom[t] > mom[p], mom[t] < mom[p]),
+            ([macd[t], macd_signal[t]], macd[t] > macd_signal[t], macd[t] < macd_signal[t]),
+            (
+                [rk[t], rd[t], e50[t]],
+                c[t] < e50[t] and rd[t] < rk[t] < 20,
+                c[t] > e50[t] and 80 < rk[t] < rd[t],
+            ),
+            ([wr[t], back(wr)], wr[p] < wr[t] < -80, -20 < wr[t] < wr[p]),
+            (
+                [back(bull), e50[t]],
+                c[t] > e50[t] and bear[p] < bear[t] < 0,
+                c[t] < e50[t] and 0 < bull[t] < bull[p],
+            ),
+            ([uo[t]], uo[t] > 70, uo[t] < 30),
+        ]
+        rated: list[float] = []
+        for name, ballots in (("averages", ma), ("oscillators", osc)):
+            votes = [
+                (1.0 if buy else (-1.0 if sell else 0.0))
+                for needs, buy, sell in ballots
+                if not any(isnan(x) for x in needs)
+            ]
+            if votes:
+                out[name][t] = mean(votes)
+                rated.append(out[name][t])
+        if rated:
+            out["value"][t] = mean(rated)
+    return out
+
+
 def definitional_cases(raw: dict[str, Any]) -> tuple[list[Case], dict[str, Any]]:
     o: Series = raw["open"]
     h: Series = raw["high"]
@@ -917,7 +1307,6 @@ def definitional_cases(raw: dict[str, Any]) -> tuple[list[Case], dict[str, Any]]
     c: Series = raw["close"]
     v: Series = raw["volume"]
     ts: list[int] = raw["ts_open"]
-    del o
     cases: list[Case] = []
 
     def add(ident: str, params: dict[str, Any], formula: str, **outputs: Series) -> None:
@@ -1087,6 +1476,238 @@ def definitional_cases(raw: dict[str, Any]) -> tuple[list[Case], dict[str, Any]]
     )
     fish, trig = fisher(h, lo, 9)
     add("fisher", {"period": 9}, "Ehlers Fisher transform of hl2", value=fish, trigger=trig)
+
+    add("median", {"period": 9}, "median of the last 9 closes", value=median(c, 9))
+    add("median", {"period": 4}, "median of the last 4 closes", value=median(c, 4))
+    for kind, f in (("sma", sma), ("ema", ema)):
+        add(
+            "ma_ribbon",
+            {"ma_type": kind, "period_1": 20, "period_2": 50, "period_3": 100, "period_4": 200},
+            f"{kind.upper()} of the close over 20, 50, 100 and 200 bars",
+            **{f"ma_{i}": f(c, n) for i, n in enumerate((20, 50, 100, 200), start=1)},
+        )
+    up, mid, dn = linreg_channel(c, 100, 2.0)
+    add(
+        "linreg_channel",
+        {"period": 100, "deviations": 2.0},
+        "OLS end point +/- 2 residual standard deviations",
+        upper=up,
+        middle=mid,
+        lower=dn,
+    )
+    ohlc4 = [(a + b + d + e) / 4.0 for a, b, d, e in zip(o, h, lo, c, strict=True)]
+    for anchor in ("day", "week", "month", "quarter", "year"):
+        add(
+            "twap",
+            {"source": "ohlc4", "anchor": anchor},
+            f"mean of ohlc4 since the UTC {anchor} began",
+            value=twap(ohlc4, ts, anchor),
+        )
+    for kind in ("traditional", "fibonacci", "woodie", "classic", "dm", "camarilla"):
+        add(
+            "pivot_points",
+            {"kind": kind, "anchor": "day"},
+            f"{kind} pivot levels of the previous UTC day",
+            **pivot_points(o, h, lo, c, ts, kind, "day"),
+        )
+    # Hourly bars: "auto" is the week.
+    add(
+        "pivot_points",
+        {"kind": "traditional", "anchor": "auto"},
+        "traditional pivot levels of the previous week",
+        **pivot_points(o, h, lo, c, ts, "traditional", "week"),
+    )
+    long, short = chandelier(h, lo, c, 22, 3.0)
+    add(
+        "chandelier_exit",
+        {"period": 22, "multiplier": 3.0},
+        "highest(high, 22) - 3 ATR(22), lowest(low, 22) + 3 ATR(22)",
+        long=long,
+        short=short,
+    )
+    long, short = chandelier(h, lo, c, 10, 1.0)
+    add(
+        "chande_kroll_stop",
+        {"atr_period": 10, "multiplier": 1.0, "stop_period": 9},
+        "lowest(lowest(low, 10) + ATR(10), 9), highest(highest(high, 10) - ATR(10), 9)",
+        long=lowest(short, 9),
+        short=highest(long, 9),
+    )
+    for n, k in ((20, 2.0), (10, 1.0)):
+        stop, side = volatility_stop(c, h, lo, c, n, k)
+        add(
+            "volatility_stop",
+            {"period": n, "multiplier": k},
+            f"{k} ATR({n}) behind the best close of the trend",
+            value=stop,
+            direction=side,
+        )
+    for n in (2, 1):
+        add(
+            "williams_fractals",
+            {"period": n},
+            f"fractals with {n} bars a side, on the bar that confirms them",
+            high=fractals(h, n, 1.0),
+            low=fractals(lo, n, -1.0),
+        )
+    for left, right in ((10, 10), (4, 2)):
+        add(
+            "pivots_high_low",
+            {"left_bars": left, "right_bars": right},
+            f"swing points, {left} bars before and {right} after, on the bar that confirms them",
+            high=swing_points(h, left, right, 1.0),
+            low=swing_points(lo, left, right, -1.0),
+        )
+    for pct in (5.0, 1.5):
+        add(
+            "zigzag",
+            {"deviation": pct},
+            f"turning points reversed by {pct}%, on the bar that confirms them",
+            **zigzag(h, lo, pct),
+        )
+    add(
+        "technical_ratings",
+        {},
+        "TradingView's published voting rules over 15 averages and 11 oscillators",
+        **technical_ratings(h, lo, c, v),
+    )
+    ao = [a - b for a, b in zip(sma(mid2, 5), sma(mid2, 34), strict=True)]
+    add(
+        "accelerator_oscillator",
+        {"fast_period": 5, "slow_period": 34, "signal_period": 5},
+        "AO - SMA(AO, 5)",
+        value=[a - b for a, b in zip(ao, sma(ao, 5), strict=True)],
+    )
+    e13 = ema(c, 13)
+    add(
+        "bull_bear_power",
+        {"period": 13},
+        "high + low - 2 EMA(close, 13)",
+        value=[a + b - 2.0 * e for a, b, e in zip(h, lo, e13, strict=True)],
+    )
+    val, sig = kst(c, (10, 15, 20, 30), (10, 10, 10, 15), 9)
+    add(
+        "kst",
+        {
+            "roc_period_1": 10,
+            "roc_period_2": 15,
+            "roc_period_3": 20,
+            "roc_period_4": 30,
+            "sma_period_1": 10,
+            "sma_period_2": 10,
+            "sma_period_3": 10,
+            "sma_period_4": 15,
+            "signal_period": 9,
+        },
+        "sum(k * SMA(ROC)) for k = 1..4, SMA(9) signal",
+        value=val,
+        signal=sig,
+    )
+    val, sig = stochastic_momentum(h, lo, c, 10, 3, 3)
+    add(
+        "stochastic_momentum",
+        {"period": 10, "smoothing": 3, "signal_period": 3},
+        "200 * EMA(EMA(close - middle)) / EMA(EMA(range))",
+        value=val,
+        signal=sig,
+    )
+    val, sig = tsi(c, 20, 5, 5)
+    val, sig = [x / 100.0 for x in val], [x / 100.0 for x in sig]
+    add(
+        "smi_ergodic",
+        {"long_period": 20, "short_period": 5, "signal_period": 5},
+        "TSI(20, 5) / 100, EMA(5) signal and their difference",
+        value=val,
+        signal=sig,
+        histogram=[a - b for a, b in zip(val, sig, strict=True)],
+    )
+    val, sig = relative_vigor(o, h, lo, c, 10)
+    add(
+        "relative_vigor",
+        {"period": 10},
+        "sum(SWMA(close - open)) / sum(SWMA(high - low)), SWMA signal",
+        value=val,
+        signal=sig,
+    )
+    add(
+        "relative_volatility",
+        {"period": 10, "smoothing": 14},
+        "100 * EMA(stdev on rises) / EMA(stdev), 10 and 14 bars",
+        value=relative_volatility(c, 10, 14),
+    )
+    add(
+        "rank_correlation",
+        {"short_period": 10, "mid_period": 30, "long_period": 50},
+        "Spearman correlation of price and time, times 100",
+        short=rank_correlation(c, 10),
+        mid=rank_correlation(c, 30),
+        long=rank_correlation(c, 50),
+    )
+    add(
+        "trend_strength",
+        {"period": 14},
+        "Pearson correlation of price and bar number",
+        value=trend_strength(c, 14),
+    )
+    ca, ha, la = (np.asarray(x, dtype=np.float64) for x in (c, h, lo))
+    add(
+        "woodies_cci",
+        {"cci_period": 14, "turbo_period": 6},
+        "TA-Lib CCI(14) and CCI(6)",
+        cci=list(talib.CCI(ha, la, ca, 14)),
+        turbo=list(talib.CCI(ha, la, ca, 6)),
+    )
+    add(
+        "adr",
+        {"period": 14},
+        "SMA(high - low, 14)",
+        value=sma([a - b for a, b in zip(h, lo, strict=True)], 14),
+    )
+    add(
+        "bbtrend",
+        {"short_period": 20, "long_period": 50, "multiplier": 2.0},
+        "100 * (|lower20 - lower50| - |upper20 - upper50|) / middle20",
+        value=bbtrend(c, 20, 50, 2.0),
+    )
+    val, sig = klinger(h, lo, c, v, 34, 55, 13)
+    add(
+        "klinger",
+        {"fast_period": 34, "slow_period": 55, "signal_period": 13},
+        "EMA(signed volume, 34) - EMA(signed volume, 55), EMA(13) signal",
+        value=val,
+        signal=sig,
+    )
+    val = volume_oscillator(v, 12, 26)
+    sig = ema(val, 9)
+    add(
+        "pvo",
+        {"fast_period": 12, "slow_period": 26, "signal_period": 9},
+        "100 * (EMA(v, 12) - EMA(v, 26)) / EMA(v, 26), EMA(9) signal",
+        value=val,
+        signal=sig,
+        histogram=[a - b for a, b in zip(val, sig, strict=True)],
+    )
+    for ident, falling in (("nvi", True), ("pvi", False)):
+        val = volume_index(c, v, falling)
+        add(
+            ident,
+            {"signal_period": 50},
+            f"1000 compounded with the return on bars of {'less' if falling else 'more'} volume",
+            value=val,
+            signal=ema(val, 50),
+        )
+    add(
+        "net_volume",
+        {},
+        "volume with the sign of the close's change",
+        value=[NAN] + [v[t] * ((c[t] > c[t - 1]) - (c[t] < c[t - 1])) for t in range(1, len(c))],
+    )
+    add(
+        "relative_volume",
+        {"period": 20},
+        "volume / mean volume of the 20 bars before",
+        value=[NAN if t < 20 else v[t] / mean(v[t - 20 : t]) for t in range(len(v))],
+    )
 
     profiles = {
         "rows_24_va_70": volume_profile(h, lo, v, 24, 0.7),

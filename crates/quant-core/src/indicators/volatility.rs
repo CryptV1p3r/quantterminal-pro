@@ -1,8 +1,8 @@
 //! Volatility and dispersion indicators.
 
 use super::kernels::{
-    ema_from, max_from, mean, min_from, nan_vec, pvariance, rolling_apply, sum_from, true_range,
-    wilder_from,
+    ema_from, max_from, mean, min_from, nan_vec, pvariance, rolling_apply, sma_from, sum_from,
+    true_range, wilder_from, zip_map,
 };
 use super::{Result, check_inputs, check_period, check_range, overlap};
 
@@ -193,4 +193,32 @@ pub fn historical_volatility(
     Ok(rolling_apply(&returns, period, |w| {
         100.0 * pvariance(w).sqrt() * annual
     }))
+}
+
+/// Average day range: the mean of `high - low` over `period` bars (days on a daily chart).
+/// Warm-up `period - 1`.
+pub fn average_day_range(high: &[f64], low: &[f64], period: usize) -> Result<Vec<f64>> {
+    check_period("period", period, 1)?;
+    check_inputs(&[("high", high), ("low", low)])?;
+    Ok(sma_from(&zip_map(high, low, |h, l| h - l), period, 0))
+}
+
+/// BBTrend (Bollinger): how far a short Bollinger band reaches past a long one,
+/// `100 (|lower_s - lower_l| - |upper_s - upper_l|) / middle_s`; `NaN` where the short average
+/// is zero. Warm-up `max(short, long) - 1`.
+pub fn bbtrend(input: &[f64], short: usize, long: usize, multiplier: f64) -> Result<Vec<f64>> {
+    check_period("short_period", short, 1)?;
+    check_period("long_period", long, 1)?;
+    let s = overlap::bbands(input, short, multiplier)?;
+    let l = overlap::bbands(input, long, multiplier)?;
+    Ok((0..input.len())
+        .map(|t| {
+            if s.middle[t] == 0.0 {
+                return f64::NAN;
+            }
+            let below = (s.lower[t] - l.lower[t]).abs();
+            let above = (s.upper[t] - l.upper[t]).abs();
+            100.0 * (below - above) / s.middle[t]
+        })
+        .collect())
 }
