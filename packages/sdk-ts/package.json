@@ -48,7 +48,8 @@
     "live:smoke": "node --experimental-transform-types scripts/live-smoke.ts"
   },
   "dependencies": {
-    "apache-arrow": "21.2.0"
+    "apache-arrow": "21.2.0",
+    "fflate": "0.8.4"
   },
   "peerDependencies": {
     "@duckdb/duckdb-wasm": "1.33.1-dev129.0",
