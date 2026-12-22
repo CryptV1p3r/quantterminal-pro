@@ -13,6 +13,7 @@ const PAGE_MODULES = [
   'seasonals',
   'fundamentals',
   'risk',
+  'scripts',
   'orderflow',
   'alerts',
   'sessions',

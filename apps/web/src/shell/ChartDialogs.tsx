@@ -10,8 +10,12 @@ import type { ChartSettings } from '../chart/settings.ts';
 import type { SyntheticOptions } from '../chart/synthetic.ts';
 import { DrawingSettings } from '../drawings/DrawingSettings.tsx';
 import type { Drawing } from '../drawings/model.ts';
+import type { PaneIndicators } from '../indicators/compute.ts';
 import type { IndicatorChange } from '../indicators/instance.ts';
 import { IndicatorSettings } from '../indicators/IndicatorSettings.tsx';
+import { ScriptSettings } from '../scripts/ScriptSettings.tsx';
+import { scriptIdOf } from '../scripts/ids.ts';
+import type { UserScript } from '../scripts/model.ts';
 import type { PaneState } from '../workspace/state.ts';
 import { NameDialog } from './LayoutMenu.tsx';
 import { GoToDialog, IntervalDialog, ShortcutsDialog } from './QuickDialogs.tsx';
@@ -27,6 +31,9 @@ interface ChartDialogsProps {
   dialog: ChartDialog | null;
   onClose: () => void;
   catalog: readonly IndicatorSpec[];
+  scripts: ReadonlyMap<string, UserScript>;
+  /** What the indicators of each pane show. */
+  indicators: readonly PaneIndicators[];
   panes: readonly PaneState[];
   active: PaneState | undefined;
   /** Bars the active chart shows, and the size its bricks or boxes take by default. */
@@ -54,9 +61,15 @@ export function ChartDialogs(p: ChartDialogsProps) {
       return null;
     case 'indicator': {
       const instance = p.panes[dialog.pane]?.indicators.find((x) => x.key === dialog.key);
-      const spec = p.catalog.find((s) => s.id === instance?.id);
-      if (instance === undefined || spec === undefined) return null;
-      return <IndicatorSettings key={instance.key} spec={spec} instance={instance} onChange={(change) => p.onIndicator(dialog.pane, instance.key, change)} onClose={onClose} />;
+      if (instance === undefined) return null;
+      const onChange = (change: IndicatorChange) => p.onIndicator(dialog.pane, instance.key, change);
+      const script = p.scripts.get(scriptIdOf(instance.id) ?? '');
+      if (script !== undefined) {
+        const shown = p.indicators[dialog.pane]?.indicators.find((x) => x.key === instance.key);
+        return <ScriptSettings key={instance.key} script={script} instance={instance} indicator={shown} timeZone={p.timeZone} onChange={onChange} onClose={onClose} />;
+      }
+      const spec = p.catalog.find((s) => s.id === instance.id);
+      return spec === undefined ? null : <IndicatorSettings key={instance.key} spec={spec} instance={instance} onChange={onChange} onClose={onClose} />;
     }
     case 'drawing': {
       const drawing = p.drawings.find((d) => d.id === dialog.id);

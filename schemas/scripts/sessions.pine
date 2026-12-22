@@ -1,0 +1,60 @@
+//@version=6
+indicator("Session boxes", "Sessions", overlay = true, max_boxes_count = 200)
+
+keep = input.int(10, "Sessions to keep", minval = 1, maxval = 100)
+showDay = input.bool(true, "High and low of the day before")
+showTable = input.bool(true, "Table")
+
+enum Zone
+    london = "Europe/London"
+    newYork = "America/New_York"
+    tokyo = "Asia/Tokyo"
+
+type Session
+    string name
+    string hours
+    string zone
+    color tint
+    box shape
+    int count
+
+var sessions = array.from(
+     Session.new("Tokyo", "0900-1500", str.tostring(Zone.tokyo), color.orange, na, 0),
+     Session.new("London", "0800-1630", str.tostring(Zone.london), color.blue, na, 0),
+     Session.new("New York", "0930-1600", str.tostring(Zone.newYork), color.green, na, 0))
+var drawn = array.new<box>()
+
+method update(Session this) =>
+    inside = not na(time(timeframe.period, this.hours, this.zone))
+    if inside and na(this.shape)
+        this.shape := box.new(bar_index, high, bar_index + 1, low, color.new(this.tint, 40), bgcolor = color.new(this.tint, 88), text = this.name, text_size = size.small, text_color = this.tint, text_valign = text.align_top, text_halign = text.align_left)
+        this.count += 1
+        drawn.push(this.shape)
+        if drawn.size() > keep * 3
+            box.delete(drawn.shift())
+    else if inside
+        this.shape.set_right(bar_index + 1)
+        this.shape.set_top(math.max(this.shape.get_top(), high))
+        this.shape.set_bottom(math.min(this.shape.get_bottom(), low))
+    else
+        this.shape := na
+    inside
+
+open_ = 0
+for session in sessions
+    if session.update()
+        open_ += 1
+
+[dayHigh, dayLow] = request.security(syminfo.tickerid, "1D", [high[1], low[1]], lookahead = barmerge.lookahead_on)
+plot(showDay ? dayHigh : na, "High of the day before", color.new(color.gray, 20), style = plot.style_linebr)
+plot(showDay ? dayLow : na, "Low of the day before", color.new(color.gray, 20), style = plot.style_linebr)
+
+if showTable and barstate.islast
+    var table board = table.new(position.top_right, 2, 4, bgcolor = color.new(color.black, 20), border_color = color.gray, border_width = 1)
+    board.cell(0, 0, "Session", text_color = color.white, text_size = size.small)
+    board.cell(1, 0, "Seen", text_color = color.white, text_size = size.small)
+    for [i, session] in sessions
+        board.cell(0, i + 1, session.name, text_color = session.tint, text_size = size.small)
+        board.cell(1, i + 1, str.tostring(session.count), text_color = color.white, text_size = size.small)
+
+alertcondition(open_ > nz(open_[1]), "A session opens", "A session opened for {{ticker}}")

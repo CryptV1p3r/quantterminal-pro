@@ -15,6 +15,7 @@ import { axisTimeLabel } from '../chart/timeFormat.ts';
 import { downloadFile } from '../data/download.ts';
 import type { ChartTool, Drawing } from '../drawings/model.ts';
 import type { ChartIndicator } from '../indicators/instance.ts';
+import { scriptIdOf } from '../scripts/ids.ts';
 import type { ChartDialog } from '../shell/ChartDialogs.tsx';
 import type { ModuleId } from '../shell/RightDock.tsx';
 import type { ShortcutActions } from '../shell/useShortcuts.ts';
@@ -33,6 +34,8 @@ interface ChartCommandDeps {
   createDrawing: (pane: number, drawing: NewDrawing) => void;
   openTicket: (side: 'BUY' | 'SELL', price: number) => void;
   openPanel: (id: ModuleId) => void;
+  /** Opens the code of one of the user's own indicators. */
+  openScript: (id: string) => void;
   /** Says what happened, for a few seconds. */
   notice: (text: string) => void;
 }
@@ -163,6 +166,10 @@ export function useChartCommands(deps: ChartCommandDeps) {
     switch (what) {
       case 'settings':
         return setDialog({ kind: 'indicator', pane: index, key });
+      case 'source': {
+        const script = scriptIdOf(instance.id);
+        return script === null ? undefined : deps.openScript(script);
+      }
       case 'hide':
         return dispatch({ type: 'update-indicator', pane: index, key, change: { hidden: !instance.hidden } });
       case 'duplicate':

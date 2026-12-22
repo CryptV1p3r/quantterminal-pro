@@ -27,7 +27,7 @@
 //! [`registry`] exposes the chart indicators by id with typed parameters, which is what the
 //! WebAssembly build and the UI use.
 
-mod kernels;
+pub(crate) mod kernels;
 pub mod momentum;
 pub mod overlap;
 pub mod pattern;

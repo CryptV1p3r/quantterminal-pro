@@ -4,7 +4,7 @@ import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { expect, test, type Page, type Route, type WebSocketRoute } from '@playwright/test';
 
 import { SCREENSHOT_DIR } from './fixtures.ts';
-import { activeSymbol, pickSymbol } from './shell.ts';
+import { activeSymbol, openPanel, pickSymbol } from './shell.ts';
 
 /**
  * Live data end to end on the recorded Binance session (`fixtures/live`): the market-data-only
@@ -454,6 +454,42 @@ test('live Binance feed: backfill, ticking candles, bar closes, lake persistence
   await page.getByTestId('live-toggle').click();
   await expect(badge).toHaveAttribute('data-state', 'off');
   await expect(page.getByTestId('status')).toContainText('BTCUSDT@binance 1m');
+  replay.stop();
+});
+
+test('an own script runs on as prices come in, and rings while a bar trades', async ({ page }) => {
+  test.setTimeout(90_000);
+  const replay = new Replay();
+  await replay.install(page);
+  await page.goto('/');
+  await expect(page.getByTestId('lake-status')).toContainText('Lake:', { timeout: 60_000 });
+  await page.getByTestId('live-toggle').click();
+  await expect(page.getByTestId('live-badge')).toHaveAttribute('data-state', 'live', { timeout: 30_000 });
+  await openPanel(page, 'scripts');
+  const source = '//@version=6\nindicator("Ticks", overlay = true)\nplot(close, "Last")\nalertcondition(true, "Traded", "{{ticker}} trades")';
+  await page.getByTestId('script-file').setInputFiles({ name: 'ticks.pine', mimeType: 'text/plain', buffer: Buffer.from(source) });
+  await page.getByTestId('script-apply').click();
+  const legend = page.getByTestId('legend-indicator');
+  await expect(legend).toHaveText(/^Ticks\s*9\d,\d{3}\.\d+$/);
+
+  // The value follows the bar that trades, run after run.
+  const seen = new Set<string>();
+  await expect.poll(async () => seen.add(await legend.innerText()).size, { timeout: 20_000 }).toBeGreaterThan(3);
+  const pane = page.getByTestId('chart-pane').first();
+  await expect
+    .poll(async () => Math.abs(Number((await legend.innerText()).replace(/[^\d.]/g, '')) - Number(await pane.getAttribute('data-live-close'))), { timeout: 10_000 })
+    .toBeLessThan(20);
+
+  // "At once": the next bar rings as it opens, long before it closes.
+  await legend.hover();
+  await page.getByTestId('legend-indicator-settings').click();
+  await page.getByTestId('settings-tab-alerts').click();
+  await page.getByTestId('script-alert').selectOption('now');
+  await page.getByTestId('settings-done').click();
+  await expect(page.getByTestId('script-toast')).toHaveCount(0);
+  const open = Number(await pane.getAttribute('data-live-open'));
+  await expect(page.getByTestId('script-toast')).toHaveText('BTCUSDT 1m: BTCUSDT trades', { timeout: 65_000 });
+  expect(Number(await pane.getAttribute('data-live-open'))).toBeGreaterThan(open);
   replay.stop();
 });
 

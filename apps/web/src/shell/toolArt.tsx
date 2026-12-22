@@ -150,6 +150,18 @@ const ART: Record<ToolId, ReactNode> = {
       <rect x={236} y={56} width={30} height={56} rx={6} fill={MID} />
     </>
   ),
+  scripts: (
+    <>
+      {[[0, 74, LIT], [0, 118, MID], [22, 86, MID], [22, 58, LIT], [44, 96, MID], [22, 40, MID], [0, 66, LIT]].map(([indent, width, fill], i) => (
+        <g key={i}>
+          <rect x={10} y={11 + i * 24} width={10} height={7} rx={3.5} fill={DIM} />
+          <rect x={34 + Number(indent)} y={10 + i * 24} width={width} height={9} rx={4.5} fill={String(fill)} />
+          {i % 2 === 1 && <rect x={42 + Number(indent) + Number(width)} y={10 + i * 24} width={34} height={9} rx={4.5} fill={DIM} />}
+        </g>
+      ))}
+      <polyline points={range(14).map((k) => `${196 + k * 8},${88 - wave(k, 3.2) * 34 - k * 2}`).join(' ')} fill="none" stroke={LIT} strokeWidth={3} strokeLinejoin="round" />
+    </>
+  ),
   tester: (
     <>
       <path d={`M0 178L${line(40, 2.4, 128, 22, -96).replaceAll(' ', 'L')}L300 178Z`} fill={DIM} />

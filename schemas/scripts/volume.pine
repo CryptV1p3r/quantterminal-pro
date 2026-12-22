@@ -1,0 +1,15 @@
+//@version=6
+indicator("Volume spikes", "Vol Spikes", format = format.volume)
+
+length = input.int(20, "Average length", minval = 1)
+times = input.float(2, "Spike from", minval = 1, step = 0.1, tooltip = "Times the average volume")
+
+average = ta.sma(volume, length)
+spike = volume > times * average[1]
+tint = close >= open ? color.teal : color.red
+
+plot(volume, "Volume", spike ? tint : color.new(tint, 60), style = plot.style_columns)
+plot(average, "Average", color.orange, 2)
+bgcolor(spike ? color.new(tint, 90) : na)
+
+alertcondition(spike, "Volume spike", "{{ticker}} traded {{volume}}, far more than usual")

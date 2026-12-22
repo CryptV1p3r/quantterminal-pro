@@ -4,7 +4,7 @@
 //! `Float64Array`s read in place. Backtests, the six validation checks and seasonals wrap
 //! `quant_core::api` and return the JSON the WASM and Python builds return.
 
-use napi::bindgen_prelude::{Float64Array, Float64ArraySlice, Uint8ArraySlice};
+use napi::bindgen_prelude::{Float64Array, Float64ArraySlice, Uint8ArraySlice, Uint32Array};
 use napi::{Error, Result};
 use napi_derive::napi;
 use quant_core::api::{self, Mode};
@@ -13,6 +13,7 @@ use quant_core::indicators::{self, BarInput};
 use quant_core::orderflow::{Trades, book::BookUpdates};
 use quant_core::primitives::PrimitiveKind;
 use quant_core::schema;
+use quant_core::script::ScriptBars;
 use quant_core::validation::validate_json;
 
 fn reason(error: impl std::fmt::Display) -> Error {
@@ -748,4 +749,67 @@ pub fn social_screen(post_json: String, config_json: String) -> Result<String> {
 #[napi]
 pub fn track_record(points_json: String) -> Result<String> {
     api::track_record(&points_json).map_err(reason)
+}
+
+/// Reads a chart script: settings, plots, alert conditions and diagnostics, as JSON.
+#[napi]
+pub fn script_check(source: String) -> String {
+    api::script_check(&source)
+}
+
+/// The language of chart scripts: functions, variables and constants with their help.
+#[napi]
+pub fn script_reference() -> String {
+    api::script_reference()
+}
+
+/// What a chart script draws.
+#[napi(object)]
+pub struct ScriptRun {
+    /// Everything but the series of the plots, as JSON.
+    pub summary: String,
+    /// The number columns of all plots, one after the other.
+    pub numbers: Float64Array,
+    /// The colour columns, one after the other, `0xRRGGBBAA`.
+    pub colors: Uint32Array,
+}
+
+impl std::fmt::Debug for ScriptRun {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScriptRun")
+            .field("summary", &self.summary)
+            .field("numbers", &self.numbers.len())
+            .field("colors", &self.colors.len())
+            .finish()
+    }
+}
+
+/// Runs a chart script over bars.
+#[napi]
+#[allow(clippy::too_many_arguments)]
+pub fn script_run(
+    source: String,
+    options_json: String,
+    ts_open_ms: Float64ArraySlice,
+    open: Float64ArraySlice,
+    high: Float64ArraySlice,
+    low: Float64ArraySlice,
+    close: Float64ArraySlice,
+    volume: Float64ArraySlice,
+) -> Result<ScriptRun> {
+    let ts = epoch_ms(&ts_open_ms)?;
+    let bars = ScriptBars {
+        ts: &ts,
+        open: &open,
+        high: &high,
+        low: &low,
+        close: &close,
+        volume: &volume,
+    };
+    let run = api::script_run(&source, &options_json, &bars).map_err(reason)?;
+    Ok(ScriptRun {
+        summary: run.summary,
+        numbers: run.numbers.into(),
+        colors: run.colors.into(),
+    })
 }

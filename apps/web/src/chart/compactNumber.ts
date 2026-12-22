@@ -9,5 +9,6 @@ export function compactNumber(value: number): string {
   ] as const) {
     if (abs >= size) return `${(value / size).toFixed(abs / size >= 100 ? 1 : 2)}${unit}`;
   }
+  if (value === 0) return '0';
   return abs >= 100 ? value.toFixed(0) : value.toFixed(abs >= 1 ? 2 : 4);
 }

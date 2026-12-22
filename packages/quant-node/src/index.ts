@@ -2,8 +2,8 @@
  * QuantTerminal Pro's Rust core in Node.js as a native addon (napi-rs): the indicator catalog
  * and engine, volume profile, cumulative volume delta, canonical primitive validation, the
  * backtest runners, the six graduation checks, seasonals, order flow, session analytics, the
- * natural-language screener and alert compilers, the chart-to-backtest pipeline and the
- * portfolio risk engine.
+ * natural-language screener and alert compilers, the chart-to-backtest pipeline, the portfolio
+ * risk engine and chart scripts.
  *
  * Same API and the same numbers as `@quantterminal/quant-wasm` in the browser, without loading
  * WebAssembly: services, scripts and backtests on the server compute exactly what the chart
@@ -19,6 +19,7 @@ import { agentApi, type RawAgentCore } from '@quantterminal/quant-wasm/agent';
 import { alertsApi, type RawAlertCore } from '@quantterminal/quant-wasm/alerts';
 import { orderflowApi, type RawOrderflowCore } from '@quantterminal/quant-wasm/orderflow';
 import { riskApi, type RawRiskCore } from '@quantterminal/quant-wasm/risk';
+import { scriptApi, type RawScriptCore } from '@quantterminal/quant-wasm/script';
 import { socialApi, type RawSocialCore } from '@quantterminal/quant-wasm/social';
 import { strategyApi } from '@quantterminal/quant-wasm/strategy';
 import type {
@@ -44,10 +45,12 @@ export type * from '@quantterminal/quant-wasm/agent';
 export type * from '@quantterminal/quant-wasm/alerts';
 export type * from '@quantterminal/quant-wasm/orderflow';
 export type * from '@quantterminal/quant-wasm/risk';
+export type * from '@quantterminal/quant-wasm/script';
 export type * from '@quantterminal/quant-wasm/social';
 export type * from '@quantterminal/quant-wasm/strategy';
 export { AGENT_STEPS, TextSpanError, pipelineValidation } from '@quantterminal/quant-wasm/agent';
 export { ScreenerCompileError } from '@quantterminal/quant-wasm/orderflow';
+export { scriptColor, zoneOffsets } from '@quantterminal/quant-wasm/script';
 export { CHECK_NAMES } from '@quantterminal/quant-wasm/strategy';
 
 /** The functions `crates/quant-node` exports. */
@@ -57,6 +60,7 @@ interface NativeCore
     RawAgentCore,
     RawAlertCore,
     RawRiskCore,
+    RawScriptCore,
     RawSocialCore {
   indicatorCatalog(): string;
   computeIndicator(
@@ -227,6 +231,15 @@ const risk = riskApi(core);
 export const riskReport = risk.riskReport;
 /** The built-in stress scenarios. */
 export const riskScenarios = risk.riskScenarios;
+
+const script = scriptApi(core);
+
+/** Reads a chart script: settings, plots, alert conditions and mistakes. */
+export const scriptCheck = script.scriptCheck;
+/** The language of chart scripts, for an editor. */
+export const scriptReference = script.scriptReference;
+/** Runs a chart script over bars. */
+export const scriptRun = script.scriptRun;
 
 const social = socialApi(core);
 

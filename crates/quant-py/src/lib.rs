@@ -10,7 +10,7 @@
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Float64Type, Int64Type};
-use arrow_array::{Array, ArrayRef, Float64Array, make_array};
+use arrow_array::{Array, ArrayRef, Float64Array, UInt32Array, make_array};
 use arrow_data::ArrayData;
 use arrow_pyarrow::{PyArrowType, ToPyArrow};
 use pyo3::exceptions::{PyTypeError, PyValueError};
@@ -21,6 +21,7 @@ use quant_core::indicators::{self, BarInput};
 use quant_core::orderflow::{Trades, book::BookUpdates};
 use quant_core::primitives::PrimitiveKind;
 use quant_core::schema;
+use quant_core::script::ScriptBars;
 use quant_core::validation::validate_json;
 
 type ArrowArray = PyArrowType<ArrayData>;
@@ -750,6 +751,56 @@ fn risk_scenarios() -> String {
     api::risk_scenarios()
 }
 
+/// Reads a chart script: settings, plots, alert conditions and diagnostics, as JSON.
+#[pyfunction]
+fn script_check(py: Python<'_>, source: &str) -> String {
+    py.detach(|| api::script_check(source))
+}
+
+/// The language of chart scripts: functions, variables and constants with their help, as JSON.
+#[pyfunction]
+fn script_reference() -> String {
+    api::script_reference()
+}
+
+/// Runs a chart script over bars. Returns the summary as JSON, the number columns of all plots
+/// one after the other (float64) and the colour columns (uint32, `0xRRGGBBAA`).
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn script_run<'py>(
+    py: Python<'py>,
+    source: &str,
+    options_json: &str,
+    ts_open_ms: ArrowArray,
+    open: ArrowArray,
+    high: ArrowArray,
+    low: ArrowArray,
+    close: ArrowArray,
+    volume: ArrowArray,
+) -> PyResult<(String, Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+    let (ts, open, high, low, close, volume) = (
+        array(ts_open_ms),
+        array(open),
+        array(high),
+        array(low),
+        array(close),
+        array(volume),
+    );
+    let bars = ScriptBars {
+        ts: values::<Int64Type>("ts_open_ms", &ts)?,
+        open: values::<Float64Type>("open", &open)?,
+        high: values::<Float64Type>("high", &high)?,
+        low: values::<Float64Type>("low", &low)?,
+        close: values::<Float64Type>("close", &close)?,
+        volume: values::<Float64Type>("volume", &volume)?,
+    };
+    let run = py
+        .detach(|| api::script_run(source, options_json, &bars))
+        .map_err(value_error)?;
+    let colors = UInt32Array::from(run.colors).into_data().to_pyarrow(py)?;
+    Ok((run.summary, to_pyarrow(py, run.numbers)?, colors))
+}
+
 /// Loads and checks a marketplace module: manifest, hash, size and exports, as JSON.
 #[pyfunction]
 #[pyo3(signature = (module_bytes, limits_json=""))]
@@ -873,6 +924,9 @@ fn track_record(points_json: &str) -> PyResult<String> {
 
 #[pymodule]
 fn quantterminal_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(script_check, module)?)?;
+    module.add_function(wrap_pyfunction!(script_reference, module)?)?;
+    module.add_function(wrap_pyfunction!(script_run, module)?)?;
     module.add_function(wrap_pyfunction!(sandbox_inspect, module)?)?;
     module.add_function(wrap_pyfunction!(sandbox_indicator, module)?)?;
     module.add_function(wrap_pyfunction!(sandbox_audit_indicator, module)?)?;

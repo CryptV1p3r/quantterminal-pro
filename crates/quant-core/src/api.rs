@@ -31,6 +31,7 @@ use crate::orderflow::{
 use crate::risk::{self, RiskConfig, RiskError, RiskInput};
 use crate::sandbox::{Limits, SandboxError, SandboxModule};
 use crate::screener::{self, CompileOptions, ScreenerError};
+use crate::script::{self, Paint, RunOptions, ScriptBars};
 use crate::seasonals::{self, SeasonalsError};
 use crate::sessions::{self, SessionBars, SessionConfig, SessionError, SessionWindow};
 use crate::social::{self, AnomalyConfig, PostInput, ReputationConfig, ResolvedCall, TrackPoint};
@@ -79,6 +80,9 @@ pub enum ApiError {
     /// A social computation rejected its input.
     #[error("{0}")]
     Social(String),
+    /// The bars of a chart script do not fit together.
+    #[error("{0}")]
+    Script(String),
 }
 
 /// Result alias for the API.
@@ -780,6 +784,84 @@ pub fn track_record(points_json: &str) -> Result<String> {
     Ok(to_json(
         &social::track_record(&points).map_err(ApiError::Social)?,
     ))
+}
+
+/// Reads a chart script: its name, settings, plots and alert conditions, and what to tell the
+/// author about it. A script with mistakes is an answer, not an error.
+pub fn script_check(source: &str) -> String {
+    to_json(&script::compile(source).info())
+}
+
+/// The language of chart scripts as data, for an editor.
+pub fn script_reference() -> String {
+    to_json(&script::reference())
+}
+
+/// What a chart script draws. The series of its plots cross language boundaries as arrays, one
+/// after the other in the order the summary names them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScriptRun {
+    /// Everything but the series, as JSON.
+    pub summary: String,
+    /// The number columns of all plots, each with a value for every bar.
+    pub numbers: Vec<f64>,
+    /// The colour columns of plots whose colour changes (`null` in the summary), `0xRRGGBBAA`.
+    pub colors: Vec<u32>,
+}
+
+/// Runs a chart script over `bars` (`options_json`: a [`RunOptions`]).
+pub fn script_run(source: &str, options_json: &str, bars: &ScriptBars<'_>) -> Result<ScriptRun> {
+    let options: RunOptions = settings("script options", options_json)?;
+    let ScriptBars {
+        ts,
+        open,
+        high,
+        low,
+        close,
+        volume,
+    } = *bars;
+    let columns = [
+        ("open", open),
+        ("high", high),
+        ("low", low),
+        ("close", close),
+        ("volume", volume),
+    ];
+    for (name, column) in columns {
+        if column.len() != ts.len() {
+            return Err(ApiError::Script(format!(
+                "{name} has {} values for {} bars",
+                column.len(),
+                ts.len()
+            )));
+        }
+        if let Some(row) = column.iter().position(|x| !x.is_finite()) {
+            return Err(ApiError::Script(format!(
+                "{name} is not a number on bar {row}"
+            )));
+        }
+    }
+    if let Some(row) = ts.windows(2).position(|pair| pair[0] >= pair[1]) {
+        return Err(ApiError::Script(format!(
+            "bar {} does not open after the one before it",
+            row + 1
+        )));
+    }
+    let output = script::compile(source).run(bars, &options);
+    let (mut numbers, mut colors) = (Vec::new(), Vec::new());
+    for plot in &output.plots {
+        numbers.extend(plot.numbers.iter().flatten());
+        for paint in &plot.colors {
+            if let Paint::Each(column) = paint {
+                colors.extend(column);
+            }
+        }
+    }
+    Ok(ScriptRun {
+        summary: output.summary().to_string(),
+        numbers,
+        colors,
+    })
 }
 
 /// Converts epoch-millisecond times that crossed a JavaScript boundary as `f64`.

@@ -45,7 +45,7 @@ import type { DrawingPrefs } from '../workspace/state.ts';
 import { ChartLegend, type LegendAction, type LegendHandle, type LegendInfo, type LegendRow } from './ChartLegend.tsx';
 import { DrawingQuickBar } from './DrawingQuickBar.tsx';
 import type { ChartHandle, PaneMenu } from './handle.ts';
-import { DisplaySeries, candleColors, usesCandles } from './mainSeries.ts';
+import { DisplaySeries, barStyle, candleColors, usesCandles } from './mainSeries.ts';
 import { offsetAfterResize } from './resize.ts';
 import { SCALE_FONT_PX, ScaleLabels, countdownText } from './scaleLabels.ts';
 import { DEFAULT_CHART_SETTINGS, type ChartSettings } from './settings.ts';
@@ -395,6 +395,7 @@ export function ChartPane({
   const [paneCount, setPaneCount] = useState(1);
   const [boxes, setBoxes] = useState<readonly PaneBox[]>(NO_BOXES);
   const [editor, setEditor] = useState<NoteEditor | null>(null);
+  const tipRef = useRef<HTMLDivElement>(null);
 
   const times = useMemo(() => bars.map((bar) => bar.ts_open), [bars]);
   const stepMs = useMemo(() => {
@@ -472,7 +473,11 @@ export function ChartPane({
     shown.forEach((indicator, k) => {
       const as = format[k] ?? String;
       // A shifted line shows the value drawn at the bar, not the one computed from it.
-      for (const series of legendOutputs(indicator)) values.push(text(series.values[at - series.offset], as));
+      for (const series of legendOutputs(indicator)) {
+        const place = at - series.offset;
+        // A script that has not seen the newest bar yet shows its last value rather than none.
+        values.push(text(indicator.script !== undefined && hover === null ? series.values[Math.min(place, series.values.length - 1)] : series.values[place], as));
+      }
     });
     for (const line of compareRef.current.drawn) values.push(text(line.series.values[at], priceFormatter(Math.min(Math.max(d, 2), 6))));
     legendApi.set(bar, previous, d, values);
@@ -631,6 +636,23 @@ export function ChartPane({
       watermark: createTextWatermark(main, { visible: false }),
     };
 
+    /** What a script says about the place under the pointer, beside it. */
+    const showTip = (point: Point | null, pane: number) => {
+      const tip = tipRef.current;
+      if (tip === null) return;
+      const text = point === null ? null : (handlesRef.current?.indicators.tipAt(pane, point.x, point.y) ?? null);
+      if (text === null || point === null) {
+        if (tip.style.visibility !== 'hidden') tip.style.visibility = 'hidden';
+        return;
+      }
+      if (tip.textContent !== text) tip.textContent = text;
+      const top = (chart.panes()[pane]?.getHTMLElement()?.getBoundingClientRect().top ?? 0) - container.getBoundingClientRect().top;
+      const { clientWidth: width, clientHeight: height } = container;
+      tip.style.left = `${Math.max(4, point.x + 14 + tip.offsetWidth > width ? point.x - 10 - tip.offsetWidth : point.x + 14)}px`;
+      tip.style.top = `${Math.max(4, Math.min(top + point.y + 14, height - tip.offsetHeight - 4))}px`;
+      tip.style.visibility = 'visible';
+    };
+
     const onCrosshair = (param: MouseEventParams<Time>) => {
       const { hub: h, index: idx, instrument: inst, paneId: id, bars: list } = live.current;
       const nextHover = param.logical === undefined || param.point === undefined ? null : Math.min(Math.max(Math.round(param.logical), 0), list.length - 1);
@@ -638,6 +660,7 @@ export function ChartPane({
       // Redrawing the chart and another pane's crosshair arrive without an event: the pointer is where it was.
       const fromUser = param.sourceEvent !== undefined;
       const plus = plusRef.current;
+      if (fromUser || param.point === undefined) showTip(param.point ?? null, param.paneIndex ?? 0);
       if (fromUser || param.point === undefined) {
         const at = param.point !== undefined && (param.paneIndex ?? 0) === 0 ? param.point : null;
         pointerRef.current = at;
@@ -978,13 +1001,13 @@ export function ChartPane({
   useEffect(() => {
     const handles = handlesRef.current;
     if (handles === null) return;
-    const rebuilt = handles.indicators.set(indicators, times, stepMs, { labels: settings.indicatorLabels, priceDecimals: decimals, bars });
+    const rebuilt = handles.indicators.set(indicators, times, stepMs, { labels: settings.indicatorLabels, priceDecimals: decimals, bars, index, main: { series: handles.display?.api ?? handles.candles, style: barStyle(chartType) } });
     if (rebuilt) {
       setPaneCount(handles.chart.panes().length);
       measurePanes();
     }
     paintLegend();
-  }, [bars, times, stepMs, indicators, decimals, settings.indicatorLabels]);
+  }, [bars, times, stepMs, index, indicators, decimals, settings.indicatorLabels, chartType]);
 
   // The legends of indicator panes follow their panes as the user drags the borders between them.
   useEffect(() => {
@@ -1641,6 +1664,7 @@ export function ChartPane({
       hidden: i.hidden,
       outputs: legendOutputs(i).map((s) => ({ name: s.name, color: legendColor(i.look.plots[s.name]) })),
       top: boxes.find((b) => b.key === i.key)?.top ?? null,
+      ...(i.script === undefined ? {} : { script: { pending: i.script.pending, error: i.script.error } }),
     }));
     compare.forEach((c, k) =>
       rows.push({
@@ -1691,6 +1715,13 @@ export function ChartPane({
       <div ref={cutRef} data-testid="replay-cut" className="pointer-events-none absolute top-0 z-[1] border-l-2 border-mark bg-canvas/65" style={{ visibility: 'hidden' }}>
         <span className="tnum absolute bottom-2 left-0 rounded bg-mark px-1.5 py-0.5 text-[12.5px] whitespace-nowrap text-canvas" />
       </div>
+      <div
+        ref={tipRef}
+        role="tooltip"
+        data-testid="script-tip"
+        className="pointer-events-none absolute z-[3] w-max max-w-72 rounded-md bg-panel-raised px-2 py-1.5 text-xs whitespace-pre-wrap text-ink shadow-lg"
+        style={{ visibility: 'hidden' }}
+      />
       {settings.plusButton && onMenu !== undefined && (
         <button
           ref={plusRef}

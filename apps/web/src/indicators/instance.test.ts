@@ -95,6 +95,13 @@ describe('indicator settings', () => {
     expect(readInstance({ key: 'i1', id: 'ema', params: { period: Number.POSITIVE_INFINITY, x: {} }, styles: { value: { color: 'url(x)', width: 40, onclick: 'x' }, other: 7 }, tint: -1 })).toEqual({ key: 'i1', id: 'ema', params: {}, styles: { value: {} }, hidden: false, tint: 0 });
     for (const bad of [null, 'ema', {}, { key: '', id: 'ema' }, { key: 'i1', id: '../ema' }]) expect(readInstance(bad)).toBeNull();
   });
+
+  it('gives scripts longer texts, switches and alerts, and nothing else those', () => {
+    const saved: IndicatorInstance = { ...newInstance('script_a1', 'i1'), params: { on: true, note: 'n'.repeat(500), length: 9 }, alerts: { Up: 'close', Down: 'now' } };
+    expect(readInstance(JSON.parse(JSON.stringify(saved)))).toEqual(saved);
+    expect(readInstance({ ...saved, alerts: { Up: 'soon', Down: 3 } })).toEqual({ ...newInstance('script_a1', 'i1'), params: saved.params });
+    expect(readInstance({ ...saved, id: 'ema' })).toEqual({ ...newInstance('ema', 'i1'), params: { length: 9 } });
+  });
 });
 
 describe('computing the indicators of a pane', () => {

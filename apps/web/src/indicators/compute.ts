@@ -4,7 +4,7 @@
  * the same objects so nothing is redrawn.
  */
 
-import { computeIndicator, type BarArrays, type IndicatorSeries, type IndicatorSpec } from '@quantterminal/quant-wasm';
+import { computeIndicator, type BarArrays, type IndicatorParams, type IndicatorSeries, type IndicatorSpec } from '@quantterminal/quant-wasm';
 import type { NormalizedBar } from '@quantterminal/sdk';
 
 import { chartIndicator, type ChartIndicator, type IndicatorInstance } from './instance.ts';
@@ -52,7 +52,7 @@ export function computePaneIndicators(catalog: readonly IndicatorSpec[], bars: r
       try {
         cache.arrays ??= toBarArrays(bars);
         // The visible range profile is computed while drawing.
-        series = spec.id === VISIBLE_PROFILE.id ? [] : computeIndicator(spec.id, instance.params, cache.arrays);
+        series = spec.id === VISIBLE_PROFILE.id ? [] : computeIndicator(spec.id, instance.params as IndicatorParams, cache.arrays);
         if (spec.id === 'zigzag') series = zigzagLine(series);
       } catch (error) {
         series = message(error);

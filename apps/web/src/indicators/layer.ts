@@ -3,7 +3,7 @@
  * area or dots), their levels and fills, candlestick patterns as marks on their bars, and one pane
  * per oscillator below the price. New data on the same indicators redraws only the newest points;
  * a changed look restyles the series in place; anything else rebuilds them, with every pane at the
- * height the user gave it.
+ * height the user gave it. A script of the user paints itself (`scripts/primitive.ts`).
  */
 
 import type { IndicatorSeries } from '@quantterminal/quant-wasm';
@@ -29,6 +29,8 @@ import { priceFormatter } from '../chart/priceFormat.ts';
 import { alpha, PALETTE } from '../ui/palette.ts';
 import { IndicatorDecor } from './decor.ts';
 import { scaleFormat, valueFormatter } from './format.ts';
+import type { TimeIndex } from '../drawings/model.ts';
+import { ScriptPrimitive, type ChartBars } from '../scripts/primitive.ts';
 import type { ChartIndicator } from './instance.ts';
 import { PATTERN_MARKS, drawsOnPrice, type Dash, type PlotLook } from './looks.ts';
 import { changedFrom, toLineData, type DrawnLine } from './series.ts';
@@ -48,6 +50,16 @@ interface Entry {
   plots: Plot[];
   decor: IndicatorDecor | null;
   profile: VisibleProfile | null;
+  script: ScriptParts | null;
+}
+
+/** A script on a chart. */
+interface ScriptParts {
+  /** What it puts on the price: over the candles, and behind them. */
+  price: ScriptPrimitive;
+  under: ScriptPrimitive;
+  /** Its own pane, with the unseen series that gives the pane a scale. */
+  own: { painter: ScriptPrimitive; anchor: ISeriesApi<'Line'>; until: number | null } | null;
 }
 
 export interface LayerOptions {
@@ -56,6 +68,9 @@ export interface LayerOptions {
   priceDecimals: number;
   /** The bars drawn, for what is computed while drawing. */
   bars: readonly NormalizedBar[];
+  index: TimeIndex | null;
+  /** The chart's own bars, which scripts mark and colour. */
+  main: ChartBars;
 }
 
 /** Where an indicator's own pane sits on the chart, in pixels. */
@@ -131,6 +146,8 @@ export class IndicatorLayer {
   private style = '';
   private readonly heights = new Map<string, number>();
   private readonly marks: ISeriesMarkersPluginApi<Time>;
+  /** An unseen series under everything on the price, for what scripts draw behind the candles. */
+  private floor: ISeriesApi<'Line'> | null = null;
 
   constructor(
     private readonly chart: IChartApi,
@@ -142,21 +159,32 @@ export class IndicatorLayer {
   /** Draws `indicators` over bars at `times`; returns whether panes were added, removed or reordered. */
   set(indicators: readonly ChartIndicator[], times: readonly number[], stepMs: number, options: LayerOptions): boolean {
     const shown = times.length === 0 ? [] : indicators;
-    const structure = JSON.stringify(shown.map((i) => [i.key, i.spec.id, i.series.map((s) => [s.name, i.look.plots[s.name]?.kind])]));
+    const structure = JSON.stringify(shown.map((i) => (i.script === undefined ? [i.key, i.spec.id, i.series.map((s) => [s.name, i.look.plots[s.name]?.kind])] : [i.key, 'script', i.spec.overlay])));
     const rebuilt = structure !== this.structure;
     if (rebuilt) {
       this.structure = structure;
       this.rebuild(shown);
     }
-    const style = JSON.stringify([options.labels, options.priceDecimals, shown.map((i) => [i.look, i.hidden])]);
+    const style = JSON.stringify([options.labels, options.priceDecimals, shown.map((i) => (i.script === undefined ? [i.look, i.hidden] : [i.hidden, i.script.format, i.script.precision]))]);
     const restyle = rebuilt || style !== this.style;
     this.style = style;
     shown.forEach((indicator, k) => {
       const entry = this.entries[k];
       if (entry === undefined) return;
+      if (entry.script !== null) {
+        this.drawScript(entry.script, indicator, times, options, restyle);
+        return;
+      }
       this.draw(entry, indicator, times, stepMs, options, restyle);
       entry.profile?.set(options.bars, indicator.hidden ? null : profileSettings(indicator));
     });
+    if (this.floor !== null) {
+      // Another chart type puts its series at the bottom.
+      if (this.floor.seriesOrder() !== 0) this.floor.setSeriesOrder(0);
+      // The price scale writes its labels like the lowest series.
+      const { priceFormat } = this.main.options();
+      if (this.floor.options().priceFormat !== priceFormat) this.floor.applyOptions({ priceFormat });
+    }
     this.mark(shown, times, options.priceDecimals);
     return rebuilt;
   }
@@ -168,14 +196,28 @@ export class IndicatorLayer {
 
   /** The indicator whose own pane has this index. */
   keyAt(pane: number): string | null {
-    return this.entries.find((e) => e.own && e.plots[0]?.api.getPane().paneIndex() === pane)?.key ?? null;
+    return this.entries.find((e) => e.own && this.paneOf(e)?.paneIndex() === pane)?.key ?? null;
+  }
+
+  /** The explanation a script gives for what is under a pixel of a pane. */
+  tipAt(pane: number, x: number, y: number): string | null {
+    for (const entry of this.entries.toReversed()) {
+      const { script } = entry;
+      const tip = pane === 0 ? (script?.price.tipAt(x, y) ?? script?.under.tipAt(x, y) ?? null) : this.paneOf(entry)?.paneIndex() === pane ? (script?.own?.painter.tipAt(x, y) ?? null) : null;
+      if (tip !== null) return tip;
+    }
+    return null;
+  }
+
+  private paneOf(entry: Entry) {
+    return entry.own ? (entry.script?.own?.anchor ?? entry.plots[0]?.api)?.getPane() : undefined;
   }
 
   /** Every own pane's box, measured against `container`. */
   boxes(container: HTMLElement): PaneBox[] {
     const top = container.getBoundingClientRect().top;
     return this.entries.flatMap((entry) => {
-      const rect = entry.own ? entry.plots[0]?.api.getPane().getHTMLElement()?.getBoundingClientRect() : undefined;
+      const rect = this.paneOf(entry)?.getHTMLElement()?.getBoundingClientRect();
       return rect === undefined ? [] : [{ key: entry.key, top: Math.round(rect.top - top), height: Math.round(rect.height) }];
     });
   }
@@ -188,24 +230,29 @@ export class IndicatorLayer {
   private rebuild(indicators: readonly ChartIndicator[]): void {
     if (this.entries.some((e) => e.own)) this.heights.set('', this.chart.panes()[0]?.getStretchFactor() ?? MAIN_STRETCH);
     for (const entry of this.entries) {
-      const pane = entry.own ? entry.plots[0]?.api.getPane() : undefined;
+      const pane = this.paneOf(entry);
       if (pane !== undefined) this.heights.set(entry.key, pane.getStretchFactor());
     }
     for (const entry of this.entries) {
       for (const plot of entry.plots) this.chart.removeSeries(plot.api);
       if (entry.profile !== null) this.main.detachPrimitive(entry.profile);
+      if (entry.script === null) continue;
+      this.main.detachPrimitive(entry.script.price);
+      this.floor?.detachPrimitive(entry.script.under);
+      if (entry.script.own !== null) this.chart.removeSeries(entry.script.own.anchor);
     }
     while (this.chart.panes().length > 1) this.chart.removePane(this.chart.panes().length - 1);
     let next = 1;
     this.entries = indicators.map((indicator) => {
       const own = !drawsOnPrice(indicator.spec);
-      if (indicator.spec.category === 'pattern') return { key: indicator.key, own, plots: [], decor: null, profile: null };
+      if (indicator.spec.category === 'pattern') return { key: indicator.key, own, plots: [], decor: null, profile: null, script: null };
       if (indicator.spec.id === VISIBLE_PROFILE.id) {
         const profile = new VisibleProfile();
         this.main.attachPrimitive(profile);
-        return { key: indicator.key, own, plots: [], decor: null, profile };
+        return { key: indicator.key, own, plots: [], decor: null, profile, script: null };
       }
       const pane = own ? next++ : 0;
+      if (indicator.script !== undefined) return { key: indicator.key, own, plots: [], decor: null, profile: null, script: this.addScript(own ? pane : null) };
       const plots = indicator.series.flatMap((series): Plot[] => {
         const look = indicator.look.plots[series.name];
         return look === undefined || look.mark !== undefined ? [] : [{ output: series.name, api: this.chart.addSeries(SERIES_OF[look.kind], {}, pane), look, drawn: undefined }];
@@ -213,7 +260,7 @@ export class IndicatorLayer {
       const { levels, zone, fills } = indicator.look;
       const decor = levels.length > 0 || zone !== null || fills.length > 0 || plots.some((p) => p.look.tag !== undefined) ? new IndicatorDecor() : null;
       if (decor !== null) plots[0]?.api.attachPrimitive(decor);
-      return { key: indicator.key, own, plots, decor, profile: null };
+      return { key: indicator.key, own, plots, decor, profile: null, script: null };
     });
     // A pane starts with the price pane's scale options: an oscillator is neither inverted nor logarithmic with it.
     for (let pane = 1; pane < next; pane += 1) {
@@ -221,8 +268,56 @@ export class IndicatorLayer {
     }
     if (next > 1) {
       this.chart.panes()[0]?.setStretchFactor(this.heights.get('') ?? MAIN_STRETCH);
-      for (const entry of this.entries) if (entry.own) entry.plots[0]?.api.getPane().setStretchFactor(this.heights.get(entry.key) ?? 1);
+      for (const entry of this.entries) this.paneOf(entry)?.setStretchFactor(this.heights.get(entry.key) ?? 1);
     }
+  }
+
+  /** Puts a script on the chart, over the price or with a pane of its own. */
+  private addScript(pane: number | null): ScriptParts {
+    const price = new ScriptPrimitive('price');
+    const under = new ScriptPrimitive('under');
+    this.main.attachPrimitive(price);
+    this.floor ??= this.chart.addSeries(LineSeries, { lineVisible: false, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, autoscaleInfoProvider: () => null }, 0);
+    this.floor.attachPrimitive(under);
+    if (pane === null) return { price, under, own: null };
+    const painter = new ScriptPrimitive('own');
+    const anchor = this.chart.addSeries(
+      LineSeries,
+      {
+        color: CLEAR,
+        lineVisible: false,
+        priceLineVisible: false,
+        lastValueVisible: false,
+        crosshairMarkerVisible: false,
+        // The scale fits what the script paints, not the points that hold the pane open.
+        autoscaleInfoProvider: (original: () => unknown) => {
+          original();
+          return painter.scale();
+        },
+      },
+      pane,
+    );
+    anchor.attachPrimitive(painter);
+    return { price, under, own: { painter, anchor, until: null } };
+  }
+
+  private drawScript(parts: ScriptParts, indicator: ChartIndicator, times: readonly number[], options: LayerOptions, restyle: boolean): void {
+    const { script, hidden } = indicator;
+    const format = valueFormatter(indicator, options.priceDecimals);
+    const view = script?.scene == null || hidden || options.index === null ? null : { scene: script.scene, shift: script.shift, index: options.index, bars: options.main };
+    parts.price.set(view === null ? null : { ...view, label: null });
+    parts.under.set(view === null || !view.scene.behind ? null : { ...view, label: null });
+    if (parts.own === null) return;
+    const { painter, anchor } = parts.own;
+    if (restyle) anchor.applyOptions({ priceFormat: scaleFormat(format, options.priceDecimals) });
+    const [first, last] = [times[0], times.at(-1)];
+    if (first !== undefined && last !== undefined && last !== parts.own.until) {
+      // One point at each end: the scale needs a point to the right of whatever is on screen.
+      if (parts.own.until === null || last < parts.own.until) anchor.setData([...new Set([first, last])].map((time) => ({ time: toChartTime(time), value: 0 })));
+      else anchor.update({ time: toChartTime(last), value: 0 });
+      parts.own.until = last;
+    }
+    painter.set(view === null ? null : { ...view, label: options.labels ? format : null });
   }
 
   private draw(entry: Entry, indicator: ChartIndicator, times: readonly number[], stepMs: number, options: LayerOptions, restyle: boolean): void {
@@ -277,8 +372,8 @@ export class IndicatorLayer {
   private mark(indicators: readonly ChartIndicator[], times: readonly number[], decimals: number): void {
     const marks: SeriesMarker<Time>[] = [];
     const price = priceFormatter(decimals);
-    for (const { spec, series, look, hidden } of indicators) {
-      if (hidden) continue;
+    for (const { spec, series, look, hidden, script } of indicators) {
+      if (hidden || script !== undefined) continue;
       for (const { name, offset, values } of series) {
         const plot = look.plots[name];
         const mark = plot?.mark;

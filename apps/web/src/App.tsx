@@ -54,6 +54,13 @@ import { SmartAlertPanel } from './alerts/SmartAlertPanel.tsx';
 import { RiskPanel } from './risk/RiskPanel.tsx';
 import type { BarSource } from './risk/portfolio.ts';
 import { ScreenerPanel } from './screener/ScreenerPanel.tsx';
+import { ScriptPanel } from './scripts/ScriptPanel.tsx';
+import { scriptSpec, type ScriptPane } from './scripts/charted.ts';
+import { scriptIdOf, scriptIndicatorId } from './scripts/ids.ts';
+import { STARTER } from './scripts/model.ts';
+import { useScriptAlerts } from './scripts/useScriptAlerts.ts';
+import { useScriptRuns } from './scripts/useScriptRuns.ts';
+import { useScripts } from './scripts/useScripts.ts';
 import { useScreenerAlerts } from './screener/useScreenerAlerts.ts';
 import { useReplay } from './replay/useReplay.ts';
 import { badgeOf, controlsOf, streamInterval, type LiveChart } from './live/controls.ts';
@@ -126,6 +133,11 @@ const RIGHT_PANEL_KEY = 'qt.shell.right-panel';
 const ZONE_KEY = 'qt.shell.time-zone';
 /** The named layout that is open. */
 const LAYOUT_KEY = 'qt.workspace.layout';
+/** The script last open in the editor. */
+const SCRIPT_KEY = 'qt.scripts.open';
+/** Alerts of scripts that a notice shows in full. */
+const SHOWN_RINGS = 4;
+const TOAST = 'animate-pop-in pointer-events-auto flex max-w-full items-center gap-2 rounded-lg bg-edge-strong px-3 py-2 text-left text-[13.5px] text-ink shadow-[0_8px_24px_rgb(0_0_0/0.45)] hover:bg-panel-hover';
 /** How long the workspace rests before it is written to storage. */
 const SAVE_AFTER_MS = 400;
 
@@ -293,6 +305,8 @@ export function App() {
   const [sessionSetup, setSessionSetup] = useState<SessionSetup>(loadSessionSetup);
   const [firedAlerts, setFiredAlerts] = useState<FiredAlert[]>([]);
   const [alertToast, setAlertToast] = useState<{ text: string; /** The panel a click opens. */ panel: ModuleId | null; key: string } | null>(null);
+  /** What alerts of scripts said, oldest first, until the user has read it. */
+  const [rung, setRung] = useState<readonly string[]>([]);
   const notice = useCallback((text: string) => setAlertToast({ text, panel: null, key: crypto.randomUUID() }), []);
   const priceAlerts = usePriceAlerts();
   const intervals = useIntervals();
@@ -564,13 +578,36 @@ export function App() {
       }),
     [panes, paneBars, paneKeys],
   );
-  const paneIndicators = useMemo(
+  const catalogIndicators = useMemo(
     () =>
       panes.map((pane, i) => {
         const bars = shown[i]?.bars;
-        return indicatorSpecs === null || bars === undefined ? NO_PANE_INDICATORS : computePaneIndicators(indicatorSpecs, bars, pane.indicators);
+        const known = pane.indicators.filter((x) => scriptIdOf(x.id) === null);
+        return indicatorSpecs === null || bars === undefined ? NO_PANE_INDICATORS : computePaneIndicators(indicatorSpecs, bars, known);
       }),
     [panes, shown, indicatorSpecs],
+  );
+  const offline = useOfflineWorkspace({ drawings: workspace.drawings, dispatch, oms: omsSession.connection, me: omsSession.me });
+  const scripts = useScripts(offline.workspace, offline.loaded && core.status === 'ready');
+  const scriptPanes = useMemo(
+    () =>
+      panes.map((pane, i): ScriptPane | null => {
+        const drawn = shown[i];
+        return drawn == null ? null : { id: pane.id, instances: pane.indicators, key: drawn.key, bars: drawn.bars, replayed: i === replayPane && replayView !== null };
+      }),
+    [panes, shown, replayPane, replayView],
+  );
+  const paneIndicators = useScriptRuns(scriptPanes, catalogIndicators, scripts, core.status === 'ready');
+  useScriptAlerts(scriptPanes, paneIndicators, (texts) => setRung((before) => [...before, ...texts]));
+  const scriptSpecs = useMemo(() => (core.status === 'ready' ? scripts.list.map(scriptSpec) : NO_SPECS), [scripts.list, core.status]);
+  const [openScriptId, setOpenScriptId] = useState<string | null>(() => readStored(SCRIPT_KEY));
+  useEffect(() => writeStored(SCRIPT_KEY, openScriptId ?? ''), [openScriptId]);
+  const showScript = useCallback(
+    (id: string | null) => {
+      setOpenScriptId(id);
+      setRightPanel('scripts');
+    },
+    [setRightPanel],
   );
   const activeIndicators = paneIndicators[workspace.active] ?? NO_PANE_INDICATORS;
   const indicatorLists = useMemo(() => paneIndicators.map((p) => p.indicators), [paneIndicators]);
@@ -628,7 +665,6 @@ export function App() {
   const timeframesOf = useCallback((instrument: string) => seriesCatalog.timeframes(instrument), [seriesCatalog]);
   const collab = useCollab({ oms: omsSession.connection, me: omsSession.me, hub, drawings: workspace.drawings, panes, dispatch, timeframes: timeframesOf });
   const { roomFor, canEdit } = collab;
-  const offline = useOfflineWorkspace({ drawings: workspace.drawings, dispatch, oms: omsSession.connection, me: omsSession.me });
   const screenerAlerts = useScreenerAlerts(openedLake?.engine ?? null, core.status === 'ready', onScreenerEvent, offline.loaded ? (offline.workspace?.alerts ?? null) : null);
 
   const createDrawing = useCallback(
@@ -704,6 +740,9 @@ export function App() {
         run: () => dispatch({ type: 'add-indicator', pane, id: spec.id }),
       });
     }
+    for (const spec of scriptSpecs) {
+      list.push({ id: `indicator/${spec.id}`, group: 'Indicator', title: spec.name, keywords: 'my script own custom', hint: 'mine', run: () => dispatch({ type: 'add-indicator', pane, id: spec.id }) });
+    }
     for (const t of allTemplates(sessionSetup)) {
       const on = sessionSetup.shaded.includes(t.id);
       list.push({
@@ -750,7 +789,7 @@ export function App() {
       ),
       ...pages,
     ];
-  }, [workspace.active, workspace.layoutId, workspace.sync, activePane, seriesCatalog, indicatorSpecs, sessionSetup, setRightPanel, openPage, toChart]);
+  }, [workspace.active, workspace.layoutId, workspace.sync, activePane, seriesCatalog, indicatorSpecs, scriptSpecs, sessionSetup, setRightPanel, openPage, toChart]);
 
   const priceOf = useCallback(
     (symbol: string) => {
@@ -975,7 +1014,7 @@ export function App() {
     setTicketDraft((d) => ({ seq: (d?.seq ?? 0) + 1, side, price }));
     setDock('trade');
   }, []);
-  const charts = useChartCommands({ workspace, dispatch, shown, indicators: indicatorLists, timeZone, alerts: priceAlerts, canEdit, createDrawing, openTicket, openPanel: setRightPanel, notice });
+  const charts = useChartCommands({ workspace, dispatch, shown, indicators: indicatorLists, timeZone, alerts: priceAlerts, canEdit, createDrawing, openTicket, openPanel: setRightPanel, openScript: showScript, notice });
   const { dialog, setDialog, menu } = charts;
 
   // Named layouts.
@@ -1101,7 +1140,7 @@ export function App() {
   const menuAlert = menu?.kind === 'alert' ? priceAlerts.alerts.find((a) => a.id === alertIdOf(menu.id)) : undefined;
   const menuAt = menu?.kind === 'indicator' ? activeIndicators.indicators.findIndex((x) => x.key === menu.key) : -1;
   const menuRow = activeIndicators.indicators[menuAt];
-  const menuIndicator = menuRow === undefined ? null : { name: `${menuRow.title.short} ${menuRow.title.inputs}`.trim(), hidden: menuRow.hidden, first: menuAt === 0, last: menuAt === activeIndicators.indicators.length - 1 };
+  const menuIndicator = menuRow === undefined ? null : { name: `${menuRow.title.short} ${menuRow.title.inputs}`.trim(), hidden: menuRow.hidden, first: menuAt === 0, last: menuAt === activeIndicators.indicators.length - 1, script: menuRow.script !== undefined };
 
   const target = activePane === undefined || active === undefined ? null : { paneId: activePane.id, key: active.key, bars: active.bars };
   const favorites = liveSettings.favorites;
@@ -1231,6 +1270,31 @@ export function App() {
             onOpen={(instrument) => showInstrument(instrument)}
             notice={notice}
           />
+        );
+      case 'scripts':
+        return (
+          <Fill>
+            <ScriptPanel
+              book={scripts}
+              coreReady={core.status === 'ready'}
+              open={openScriptId}
+              onOpen={setOpenScriptId}
+              onChart={(id) => activeIndicators.indicators.find((i) => i.spec.id === scriptIndicatorId(id)) ?? null}
+              bars={shown[workspace.active]?.bars ?? NO_BARS}
+              timeZone={timeZone}
+              onAdd={(id) => {
+                dispatch({ type: 'add-indicator', pane: workspace.active, id: scriptIndicatorId(id) });
+                // On a page of its own the editor hides what it just drew.
+                if (page === 'scripts') toChart();
+              }}
+              onDelete={(id) => {
+                setOpenScriptId(null);
+                dispatch({ type: 'drop-indicator', id: scriptIndicatorId(id) });
+                scripts.remove(id);
+              }}
+              notice={notice}
+            />
+          </Fill>
         );
       case 'seasonals':
         return (
@@ -1632,20 +1696,37 @@ export function App() {
                       )}
                     </div>
                   )}
-                  {alertToast !== null && (
-                    <button
-                      type="button"
-                      data-testid="alert-toast"
-                      data-panel={alertToast.panel ?? ''}
-                      className="animate-pop-in absolute right-4 bottom-4 z-30 flex max-w-[min(420px,80%)] items-center gap-2 rounded-lg bg-edge-strong px-3 py-2 text-left text-[13.5px] text-ink shadow-[0_8px_24px_rgb(0_0_0/0.45)] hover:bg-panel-hover"
-                      onClick={() => {
-                        setAlertToast(null);
-                        if (alertToast.panel !== null) setRightPanel(alertToast.panel);
-                      }}
-                    >
-                      {alertToast.panel !== null && <BellRing className="size-4 shrink-0 text-accent" strokeWidth={1.75} />}
-                      <span className="truncate">{alertToast.text}</span>
-                    </button>
+                  {(alertToast !== null || rung.length > 0) && (
+                    <div className="pointer-events-none absolute right-4 bottom-4 z-30 flex w-[min(420px,80%)] flex-col items-end gap-2">
+                      {rung.length > 0 && (
+                        <button type="button" data-testid="script-toast" title="Close" className={TOAST} onClick={() => setRung([])}>
+                          <BellRing className="mt-0.5 size-4 shrink-0 self-start text-accent" strokeWidth={1.75} />
+                          <span className="min-w-0">
+                            {rung.length > SHOWN_RINGS && <span className="block text-ink-muted">{rung.length - SHOWN_RINGS} earlier</span>}
+                            {rung.slice(-SHOWN_RINGS).map((text, i) => (
+                              <span key={`${rung.length}:${i}`} className="line-clamp-3 break-words not-first:mt-1">
+                                {text}
+                              </span>
+                            ))}
+                          </span>
+                        </button>
+                      )}
+                      {alertToast !== null && (
+                        <button
+                          type="button"
+                          data-testid="alert-toast"
+                          data-panel={alertToast.panel ?? ''}
+                          className={TOAST}
+                          onClick={() => {
+                            setAlertToast(null);
+                            if (alertToast.panel !== null) setRightPanel(alertToast.panel);
+                          }}
+                        >
+                          {alertToast.panel !== null && <BellRing className="size-4 shrink-0 text-accent" strokeWidth={1.75} />}
+                          <span className="truncate">{alertToast.text}</span>
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
                 {page !== 'home' && (
@@ -1674,9 +1755,14 @@ export function App() {
           open={indicatorsOpen}
           onOpenChange={setIndicatorsOpen}
           catalog={indicatorSpecs ?? NO_SPECS}
+          scripts={scriptSpecs}
           onChart={onActiveChart}
           onAdd={(id) => dispatch({ type: 'add-indicator', pane: workspace.active, id })}
           onClear={() => dispatch({ type: 'indicators', pane: workspace.active, ids: [] })}
+          onEdit={(id) => {
+            setIndicatorsOpen(false);
+            showScript(id === null ? scripts.create(STARTER).id : scriptIdOf(id));
+          }}
         />
         {browsing && (
           <MarketBrowser
@@ -1695,6 +1781,8 @@ export function App() {
           dialog={dialog}
           onClose={() => setDialog(null)}
           catalog={indicatorSpecs ?? NO_SPECS}
+          scripts={scripts.byId}
+          indicators={paneIndicators}
           panes={panes}
           active={activePane}
           bars={shown[workspace.active]?.bars ?? NO_BARS}

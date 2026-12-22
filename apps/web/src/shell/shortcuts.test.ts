@@ -103,6 +103,6 @@ describe('times', () => {
 
 describe('volumes', () => {
   it('shorten to about four figures', () => {
-    expect([0.12345, 12.3, 987, 1234, 456_789, 6.78e9, -2.5e12].map(compactNumber)).toEqual(['0.1235', '12.30', '987', '1.23K', '456.8K', '6.78B', '-2.50T']);
+    expect([0, 0.12345, 12.3, 987, 1234, 456_789, 6.78e9, -2.5e12].map(compactNumber)).toEqual(['0', '0.1235', '12.30', '987', '1.23K', '456.8K', '6.78B', '-2.50T']);
   });
 });

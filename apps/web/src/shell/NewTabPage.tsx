@@ -18,6 +18,7 @@ const TOOLS: readonly { id: ToolId; label: string; icon: LucideIcon; words: stri
   { id: 'screener', label: 'Screener', icon: icon('screener'), words: 'scan filter find' },
   { id: 'calendar', label: 'Economic calendar', icon: icon('calendar'), words: 'macro events cpi fomc' },
   { id: 'tester', label: 'Strategy Tester', icon: FlaskConical, words: 'backtest python typescript' },
+  { id: 'scripts', label: 'Indicator editor', icon: icon('scripts'), words: 'pine script code custom own' },
   { id: 'risk', label: 'Risk cockpit', icon: icon('risk'), words: 'portfolio var stress correlation' },
   { id: 'orderflow', label: 'Order flow', icon: icon('orderflow'), words: 'footprint dom ladder cvd' },
   { id: 'agent', label: 'Chart to backtest', icon: WandSparkles, words: 'agent pattern certificate' },

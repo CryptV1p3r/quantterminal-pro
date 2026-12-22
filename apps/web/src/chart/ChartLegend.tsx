@@ -1,5 +1,5 @@
 import type { NormalizedBar } from '@quantterminal/sdk';
-import { ChevronDown, ChevronUp, Eye, EyeOff, Settings2, X, type LucideIcon } from 'lucide-react';
+import { Braces, ChevronDown, ChevronUp, CircleAlert, Eye, EyeOff, Settings2, X, type LucideIcon } from 'lucide-react';
 import { useImperativeHandle, useRef, useState, type MouseEvent, type ReactNode, type Ref } from 'react';
 
 import { PairMark } from '../coins/PairMark.tsx';
@@ -37,9 +37,11 @@ export interface LegendRow {
   top: number | null;
   /** Compared instruments can only be removed. */
   removeOnly?: boolean;
+  /** Set for the user's own scripts: whether it is still running, and why it stopped. */
+  script?: { pending: boolean; error: string | null };
 }
 
-export type LegendAction = 'hide' | 'settings' | 'remove';
+export type LegendAction = 'hide' | 'settings' | 'source' | 'remove';
 
 /** Updates the numbers without a React render (crosshair moves and live ticks). */
 export interface LegendHandle {
@@ -160,12 +162,26 @@ export function ChartLegend({ info, rows, settings, onAction, onMenu, children, 
           ))}
         </span>
       )}
+      {row.script?.pending === true && <span role="status" aria-label={`${row.name} is running`} title="Running" className="size-2.5 animate-spin rounded-full border border-ink-faint border-t-transparent" />}
+      {row.script?.error != null && (
+        <button
+          type="button"
+          data-testid="legend-indicator-error"
+          title={row.script.error}
+          aria-label={`${row.name}: ${row.script.error}`}
+          className="grid size-[18px] shrink-0 place-items-center rounded-sm text-down hover:bg-panel-hover"
+          onClick={() => onAction?.(row.key, 'source')}
+        >
+          <CircleAlert className="size-3.5" />
+        </button>
+      )}
       {onAction !== undefined && (
         <span className="flex items-center">
           {row.removeOnly !== true && (
             <>
               <RowButton icon={row.hidden ? EyeOff : Eye} testId="legend-indicator-hide" label={`${row.hidden ? 'Show' : 'Hide'} ${row.name}`} onClick={() => onAction(row.key, 'hide')} />
               <RowButton icon={Settings2} testId="legend-indicator-settings" label={`Settings of ${row.name}`} onClick={() => onAction(row.key, 'settings')} />
+              {row.script !== undefined && <RowButton icon={Braces} testId="legend-indicator-source" label={`Code of ${row.name}`} onClick={() => onAction(row.key, 'source')} />}
             </>
           )}
           <RowButton icon={X} testId="legend-indicator-remove" label={`Remove ${row.name}`} onClick={() => onAction(row.key, 'remove')} />

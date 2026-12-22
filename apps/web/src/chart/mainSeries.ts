@@ -19,6 +19,7 @@ import {
   type UTCTimestamp,
 } from 'lightweight-charts';
 
+import type { BarStyle } from '../scripts/paintPlots.ts';
 import { alpha, PALETTE } from '../ui/palette.ts';
 import { toChartTime } from './adapters.ts';
 import { heikinAshi, heikinAshiNext, type HeikinAshiBar } from './heikinAshi.ts';
@@ -36,6 +37,12 @@ const isShape = (type: ChartType): type is PriceShape => (PRICE_SHAPES as readon
 
 /** Chart types drawn by the pane's own candles: bricks are candles whose bars come from price moves. */
 export const usesCandles = (type: ChartType): boolean => type === 'candles' || type === 'renko' || type === 'line_break' || type === 'range_bars';
+
+/** How a chart type draws its bars, for the scripts that colour them; `null` for lines, areas and columns. */
+export function barStyle(type: ChartType): BarStyle | null {
+  if (usesCandles(type) || type === 'heikin_ashi') return 'candle';
+  return type === 'hollow' ? 'hollow' : type === 'bars' ? 'bar' : null;
+}
 
 /** Candlestick options of the user's colours. */
 export function candleColors({ upColor, downColor, wicks, borders }: Colors, type: ChartType = 'candles') {

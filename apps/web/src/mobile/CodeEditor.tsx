@@ -8,38 +8,12 @@
 import { json } from '@codemirror/lang-json';
 import { javascript } from '@codemirror/lang-javascript';
 import { python } from '@codemirror/lang-python';
-import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { Compartment, EditorState } from '@codemirror/state';
-import { tags } from '@lezer/highlight';
 import { basicSetup, EditorView } from 'codemirror';
 import { useEffect, useRef } from 'react';
 
 import type { StrategyLanguage } from '../tester/protocol.ts';
-import { PALETTE } from '../ui/palette.ts';
-
-const highlight = HighlightStyle.define([
-  { tag: [tags.keyword, tags.controlKeyword, tags.definitionKeyword, tags.moduleKeyword], color: '#c792ea' },
-  { tag: [tags.string, tags.special(tags.string)], color: '#c3e88d' },
-  { tag: [tags.number, tags.bool, tags.null], color: '#f78c6c' },
-  { tag: [tags.propertyName, tags.attributeName], color: '#82aaff' },
-  { tag: [tags.function(tags.variableName), tags.function(tags.propertyName)], color: '#ffcb6b' },
-  { tag: [tags.comment, tags.lineComment, tags.blockComment], color: PALETTE.faint, fontStyle: 'italic' },
-  { tag: [tags.typeName, tags.className], color: PALETTE.mark },
-  { tag: [tags.operator, tags.punctuation, tags.bracket], color: PALETTE.muted },
-  { tag: tags.variableName, color: PALETTE.ink },
-]);
-
-const theme = EditorView.theme(
-  {
-    '&': { backgroundColor: PALETTE.panel, color: PALETTE.ink, fontSize: '13px', height: '100%' },
-    '.cm-content': { caretColor: PALETTE.mark, fontFamily: '"IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace' },
-    '.cm-gutters': { backgroundColor: PALETTE.panel, color: PALETTE.faint, border: 'none' },
-    '.cm-activeLine, .cm-activeLineGutter': { backgroundColor: PALETTE.raised },
-    '&.cm-focused .cm-selectionBackground, .cm-selectionBackground': { backgroundColor: PALETTE.edge },
-    '.cm-scroller': { overflow: 'auto' },
-  },
-  { dark: true },
-);
+import { codeLook } from '../ui/codeTheme.ts';
 
 function languageOf(language: StrategyLanguage) {
   if (language === 'json') return json();
@@ -71,8 +45,7 @@ export function CodeEditor({ value, language, onChange, testId }: CodeEditorProp
         extensions: [
           basicSetup,
           languageSlot.current.of(languageOf(language)),
-          syntaxHighlighting(highlight),
-          theme,
+          codeLook,
           EditorView.lineWrapping,
           EditorView.contentAttributes.of({ autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false' }),
           EditorView.updateListener.of((update) => {

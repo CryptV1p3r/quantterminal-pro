@@ -22,6 +22,12 @@ importers:
 
   apps/web:
     dependencies:
+      '@codemirror/autocomplete':
+        specifier: 6.20.4
+        version: 6.20.4
+      '@codemirror/commands':
+        specifier: 6.11.2
+        version: 6.11.2
       '@codemirror/lang-javascript':
         specifier: 6.2.5
         version: 6.2.5
@@ -34,6 +40,9 @@ importers:
       '@codemirror/language':
         specifier: 6.13.1
         version: 6.13.1
+      '@codemirror/lint':
+        specifier: 6.9.8
+        version: 6.9.8
       '@codemirror/state':
         specifier: 6.7.6
         version: 6.7.6

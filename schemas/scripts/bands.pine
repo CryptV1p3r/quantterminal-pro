@@ -1,0 +1,29 @@
+//@version=6
+indicator("Volatility bands", "Bands", overlay = true)
+
+length = input.int(20, "Length", minval = 1, tooltip = "Bars the average and the spread are taken from")
+width = input.float(2, "Width", minval = 0.1, step = 0.1, tooltip = "Standard deviations from the average")
+source = input.source(close, "Source")
+upColor = input.color(color.teal, "Up", inline = "colors", group = "Colors")
+downColor = input.color(color.red, "Down", inline = "colors", group = "Colors")
+
+basis = ta.sma(source, length)
+spread = width * ta.stdev(source, length)
+upper = basis + spread
+lower = basis - spread
+
+rising = basis >= basis[1]
+tint = rising ? upColor : downColor
+
+plot(basis, "Average", tint, 2)
+top = plot(upper, "Upper", color.new(tint, 40))
+bottom = plot(lower, "Lower", color.new(tint, 40))
+fill(top, bottom, color.new(tint, 90), "Band")
+
+closedAbove = ta.crossover(close, upper)
+closedBelow = ta.crossunder(close, lower)
+plotshape(closedAbove, "Above", shape.triangledown, location.abovebar, downColor, size = size.tiny)
+plotshape(closedBelow, "Below", shape.triangleup, location.belowbar, upColor, size = size.tiny)
+
+alertcondition(closedAbove, "Close above the band", "{{ticker}} closed above its band at {{close}}")
+alertcondition(closedBelow, "Close below the band", "{{ticker}} closed below its band at {{close}}")

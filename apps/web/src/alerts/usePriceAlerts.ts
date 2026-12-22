@@ -30,10 +30,10 @@ export const decimalsOf = (price: number): number => Math.min(8, Math.max(2, (St
 export const formatFor = ({ price, price2 }: Pick<PriceAlert, 'price' | 'price2'>): ((value: number) => string) => priceFormatter(Math.max(decimalsOf(price), decimalsOf(price2 ?? price)));
 
 /** A notice from the browser when the user allowed them; the page shows its own either way. */
-function notify(text: string): void {
+export function notify(title: string, text: string): void {
   if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
   try {
-    new Notification('Price alert', { body: text, icon: '/icons/icon-192.png' });
+    new Notification(title, { body: text, icon: '/icons/icon-192.png' });
   } catch {
     // Chrome on Android only allows notifications from the service worker: the page's own notice stands.
   }
@@ -111,7 +111,7 @@ export function useAlertWatch(book: PriceAlerts, quotes: QuoteSource, onFire: (a
         update(alert.id, { firedAt: next.firedAt, firedPrice: next.firedPrice, fires: next.fires, active: next.active, price: next.price });
         const text = alertText(alert, formatFor(alert));
         report.current(alert, text);
-        notify(text);
+        notify('Price alert', text);
         if (alert.sound) chime();
       }
     },

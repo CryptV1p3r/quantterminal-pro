@@ -6,9 +6,12 @@
 
 import type { IndicatorSeries, IndicatorSpec, ParamSpec } from '@quantterminal/quant-wasm';
 
+import type { ScriptOnChart } from '../scripts/charted.ts';
+import { scriptIdOf } from '../scripts/ids.ts';
 import { DASHES, PATTERN_MARKS, PLOT_KINDS, defaultLook, type IndicatorLook, type PlotLook } from './looks.ts';
 
-export type ParamValue = number | string;
+/** Scripts have switches too. */
+export type ParamValue = number | string | boolean;
 
 /** The user's changes to how an output is drawn. */
 export type OutputStyle = Partial<Pick<PlotLook, 'kind' | 'color' | 'width' | 'dash' | 'hidden'>>;
@@ -25,9 +28,14 @@ export interface IndicatorInstance {
   hidden: boolean;
   /** Where its colour starts in the hand-out order. */
   tint: number;
+  /** Alerts of a script that are on, by the title of their condition: at the close of a bar, or as soon as it holds. */
+  alerts?: Record<string, AlertMoment>;
 }
 
-export type IndicatorChange = Partial<Pick<IndicatorInstance, 'params' | 'styles' | 'hidden'>>;
+export const ALERT_MOMENTS = ['close', 'now'] as const;
+export type AlertMoment = (typeof ALERT_MOMENTS)[number];
+
+export type IndicatorChange = Partial<Pick<IndicatorInstance, 'params' | 'styles' | 'hidden' | 'alerts'>>;
 
 export function newInstance(id: string, key: string, tint = 0): IndicatorInstance {
   return { key, id, params: {}, styles: {}, hidden: false, tint };
@@ -41,7 +49,7 @@ export function paramValues(spec: Pick<IndicatorSpec, 'params'>, instance: Pick<
 /** `value` as `param` accepts it (clamped, whole when it must be), or `null` when it cannot be read. */
 export function readParam(param: ParamSpec, value: ParamValue): ParamValue | null {
   if (param.type === 'choice') return param.options.includes(String(value)) ? String(value) : null;
-  const n = typeof value === 'number' ? value : value.trim() === '' ? Number.NaN : Number(value);
+  const n = typeof value === 'number' ? value : typeof value === 'boolean' || value.trim() === '' ? Number.NaN : Number(value);
   if (!Number.isFinite(n)) return null;
   const clamped = Math.min(param.max, Math.max(param.min, n));
   return param.type === 'int' ? Math.round(clamped) : clamped;
@@ -88,7 +96,7 @@ export function instanceTitle(spec: IndicatorSpec, instance: Pick<IndicatorInsta
     ...spec.params.flatMap((p) => {
       const value = values[p.name];
       if (value === undefined || p.name === 'source') return [];
-      return [typeof value === 'number' ? String(value) : optionLabel(value)];
+      return [typeof value === 'string' ? optionLabel(value) : String(value)];
     }),
     ...source,
   ];
@@ -106,6 +114,8 @@ export interface ChartIndicator {
   /** Every input, defaults included. */
   params: Record<string, ParamValue>;
   hidden: boolean;
+  /** Set for a script of the user, which draws more than its series. */
+  script?: ScriptOnChart;
 }
 
 /** `series` of an instance, ready to draw. */
@@ -127,18 +137,27 @@ function readStyle(value: unknown): OutputStyle | null {
   return out;
 }
 
+/** Longest texts and most settings an instance may bring; scripts have more of both. */
+const LIMITS = { catalog: { entries: 32, text: 32 }, script: { entries: 256, text: 4096 } };
+
 /** A stored value as an instance, or `null` when it is not one (storage and shared documents are untrusted). */
 export function readInstance(value: unknown): IndicatorInstance | null {
   if (typeof value !== 'object' || value === null) return null;
   const v = value as Record<string, unknown>;
   if (typeof v.key !== 'string' || v.key === '' || typeof v.id !== 'string' || !/^[a-z0-9_]{1,64}$/.test(v.id)) return null;
-  const entries = (x: unknown): [string, unknown][] => (typeof x === 'object' && x !== null ? Object.entries(x).slice(0, 32) : []);
+  const script = scriptIdOf(v.id) !== null;
+  const limit = script ? LIMITS.script : LIMITS.catalog;
+  const entries = (x: unknown): [string, unknown][] => (typeof x === 'object' && x !== null ? Object.entries(x).slice(0, limit.entries) : []);
+  const isParam = (e: [string, unknown]): e is [string, ParamValue] =>
+    (typeof e[1] === 'number' && Number.isFinite(e[1])) || (typeof e[1] === 'string' && e[1].length <= limit.text) || (script && typeof e[1] === 'boolean');
+  const alerts = script ? entries(v.alerts).filter((e): e is [string, AlertMoment] => ALERT_MOMENTS.includes(e[1] as AlertMoment)) : [];
   return {
     key: v.key.slice(0, 64),
     id: v.id,
-    params: Object.fromEntries(entries(v.params).filter((e): e is [string, ParamValue] => (typeof e[1] === 'number' && Number.isFinite(e[1])) || (typeof e[1] === 'string' && e[1].length <= 32))),
+    params: Object.fromEntries(entries(v.params).filter(isParam)),
     styles: Object.fromEntries(entries(v.styles).flatMap(([k, s]) => { const style = readStyle(s); return style === null ? [] : [[k, style] as const]; })),
     hidden: v.hidden === true,
     tint: typeof v.tint === 'number' && Number.isInteger(v.tint) && v.tint >= 0 ? v.tint % 64 : 0,
+    ...(alerts.length === 0 ? {} : { alerts: Object.fromEntries(alerts) }),
   };
 }

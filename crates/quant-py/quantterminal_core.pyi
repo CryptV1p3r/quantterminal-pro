@@ -287,3 +287,22 @@ def social_screen(post_json: str, config_json: str = "") -> str:
 
 def track_record(points_json: str) -> str:
     """Performance of an account history, as JSON."""
+
+def script_check(source: str) -> str:
+    """Reads a chart script: settings, plots, alert conditions and diagnostics, as JSON."""
+
+def script_reference() -> str:
+    """The language of chart scripts: functions, variables and constants, as JSON."""
+
+def script_run(
+    source: str,
+    options_json: str,
+    ts_open_ms: pa.Array,
+    open: pa.Array,
+    high: pa.Array,
+    low: pa.Array,
+    close: pa.Array,
+    volume: pa.Array,
+) -> tuple[str, pa.Array, pa.Array]:
+    """Runs a chart script: the summary as JSON, the number columns of all plots one after the
+    other (float64) and the colour columns (uint32, 0xRRGGBBAA)."""

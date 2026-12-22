@@ -4,6 +4,7 @@ import {
   ArrowUp,
   Bell,
   BellOff,
+  Braces,
   CalendarSearch,
   Camera,
   ClipboardPaste,
@@ -36,7 +37,7 @@ export type ChartCommand =
   | { type: 'scale'; change: Partial<PriceScale> }
   | { type: 'settings'; change: Partial<ChartSettings> }
   | { type: 'drawing'; id: string; do: 'settings' | 'text' | 'clone' | 'copy' | 'lock' | 'hide' | 'alert' | 'delete' }
-  | { type: 'indicator'; key: string; do: 'settings' | 'hide' | 'duplicate' | 'up' | 'down' | 'remove' }
+  | { type: 'indicator'; key: string; do: 'settings' | 'source' | 'hide' | 'duplicate' | 'up' | 'down' | 'remove' }
   | { type: 'price-alert'; id: string; do: 'edit' | 'pause' | 'remove' };
 
 interface ChartMenuProps {
@@ -54,7 +55,7 @@ interface ChartMenuProps {
   drawing: Drawing | null;
   /** Whether the user may change it (a viewer of a chart room may not). */
   editable: boolean;
-  indicator: { name: string; hidden: boolean; first: boolean; last: boolean } | null;
+  indicator: { name: string; hidden: boolean; first: boolean; last: boolean; /** The user's own, with code to show. */ script: boolean } | null;
   /** The price alert under the pointer. */
   alert: string | null;
   drawings: number;
@@ -292,6 +293,12 @@ function IndicatorItems({ id, indicator, run }: { id: string; indicator: NonNull
         <Settings2 />
         Settings
       </MenuItem>
+      {indicator.script && (
+        <MenuItem data-testid="menu-indicator-source" onSelect={act('source')}>
+          <Braces />
+          Source code
+        </MenuItem>
+      )}
       <MenuItem data-testid="menu-indicator-hide" onSelect={act('hide')}>
         {indicator.hidden ? <Eye /> : <EyeOff />}
         {indicator.hidden ? 'Show' : 'Hide'}

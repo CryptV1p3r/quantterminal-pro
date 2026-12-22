@@ -1,0 +1,39 @@
+//@version=6
+indicator("Trend ribbon", "Ribbon", overlay = true)
+
+fast = input.int(10, "Fast", minval = 1)
+slow = input.int(50, "Slow", minval = 2)
+paintBars = input.bool(false, "Color the candles")
+
+// Eight averages from the fast to the slow length.
+step(int i) => math.round(fast + (slow - fast) * i / 7)
+a0 = ta.ema(close, step(0))
+a1 = ta.ema(close, step(1))
+a2 = ta.ema(close, step(2))
+a3 = ta.ema(close, step(3))
+a4 = ta.ema(close, step(4))
+a5 = ta.ema(close, step(5))
+a6 = ta.ema(close, step(6))
+a7 = ta.ema(close, step(7))
+
+// Strength of the trend from -1 to 1: how many averages stand in order.
+order = 0.0
+order += math.sign(a0 - a1)
+order += math.sign(a1 - a2)
+order += math.sign(a2 - a3)
+order += math.sign(a3 - a4)
+order += math.sign(a4 - a5)
+order += math.sign(a5 - a6)
+order += math.sign(a6 - a7)
+strength = order / 7
+tint = color.from_gradient(strength, -1, 1, color.red, color.green)
+
+first = plot(a0, "Fast", tint, 2)
+plot(a2, "Second", color.new(tint, 50))
+plot(a4, "Third", color.new(tint, 60))
+last = plot(a7, "Slow", tint, 2)
+fill(first, last, color.new(tint, 85), "Ribbon")
+barcolor(paintBars ? tint : na)
+
+alertcondition(ta.crossover(strength, 0.99), "Everything rises", "All averages of {{ticker}} stand in order upwards")
+alertcondition(ta.crossunder(strength, -0.99), "Everything falls", "All averages of {{ticker}} stand in order downwards")

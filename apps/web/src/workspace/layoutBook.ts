@@ -4,9 +4,9 @@
  * signed-in user to their other devices.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
-import { MapSync } from '../collab/drawingSync.ts';
+import { KeptList } from '../collab/keptList.ts';
 import type { OfflineWorkspace } from '../offline/workspace.ts';
 import { readWorkspace, storedForm } from './persist.ts';
 import type { SavedWorkspace } from './state.ts';
@@ -55,54 +55,36 @@ export interface LayoutBook {
 }
 
 export function useLayoutBook(workspace: OfflineWorkspace | null, loaded: boolean): LayoutBook {
-  const [layouts, setLayouts] = useState<NamedLayout[]>([]);
-  const latest = useRef(layouts);
-  latest.current = layouts;
-  const sync = useRef<MapSync<NamedLayout, StoredLayout> | null>(null);
+  const [layouts, setLayouts] = useState<readonly NamedLayout[]>([]);
+  const [kept] = useState(
+    () =>
+      new KeptList<NamedLayout, StoredLayout>({
+        store,
+        parse,
+        materialize: (s) => ({ id: s.id, name: s.name, savedAt: s.savedAt, saved: readWorkspace(JSON.parse(s.workspace)) as SavedWorkspace, starred: s.starred === true }),
+        compare: (a, b) => a.name.localeCompare(b.name),
+        onChange: setLayouts,
+      }),
+  );
 
   useEffect(() => {
     if (workspace === null || !loaded) return undefined;
-    const binding = new MapSync<NamedLayout, StoredLayout>(workspace.layouts, {
-      select: () => true,
-      store,
-      parse,
-      materialize: (s) => ({ id: s.id, name: s.name, savedAt: s.savedAt, saved: readWorkspace(JSON.parse(s.workspace)) as SavedWorkspace, starred: s.starred === true }),
-      apply: ({ upsert, remove }) =>
-        setLayouts((list) => {
-          const incoming = new Map(upsert.map((l) => [l.id, l]));
-          const kept = list.filter((l) => !remove.includes(l.id) && !incoming.has(l.id));
-          return [...kept, ...incoming.values()].sort((a, b) => a.name.localeCompare(b.name));
-        }),
-      writable: () => true,
-    });
-    // Layouts of another user's document leave with it.
-    setLayouts([]);
-    binding.pull();
-    sync.current = binding;
-    return () => {
-      binding.destroy();
-      sync.current = null;
-    };
-  }, [workspace, loaded]);
+    kept.open(workspace.layouts);
+    return () => kept.close();
+  }, [workspace, loaded, kept]);
 
-  const change = useCallback((next: NamedLayout[]) => {
-    const sorted = next.toSorted((a, b) => a.name.localeCompare(b.name));
-    latest.current = sorted;
-    setLayouts(sorted);
-    sync.current?.push(sorted);
-  }, []);
   const save = useCallback(
     (raw: string, saved: SavedWorkspace) => {
       const name = raw.trim().slice(0, MAX_NAME);
-      const same = latest.current.find((l) => l.name.toLowerCase() === name.toLowerCase());
+      const same = kept.items.find((l) => l.name.toLowerCase() === name.toLowerCase());
       const layout: NamedLayout = { id: same?.id ?? crypto.randomUUID(), name, savedAt: Date.now(), saved, starred: same?.starred ?? false };
-      change([...latest.current.filter((l) => l.id !== layout.id), layout]);
+      kept.set([...kept.items.filter((l) => l.id !== layout.id), layout]);
       return layout.id;
     },
-    [change],
+    [kept],
   );
-  const rename = useCallback((id: string, name: string) => change(latest.current.map((l) => (l.id === id && name.trim() !== '' ? { ...l, name: name.trim().slice(0, MAX_NAME) } : l))), [change]);
-  const star = useCallback((id: string, on: boolean) => change(latest.current.map((l) => (l.id === id ? { ...l, starred: on } : l))), [change]);
-  const remove = useCallback((id: string) => change(latest.current.filter((l) => l.id !== id)), [change]);
+  const rename = useCallback((id: string, name: string) => kept.set(kept.items.map((l) => (l.id === id && name.trim() !== '' ? { ...l, name: name.trim().slice(0, MAX_NAME) } : l))), [kept]);
+  const star = useCallback((id: string, on: boolean) => kept.set(kept.items.map((l) => (l.id === id ? { ...l, starred: on } : l))), [kept]);
+  const remove = useCallback((id: string) => kept.set(kept.items.filter((l) => l.id !== id)), [kept]);
   return useMemo(() => ({ layouts, save, rename, star, remove }), [layouts, save, rename, star, remove]);
 }

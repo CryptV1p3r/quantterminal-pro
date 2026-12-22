@@ -8,7 +8,7 @@ research operating system. See [`docs/SPEC.md`](docs/SPEC.md) for the product sp
 
 | Path | Language | Purpose |
 | --- | --- | --- |
-| `crates/quant-core` | Rust → native + WASM | Primitives, validation, Arrow/Parquet, indicators and candlestick patterns, backtests, the six validation checks, seasonals, order flow, sessions, screener, chart-to-backtest pipeline, alert compiler, portfolio risk |
+| `crates/quant-core` | Rust → native + WASM | Primitives, validation, Arrow/Parquet, indicators and candlestick patterns, indicators written in the Pine language, backtests, the six validation checks, seasonals, order flow, sessions, screener, chart-to-backtest pipeline, alert compiler, portfolio risk |
 | `crates/quant-py`, `crates/quant-node` | Rust | PyO3 and napi-rs bindings of the core |
 | `packages/sdk-python` | Python | `quantterminal`: models, DuckDB/Parquet data lake, quant API, strategy builder, market data loaders, chart-to-backtest runs with signed certificates, risk, MCP server |
 | `packages/sdk-ts` | TypeScript | `@quantterminal/sdk`: types, decoders, validators, DuckDB lake, market tables, certificate verification |
@@ -88,6 +88,27 @@ bash scripts/verify.sh
 * Every symbol you open gets a tab, and so does every tool page. `+` opens the **New tab** page: your saved layouts
   (star the ones to keep first), a new layout, a symbol, or a tool such as the heatmaps, the screener, the calendar or
   the risk cockpit. **Show beside the chart** moves a tool from its page to the side panel.
+
+## Your own indicators
+
+Open the **Indicator editor** on the right rail (or from **New tab**, as a page of its own). Write an indicator, paste one, open
+a `.pine` file, or start from one of five examples. It reads the Pine language, versions 4, 5 and 6, in an engine of our own
+that is part of the app: scripts run on your bars, on your device, also offline, and never reach the network or your files.
+
+* The editor suggests names and arguments, explains a function under the pointer, and underlines mistakes as you type, with
+  the line and what to do about it. `Ctrl+S` saves the script and draws it. What you typed but did not save is kept.
+* On the chart a script is an indicator like any other: hide, copy, move and remove it, open its code with the `<>` button.
+  Its settings have the inputs the script asks for, the look of what it draws, and an alert for each of its conditions,
+  when the bar closes or at once. These alerts work while the chart is on screen.
+* It can draw lines, bands, fills, shapes, columns, candles, backgrounds, bar colors, levels, labels, boxes, polylines and
+  tables, use its own functions, types, methods, arrays and maps, and read larger timeframes with `request.security`.
+* A script runs on the newest 20,000 bars of its chart, and one that never ends is stopped.
+* Not available yet, and said so where a script uses it: strategies (use the Strategy Tester), libraries of other authors,
+  matrices, regular expressions, other symbols, and timeframes smaller than the chart's.
+
+The same engine runs in Python (`quantterminal.script`), Node (`scriptRun` in `@quantterminal/quant-node`) and the browser
+(`@quantterminal/quant-wasm`), with the same numbers. Scripts you copy from other people keep their authors' licenses.
+Pine is a language by TradingView, which has no part in this project.
 
 ## Heatmaps
 

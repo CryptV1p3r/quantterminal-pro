@@ -21,7 +21,7 @@ test('the new tab page opens layouts, symbols and tools in its own tab', async (
   await page.getByTestId('new-tab').click();
   await expect(home).toBeVisible();
   await expect(cards).toHaveCount(0);
-  await expect(page.getByTestId('tool-card')).toHaveCount(15);
+  await expect(page.getByTestId('tool-card')).toHaveCount(16);
 
   // A new layout starts with one chart; the two charts that were open are kept under a name.
   await page.getByTestId('home-new-layout').click();
