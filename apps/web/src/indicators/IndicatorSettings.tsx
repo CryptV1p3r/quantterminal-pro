@@ -66,7 +66,7 @@ export function IndicatorSettings({ spec, instance, onChange, onClose }: Indicat
               role="tab"
               data-testid={`settings-tab-${id}`}
               aria-selected={tab === id}
-              className="h-7 flex-1 rounded-md text-[13px] text-ink-muted hover:text-ink aria-selected:bg-edge-strong aria-selected:text-ink"
+              className="h-7 flex-1 rounded-md text-[14px] text-ink-muted hover:text-ink aria-selected:bg-edge-strong aria-selected:text-ink"
               onClick={() => setTab(id)}
             >
               {id === 'inputs' ? 'Inputs' : 'Style'}
@@ -74,18 +74,18 @@ export function IndicatorSettings({ spec, instance, onChange, onClose }: Indicat
           ))}
         </div>
         <div className="min-h-28 flex-1 overflow-y-auto px-2 py-2">
-          {tab === 'inputs' && spec.params.length === 0 && <p className="px-2 py-6 text-center text-[13px] text-ink-muted">This indicator has no inputs.</p>}
+          {tab === 'inputs' && spec.params.length === 0 && <p className="px-2 py-6 text-center text-[14px] text-ink-muted">This indicator has no inputs.</p>}
           {tab === 'inputs' && spec.params.map((p) => <ParamField key={p.name} param={p} value={values[p.name] ?? p.default} onChange={(v) => setParam(p.name, v)} />)}
           {tab === 'style' && spec.category === 'pattern' && (
-            <p className="px-2 py-6 text-center text-[13px] text-ink-muted">Patterns are marked on their bars in the chart's up and down colors.</p>
+            <p className="px-2 py-6 text-center text-[14px] text-ink-muted">Patterns are marked on their bars in the chart's up and down colors.</p>
           )}
           {tab === 'style' && spec.category !== 'pattern' && spec.outputs.length === 0 && (
-            <p className="px-2 py-6 text-center text-[13px] text-ink-muted">Drawn in the chart's up and down colors.</p>
+            <p className="px-2 py-6 text-center text-[14px] text-ink-muted">Drawn in the chart's up and down colors.</p>
           )}
           {tab === 'style' &&
             spec.category !== 'pattern' &&
             Object.entries(look.plots).map(([output, plot]) => (
-              <div key={output} data-testid="output-style" data-output={output} className="flex min-h-10 items-center gap-2 px-2 text-[13px]">
+              <div key={output} data-testid="output-style" data-output={output} className="flex min-h-10 items-center gap-2 px-2 text-[14px]">
                 <label className="flex min-w-0 flex-1 items-center gap-2.5">
                   <input type="checkbox" className="size-4 accent-ink" checked={!plot.hidden} onChange={(e) => restyle(output, { hidden: !e.target.checked })} />
                   <span className="truncate">{outputLabel(spec, output)}</span>
@@ -124,7 +124,7 @@ export function IndicatorSettings({ spec, instance, onChange, onClose }: Indicat
             type="button"
             data-testid="settings-reset"
             disabled={!changed}
-            className="h-8 rounded-md px-2.5 text-[13px] text-ink-muted hover:bg-panel-hover hover:text-ink disabled:opacity-40"
+            className="h-8 rounded-md px-2.5 text-[14px] text-ink-muted hover:bg-panel-hover hover:text-ink disabled:opacity-40"
             onClick={() => onChange({ params: {}, styles: {} })}
           >
             Defaults
@@ -133,7 +133,7 @@ export function IndicatorSettings({ spec, instance, onChange, onClose }: Indicat
           <button
             type="button"
             data-testid="settings-cancel"
-            className="h-8 rounded-md bg-panel-hover px-3 text-[13px] hover:bg-edge-strong"
+            className="h-8 rounded-md bg-panel-hover px-3 text-[14px] hover:bg-edge-strong"
             onClick={() => {
               onChange({ params: before.params, styles: before.styles, hidden: before.hidden });
               onClose();
@@ -141,7 +141,7 @@ export function IndicatorSettings({ spec, instance, onChange, onClose }: Indicat
           >
             Cancel
           </button>
-          <button type="button" data-testid="settings-done" className="h-8 rounded-md bg-ink px-3.5 text-[13px] font-medium text-canvas hover:bg-accent-strong" onClick={onClose}>
+          <button type="button" data-testid="settings-done" className="h-8 rounded-md bg-ink px-3.5 text-[14px] font-medium text-canvas hover:bg-accent-strong" onClick={onClose}>
             Done
           </button>
         </div>

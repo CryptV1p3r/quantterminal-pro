@@ -82,14 +82,14 @@ export function IndicatorDialog({ open, onOpenChange, catalog, onChart, onAdd, o
       type="button"
       data-testid={`indicator-category-${id}`}
       aria-pressed={category === id}
-      className="flex min-h-8 w-full items-center gap-3 rounded px-2.5 py-1.5 text-left text-[13px] leading-snug text-ink-muted hover:bg-panel-hover hover:text-ink aria-pressed:bg-panel-hover aria-pressed:text-ink"
+      className="flex min-h-8 w-full items-center gap-3 rounded px-2.5 py-1.5 text-left text-[14px] leading-snug text-ink-muted hover:bg-panel-hover hover:text-ink aria-pressed:bg-panel-hover aria-pressed:text-ink"
       onClick={() => setCategory(id)}
     >
       <span className="min-w-0 flex-1">{label}</span>
-      <span className="tnum min-w-6 shrink-0 rounded bg-panel-edge/70 px-1.5 text-center text-[11px] leading-[18px] text-ink-faint">{count}</span>
+      <span className="tnum min-w-6 shrink-0 rounded bg-panel-edge/70 px-1.5 text-center text-[12px] leading-[18px] text-ink-faint">{count}</span>
     </button>
   );
-  const section = (label: string) => <p className="px-2.5 pt-3 pb-1 text-[11.5px] text-ink-faint first:pt-1">{label}</p>;
+  const section = (label: string) => <p className="px-2.5 pt-3 pb-1 text-[12.5px] text-ink-faint first:pt-1">{label}</p>;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -102,7 +102,7 @@ export function IndicatorDialog({ open, onOpenChange, catalog, onChart, onAdd, o
             // The dialog opens to search.
             autoFocus
             placeholder={`Search ${catalog.length} indicators`}
-            className="h-11 flex-1 bg-transparent text-[15px] text-ink outline-none! placeholder:text-ink-faint"
+            className="h-11 flex-1 bg-transparent text-[16px] text-ink outline-none! placeholder:text-ink-faint"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
@@ -121,7 +121,7 @@ export function IndicatorDialog({ open, onOpenChange, catalog, onChart, onAdd, o
           </nav>
           <div role="list" aria-label="Indicators" className="min-w-0 flex-1 overflow-y-auto py-1">
             {shown.length === 0 && (
-              <p className="px-4 py-6 text-center text-[13px] text-ink-muted">
+              <p className="px-4 py-6 text-center text-[14px] text-ink-muted">
                 {category === 'favorites' ? 'Star an indicator to keep it here.' : 'No indicator matches.'}
               </p>
             )}
@@ -150,16 +150,16 @@ export function IndicatorDialog({ open, onOpenChange, catalog, onChart, onAdd, o
                   >
                     <Star className={cn('size-3.5', fav && 'fill-warn')} strokeWidth={1.75} />
                   </button>
-                  <span className="min-w-0 flex-1 truncate text-[13px] text-ink">{spec.name}</span>
-                  <span className="text-[11px] text-ink-faint">{spec.overlay ? 'On price' : 'Own pane'}</span>
-                  <span className="w-16 text-right text-[11px] text-ink-faint">{spec.reference === 'talib' ? 'TA-Lib' : 'Formula'}</span>
-                  <span className="flex w-8 justify-end">{n > 0 && <span className="flex items-center gap-0.5 text-[11px] text-accent"><Check className="size-3.5" />{n > 1 ? n : ''}</span>}</span>
+                  <span className="min-w-0 flex-1 truncate text-[14px] text-ink">{spec.name}</span>
+                  <span className="text-[12px] text-ink-faint">{spec.overlay ? 'On price' : 'Own pane'}</span>
+                  <span className="w-16 text-right text-[12px] text-ink-faint">{spec.reference === 'talib' ? 'TA-Lib' : 'Formula'}</span>
+                  <span className="flex w-8 justify-end">{n > 0 && <span className="flex items-center gap-0.5 text-[12px] text-accent"><Check className="size-3.5" />{n > 1 ? n : ''}</span>}</span>
                 </div>
               );
             })}
           </div>
         </div>
-        <div className="flex h-11 shrink-0 items-center gap-2 border-t border-panel-edge px-4 text-[12px] text-ink-muted">
+        <div className="flex h-11 shrink-0 items-center gap-2 border-t border-panel-edge px-4 text-[13px] text-ink-muted">
           <span data-testid="indicators-on-chart">{onChart.length === 0 ? 'No indicators on this chart' : `${onChart.length} on this chart`}</span>
           <div className="flex-1" />
           <button

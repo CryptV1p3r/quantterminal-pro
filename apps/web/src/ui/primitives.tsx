@@ -36,7 +36,7 @@ export function Tip({
           className="z-[70] flex items-center gap-2 rounded-md bg-edge-strong px-2 py-1 text-xs text-ink shadow-lg data-[state=delayed-open]:animate-pop-in"
         >
           {label}
-          {shortcut !== undefined && <kbd className="font-sans text-[11px] text-ink-muted">{shortcut}</kbd>}
+          {shortcut !== undefined && <kbd className="font-sans text-[12px] text-ink-muted">{shortcut}</kbd>}
         </TooltipPrimitive.Content>
       </TooltipPrimitive.Portal>
     </TooltipPrimitive.Root>
@@ -130,7 +130,7 @@ export function PointerMenu({ at, onClose, children, ...props }: { at: { x: numb
 
 /** The keys of a menu item, at its right edge. */
 export function MenuShortcut({ children }: { children: ReactNode }) {
-  return <span className="ml-auto pl-6 text-[11px] text-ink-faint">{children}</span>;
+  return <span className="ml-auto pl-6 text-[12px] text-ink-faint">{children}</span>;
 }
 
 export function MenuContent({ className, sideOffset = 6, align = 'start', ...props }: ComponentProps<typeof MenuPrimitive.Content>) {
@@ -152,7 +152,7 @@ export function MenuContent({ className, sideOffset = 6, align = 'start', ...pro
 }
 
 const ITEM =
-  'relative flex h-8 cursor-default items-center gap-2.5 rounded-lg px-2 text-[13px] text-ink outline-none select-none data-[disabled]:pointer-events-none data-[disabled]:opacity-40 data-[highlighted]:bg-panel-hover [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-ink-muted';
+  'relative flex h-8 cursor-default items-center gap-2.5 rounded-lg px-2 text-[14px] text-ink outline-none select-none data-[disabled]:pointer-events-none data-[disabled]:opacity-40 data-[highlighted]:bg-panel-hover [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-ink-muted';
 
 export function MenuItem({ className, ...props }: ComponentProps<typeof MenuPrimitive.Item>) {
   return <MenuPrimitive.Item className={cn(ITEM, className)} {...props} />;
@@ -181,7 +181,7 @@ export function MenuRadioItem({ className, children, ...props }: ComponentProps<
 }
 
 export function MenuLabel({ className, ...props }: ComponentProps<typeof MenuPrimitive.Label>) {
-  return <MenuPrimitive.Label className={cn('px-2 pt-2 pb-1 text-[11px] font-medium text-ink-faint', className)} {...props} />;
+  return <MenuPrimitive.Label className={cn('px-2 pt-2 pb-1 text-[12px] font-medium text-ink-faint', className)} {...props} />;
 }
 
 export function MenuSeparator({ className, ...props }: ComponentProps<typeof MenuPrimitive.Separator>) {

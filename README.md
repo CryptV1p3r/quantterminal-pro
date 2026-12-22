@@ -85,6 +85,31 @@ bash scripts/verify.sh
 * The **Strategy Tester** reports the account beside buying and holding, drawdowns, results by month, quarter, year and
   side, and every trade: click one to see it on the chart, or save the list as CSV. Set the starting capital and costs.
 * Type a letter to search a symbol, a digit for an interval, `/` for indicators and `?` for every shortcut.
+* Every symbol you open gets a tab, and so does every tool page. `+` opens the **New tab** page: your saved layouts
+  (star the ones to keep first), a new layout, a symbol, or a tool such as the heatmaps, the screener, the calendar or
+  the risk cockpit. **Show beside the chart** moves a tool from its page to the side panel.
+
+## Heatmaps
+
+Open them from **New tab** or the right rail. They need no account and no API key:
+
+* **Stocks**: S&P 500, Nasdaq 100, S&P 100 or the whole US market, by sector. Live prices come from tokenized shares on
+  CoinGecko, which trade around the clock and can differ slightly from the exchange. Every other member shows its last
+  session, close against close, from the daily file of the iShares fund that tracks the index.
+* **Crypto**: the 500 largest coins, by market cap, fully diluted value or volume, with or without stablecoins and Bitcoin.
+* **ETFs**: funds with a tokenized version, by asset class or issuer. Their tile is what was issued on chain, not the size
+  of the fund.
+* **Exchanges**: Binance spot pairs, and Hyperliquid perps by change, funding or open interest.
+* **My symbols**: everything saved in the browser and on your watchlist, and snapshots kept in the lake.
+
+Color them by the change over an hour, a day, a week, a month or a year. Scroll to zoom, drag to move, click a sector's name
+to open it, click a tile for its card and double-click it for its chart. A click on the color scale shows only those tiles.
+The table view sorts the same figures, and the camera saves the map as an image. CoinGecko answers a few requests a minute
+without a key, so the figures refresh every five minutes; the last ones stay on this device and open at once, also offline.
+
+The holdings files are fetched by the app's own server when you open a stock heatmap (iShares refuses other pages) and are
+for your personal use: do not redistribute them. The desktop app has no such server: import a holdings file there, from the
+heatmap's settings or with `quantterminal market LAKE sp500 --export sp500.parquet`.
 
 ## Live data
 

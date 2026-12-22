@@ -7,7 +7,9 @@ import { compactNumber } from '../chart/compactNumber.ts';
 import { venueLabel } from '../live/markets.ts';
 import { formatPct, formatUsd, marketTitle } from '../live/browse.ts';
 import { cn } from '../ui/cn.ts';
-import { DAY_MS, formatChange, formatChangePct, formatQuote, formatSpread, performance, PERFORMANCE_PERIODS, QuoteContext, spanRange, toneOf, useQuote } from './quotes.ts';
+import type { BestQuote } from '../live/useLiveFeed.ts';
+import { PriceText } from './PriceText.tsx';
+import { DAY_MS, formatChange, formatChangePct, formatQuote, performance, PERFORMANCE_PERIODS, QuoteContext, spanRange, toneOf, useQuote } from './quotes.ts';
 import { Technicals } from './Technicals.tsx';
 import { useDescription } from './Watchlist.tsx';
 
@@ -20,7 +22,7 @@ interface SymbolInspectorProps {
   /** The bars of the chart it is on, for the technical rating. */
   chart: readonly NormalizedBar[] | null;
   /** Best bid and ask of the instrument's live book, when it streams one. */
-  best: (() => { bid: number | null; ask: number | null }) | null;
+  best: (() => BestQuote) | null;
   streaming: boolean;
   starred: boolean;
   onStar: (() => void) | null;
@@ -35,7 +37,7 @@ export function SymbolInspector({ instrument, daily, chart, best, streaming, sta
   const quote = useQuote(instrument);
   const source = useContext(QuoteContext);
   const description = useDescription(instrument ?? '');
-  const [book, setBook] = useState<{ bid: number | null; ask: number | null } | null>(null);
+  const [book, setBook] = useState<BestQuote | null>(null);
   useEffect(() => {
     if (best === null) {
       setBook(null);
@@ -43,7 +45,7 @@ export function SymbolInspector({ instrument, daily, chart, best, streaming, sta
     }
     const read = () => setBook((prev) => {
       const next = best();
-      return prev !== null && prev.bid === next.bid && prev.ask === next.ask ? prev : next;
+      return prev !== null && prev.bid === next.bid && prev.ask === next.ask && prev.bidSize === next.bidSize && prev.askSize === next.askSize ? prev : next;
     });
     read();
     const timer = window.setInterval(read, 250);
@@ -52,7 +54,7 @@ export function SymbolInspector({ instrument, daily, chart, best, streaming, sta
 
   if (instrument === null) {
     return (
-      <section data-testid="symbol-inspector" className="shrink-0 border-t border-panel-edge px-3.5 py-4 text-[12px] text-ink-muted">
+      <section data-testid="symbol-inspector" className="px-4 py-4 text-[14px] text-ink-muted">
         Pick a symbol to see its quote.
       </section>
     );
@@ -66,24 +68,15 @@ export function SymbolInspector({ instrument, daily, chart, best, streaming, sta
   const year = yearSource === null ? null : spanRange(yearSource, YEAR_MS);
   const fullYear = year !== null && year.coveredMs >= YEAR_MS - 7 * DAY_MS;
   const price = quote.price;
-  const spread = book !== null && book.bid !== null && book.ask !== null ? book.ask - book.bid : null;
   const alias = market === null ? null : marketTitle(market);
   const perf = yearSource === null ? null : performance(yearSource, price);
   const hasPerf = perf !== null && PERFORMANCE_PERIODS.some((p) => perf[p] !== null);
 
   return (
-    <section data-testid="symbol-inspector" data-instrument={instrument} className="shrink-0 border-t border-panel-edge px-3.5 pt-3.5 pb-3.5">
+    <section data-testid="symbol-inspector" data-instrument={instrument} className="h-full overflow-y-auto px-4 pt-3 pb-5">
       <div className="flex items-center gap-2.5">
         <PairMark instrument={instrument} size={30} />
-        <div className="min-w-0 flex-1 leading-tight">
-          <div className="flex items-baseline gap-1.5">
-            <span className="truncate text-[15px] font-semibold text-ink">{symbol}</span>
-            {!description.includes(venueLabel(venue)) && <span className="text-[11px] text-ink-faint">{venueLabel(venue)}</span>}
-          </div>
-          <div className="truncate text-[11.5px] text-ink-muted" title={alias?.note}>
-            {description}
-          </div>
-        </div>
+        <span className="min-w-0 flex-1 truncate text-[17px] font-semibold text-ink">{symbol}</span>
         {onStar !== null && (
           <button
             type="button"
@@ -91,38 +84,38 @@ export function SymbolInspector({ instrument, daily, chart, best, streaming, sta
             aria-pressed={starred}
             aria-label={starred ? 'Remove from watchlist' : 'Add to watchlist'}
             title={starred ? 'Remove from watchlist' : 'Add to watchlist'}
-            className="grid size-7 place-items-center rounded text-ink-muted hover:bg-panel-hover hover:text-ink"
+            className="grid size-8 place-items-center rounded-lg text-ink-muted hover:bg-panel-hover hover:text-ink"
             onClick={onStar}
           >
-            <Star className={cn('size-4', starred && 'fill-warn text-warn')} strokeWidth={1.75} />
+            <Star className={cn('size-[19px]', starred && 'fill-warn text-warn')} strokeWidth={1.5} />
           </button>
         )}
       </div>
+      <p className="mt-2.5 truncate text-[14px] text-ink-muted" title={alias?.note}>
+        {description}
+        {!description.includes(venueLabel(venue)) && `, ${venueLabel(venue)}`}
+      </p>
 
-      <div className="mt-3 flex items-baseline gap-2">
-        <span data-testid="inspector-price" className="tnum text-[28px] leading-none font-medium tracking-tight text-ink">
-          {formatQuote(price)}
-        </span>
-        <span className={cn('tnum text-[13px] font-medium', toneOf(quote.change))}>
-          {formatChange(quote.change, quote.price)} {formatChangePct(quote.changePct)}
+      <div className="mt-4 flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
+        <PriceText testId="inspector-price" price={price} of={instrument} className="text-[34px] leading-none font-semibold tracking-tight text-ink" />
+        <span className={cn('tnum text-[17px] font-medium whitespace-nowrap', toneOf(quote.change))} title="Change over 24 hours">
+          {formatChange(quote.change, quote.price)} <span className="ml-1">{formatChangePct(quote.changePct)}</span>
         </span>
       </div>
-      <div className="mt-1 flex items-center gap-1.5 text-[11px] text-ink-faint">
-        <span className={cn('size-1.5 rounded-full', streaming ? 'bg-up' : 'bg-ink-faint')} />
-        {streaming ? 'Streaming' : summary === null ? 'No bars loaded' : `Last bar ${new Date(summary.lastMs).toISOString().slice(0, 16).replace('T', ' ')} UTC`}
-        <span className="ml-auto">24 h change</span>
+      <div className={cn('mt-2 flex items-center gap-2 text-[14px]', streaming ? 'text-up' : 'text-ink-muted')}>
+        <span className={cn('size-2 rounded-full', streaming ? 'bg-up' : 'bg-ink-faint')} />
+        {streaming ? 'Live' : summary === null ? 'No saved bars' : `Last bar ${new Date(summary.lastMs).toISOString().slice(0, 16).replace('T', ' ')} UTC`}
       </div>
 
       {book !== null && (
-        <div data-testid="inspector-book" className="tnum mt-3 grid grid-cols-[1fr_auto_1fr] items-center gap-1.5 text-[12px]">
-          <span className="text-up">
-            <span className="text-[11px] text-ink-faint">Bid </span>
+        <div data-testid="inspector-book" className="tnum mt-3 flex flex-wrap gap-2 text-[14px]">
+          <span className="rounded-full bg-mark/20 px-2.5 py-0.5 text-mark" title="Best bid × size">
             {formatQuote(book.bid)}
+            {book.bidSize !== null && `×${compactNumber(book.bidSize)}`}
           </span>
-          <span className="text-[11px] text-ink-faint">{spread === null ? '' : formatSpread(spread)}</span>
-          <span className="text-right text-down">
-            <span className="text-[11px] text-ink-faint">Ask </span>
+          <span className="rounded-full bg-down/20 px-2.5 py-0.5 text-down" title="Best ask × size">
             {formatQuote(book.ask)}
+            {book.askSize !== null && `×${compactNumber(book.askSize)}`}
           </span>
         </div>
       )}
@@ -139,8 +132,8 @@ export function SymbolInspector({ instrument, daily, chart, best, streaming, sta
       )}
 
       {hasPerf && (
-        <div data-testid="inspector-performance" className="mt-3">
-          <div className="mb-1.5 text-[11px] text-ink-faint">Performance</div>
+        <div data-testid="inspector-performance" className="mt-5">
+          <div className="mb-2 text-[15px] font-medium text-ink">Performance</div>
           <div className="tnum grid grid-cols-3 gap-1">
             {PERFORMANCE_PERIODS.map((period) => {
               const v = perf[period];
@@ -155,8 +148,8 @@ export function SymbolInspector({ instrument, daily, chart, best, streaming, sta
                     v === null ? 'text-ink-faint' : v > 0 ? 'text-up' : v < 0 ? 'text-down' : 'text-ink-muted',
                   )}
                 >
-                  <span className="text-[12px] font-medium">{v === null ? '—' : formatChangePct(v * 100)}</span>
-                  <span className="text-[10px] text-ink-faint">{period}</span>
+                  <span className="text-[13px] font-medium">{v === null ? '—' : formatChangePct(v * 100)}</span>
+                  <span className="text-[11px] text-ink-faint">{period}</span>
                 </div>
               );
             })}
@@ -166,7 +159,7 @@ export function SymbolInspector({ instrument, daily, chart, best, streaming, sta
 
       {chart?.[0] !== undefined && <Technicals bars={chart} timeframe={chart[0].timeframe} />}
 
-      <dl className="tnum mt-3 grid grid-cols-2 gap-x-4 text-[12px]">
+      <dl className="tnum mt-4 text-[14px]">
         <Stat label="Volume 24h" value={market?.volumeUsd != null ? formatUsd(market.volumeUsd) : day !== null && day.traded > 0 ? compactNumber(day.traded) : '—'} />
         {market?.funding != null && <Stat label="Funding / h" value={formatPct(market.funding * 100, 4)} />}
         {market?.openInterestUsd != null && <Stat label="Open interest" value={formatUsd(market.openInterestUsd)} />}
@@ -181,7 +174,7 @@ export function SymbolInspector({ instrument, daily, chart, best, streaming, sta
 function Stat({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex items-baseline justify-between gap-2 py-1">
-      <dt className="whitespace-nowrap text-ink-faint">{label}</dt>
+      <dt className="whitespace-nowrap text-ink-muted">{label}</dt>
       <dd className="truncate text-ink" title={value}>
         {value}
       </dd>
@@ -193,15 +186,15 @@ function Stat({ label, value }: { label: string; value: string }) {
 function RangeBar({ testId, label, low, high, value }: { testId: string; label: string; low: number; high: number; value: number | null }) {
   const at = value === null || high === low ? 0.5 : Math.min(1, Math.max(0, (value - low) / (high - low)));
   return (
-    <div data-testid={testId} className="mt-3">
-      <div className="mb-1 flex justify-between text-[11px] text-ink-faint">
+    <div data-testid={testId} className="mt-4">
+      <div className="mb-1.5 flex justify-between text-[13px] text-ink-muted">
         <span>{label}</span>
       </div>
       <div className="relative h-1 rounded-full bg-edge-strong">
         <div className="absolute inset-y-0 left-0 rounded-full bg-ink-faint" style={{ width: `${at * 100}%` }} />
         <span className="absolute top-1/2 h-2.5 w-[3px] -translate-x-1/2 -translate-y-1/2 rounded-sm bg-ink shadow-[0_0_0_2px_var(--color-panel)]" style={{ left: `${at * 100}%` }} />
       </div>
-      <div className="tnum mt-1 flex justify-between text-[11.5px] text-ink-muted">
+      <div className="tnum mt-1 flex justify-between text-[12.5px] text-ink-muted">
         <span>{formatQuote(low)}</span>
         <span>{formatQuote(high)}</span>
       </div>

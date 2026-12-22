@@ -48,7 +48,7 @@ export function ObjectsPanel(p: ObjectsPanelProps) {
             role="tab"
             data-testid={`objects-tab-${t.id}`}
             aria-selected={tab === t.id}
-            className="h-7 flex-1 rounded-md text-[13px] text-ink-muted hover:text-ink aria-selected:bg-edge-strong aria-selected:text-ink"
+            className="h-7 flex-1 rounded-md text-[14px] text-ink-muted hover:text-ink aria-selected:bg-edge-strong aria-selected:text-ink"
             onClick={() => setTab(t.id)}
           >
             {t.label}
@@ -60,10 +60,10 @@ export function ObjectsPanel(p: ObjectsPanelProps) {
   );
 }
 
-const ROW = 'group flex h-8 items-center gap-2 rounded-md px-2 text-[13px] hover:bg-panel-hover';
+const ROW = 'group flex h-8 items-center gap-2 rounded-md px-2 text-[14px] hover:bg-panel-hover';
 
 function Heading({ children }: { children: ReactNode }) {
-  return <h3 className="px-2 pt-3 pb-1 text-[12px] text-ink-faint">{children}</h3>;
+  return <h3 className="px-2 pt-3 pb-1 text-[13px] text-ink-faint">{children}</h3>;
 }
 
 function Act({ icon: Icon, label, on = false, testId, onClick }: { icon: LucideIcon; label: string; on?: boolean; testId: string; onClick: () => void }) {
@@ -85,7 +85,7 @@ function Act({ icon: Icon, label, on = false, testId, onClick }: { icon: LucideI
 }
 
 function Objects({ instrument, indicators, drawings, selected, onIndicator, onDrawing, onSymbol }: ObjectsPanelProps) {
-  if (instrument === null) return <p className="px-2 py-6 text-center text-[13px] text-ink-muted">Pick a symbol to see what is on its chart.</p>;
+  if (instrument === null) return <p className="px-2 py-6 text-center text-[14px] text-ink-muted">Pick a symbol to see what is on its chart.</p>;
   return (
     <>
       <button type="button" className={cn(ROW, 'w-full text-left')} onClick={onSymbol}>
@@ -93,7 +93,7 @@ function Objects({ instrument, indicators, drawings, selected, onIndicator, onDr
         <span className="font-medium">{instrument.split('@')[0]}</span>
       </button>
       <Heading>Indicators</Heading>
-      {indicators.length === 0 && <p className="px-2 py-1 text-[12.5px] text-ink-muted">None on this chart</p>}
+      {indicators.length === 0 && <p className="px-2 py-1 text-[13.5px] text-ink-muted">None on this chart</p>}
       {indicators.map((i) => (
         <div key={i.key} data-testid="object-indicator" data-indicator={i.spec.id} data-hidden={i.hidden} className={ROW} onDoubleClick={() => onIndicator(i.key, 'settings')}>
           <span className="size-2 shrink-0 rounded-full" style={{ background: Object.values(i.look.plots)[0]?.color }} />
@@ -106,7 +106,7 @@ function Objects({ instrument, indicators, drawings, selected, onIndicator, onDr
         </div>
       ))}
       <Heading>Drawings</Heading>
-      {drawings.length === 0 && <p className="px-2 py-1 text-[12.5px] text-ink-muted">None on this chart</p>}
+      {drawings.length === 0 && <p className="px-2 py-1 text-[13.5px] text-ink-muted">None on this chart</p>}
       {drawings.toReversed().map((d) => {
         const hidden = d.hidden === true;
         const locked = d.locked === true;
@@ -140,7 +140,7 @@ function Objects({ instrument, indicators, drawings, selected, onIndicator, onDr
 
 function Value({ label, value, color }: { label: string; value: string; color?: string | undefined }) {
   return (
-    <div className="flex min-h-7 items-center gap-3 px-2 text-[12.5px]">
+    <div className="flex min-h-7 items-center gap-3 px-2 text-[13.5px]">
       <dt className="min-w-0 flex-1 truncate text-ink-muted">{label}</dt>
       <dd className="tnum" style={color === undefined ? undefined : { color }}>
         {value}
@@ -153,7 +153,7 @@ function DataWindow({ bars, decimals, timeZone, indicators, hover }: ObjectsPane
   const index = useSyncExternalStore(hover.subscribe, hover.get);
   const at = index !== null && index < bars.length ? index : bars.length - 1;
   const bar = bars[at];
-  if (bar === undefined) return <p className="px-2 py-6 text-center text-[13px] text-ink-muted">No bars on this chart.</p>;
+  if (bar === undefined) return <p className="px-2 py-6 text-center text-[14px] text-ink-muted">No bars on this chart.</p>;
   const price = priceFormatter(decimals);
   const base = bars[at - 1]?.close ?? bar.open;
   const change = bar.close - base;

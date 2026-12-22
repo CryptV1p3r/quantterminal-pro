@@ -16,6 +16,8 @@ export interface NamedLayout {
   name: string;
   savedAt: number;
   saved: SavedWorkspace;
+  /** Kept first on the new tab page. */
+  starred: boolean;
 }
 
 interface StoredLayout {
@@ -24,6 +26,7 @@ interface StoredLayout {
   savedAt: number;
   /** The workspace as JSON text: one value that a merge takes whole, never half of one layout and half of another. */
   workspace: string;
+  starred?: boolean;
 }
 
 export const MAX_NAME = 60;
@@ -37,16 +40,17 @@ function parse(id: string, value: unknown): StoredLayout | null {
   } catch {
     return null;
   }
-  return { id, name: v.name.slice(0, MAX_NAME), savedAt: typeof v.savedAt === 'number' ? v.savedAt : 0, workspace: v.workspace };
+  return { id, name: v.name.slice(0, MAX_NAME), savedAt: typeof v.savedAt === 'number' ? v.savedAt : 0, workspace: v.workspace, starred: v.starred === true };
 }
 
-const store = (l: NamedLayout): StoredLayout => ({ id: l.id, name: l.name, savedAt: l.savedAt, workspace: JSON.stringify(storedForm(l.saved)) });
+const store = (l: NamedLayout): StoredLayout => ({ id: l.id, name: l.name, savedAt: l.savedAt, workspace: JSON.stringify(storedForm(l.saved)), starred: l.starred });
 
 export interface LayoutBook {
   layouts: readonly NamedLayout[];
   /** Saves `saved` as `name`, over the layout of that name when there is one; returns its id. */
   save: (name: string, saved: SavedWorkspace) => string;
   rename: (id: string, name: string) => void;
+  star: (id: string, on: boolean) => void;
   remove: (id: string) => void;
 }
 
@@ -62,7 +66,7 @@ export function useLayoutBook(workspace: OfflineWorkspace | null, loaded: boolea
       select: () => true,
       store,
       parse,
-      materialize: (s) => ({ id: s.id, name: s.name, savedAt: s.savedAt, saved: readWorkspace(JSON.parse(s.workspace)) as SavedWorkspace }),
+      materialize: (s) => ({ id: s.id, name: s.name, savedAt: s.savedAt, saved: readWorkspace(JSON.parse(s.workspace)) as SavedWorkspace, starred: s.starred === true }),
       apply: ({ upsert, remove }) =>
         setLayouts((list) => {
           const incoming = new Map(upsert.map((l) => [l.id, l]));
@@ -91,13 +95,14 @@ export function useLayoutBook(workspace: OfflineWorkspace | null, loaded: boolea
     (raw: string, saved: SavedWorkspace) => {
       const name = raw.trim().slice(0, MAX_NAME);
       const same = latest.current.find((l) => l.name.toLowerCase() === name.toLowerCase());
-      const layout: NamedLayout = { id: same?.id ?? crypto.randomUUID(), name, savedAt: Date.now(), saved };
+      const layout: NamedLayout = { id: same?.id ?? crypto.randomUUID(), name, savedAt: Date.now(), saved, starred: same?.starred ?? false };
       change([...latest.current.filter((l) => l.id !== layout.id), layout]);
       return layout.id;
     },
     [change],
   );
   const rename = useCallback((id: string, name: string) => change(latest.current.map((l) => (l.id === id && name.trim() !== '' ? { ...l, name: name.trim().slice(0, MAX_NAME) } : l))), [change]);
+  const star = useCallback((id: string, on: boolean) => change(latest.current.map((l) => (l.id === id ? { ...l, starred: on } : l))), [change]);
   const remove = useCallback((id: string) => change(latest.current.filter((l) => l.id !== id)), [change]);
-  return useMemo(() => ({ layouts, save, rename, remove }), [layouts, save, rename, remove]);
+  return useMemo(() => ({ layouts, save, rename, star, remove }), [layouts, save, rename, star, remove]);
 }

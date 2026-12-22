@@ -64,8 +64,8 @@ export function FootprintChart({ tape, footprint, delta, profile, showZones, sho
     if (container === null) return undefined;
     const chart = createChart(container, {
       autoSize: true,
-      layout: { background: { type: ColorType.Solid, color: PALETTE.panel }, textColor: PALETTE.muted, fontFamily: CANVAS_SANS, fontSize: 11, attributionLogo: false, panes: { separatorColor: PALETTE.line } },
-      grid: { vertLines: { color: '#17191b' }, horzLines: { color: '#17191b' } },
+      layout: { background: { type: ColorType.Solid, color: PALETTE.panel }, textColor: PALETTE.muted, fontFamily: CANVAS_SANS, fontSize: 12, attributionLogo: false, panes: { separatorColor: PALETTE.line } },
+      grid: { vertLines: { color: PALETTE.grid }, horzLines: { color: PALETTE.grid } },
       timeScale: { timeVisible: true, secondsVisible: true, barSpacing: 64, minBarSpacing: 2 },
       rightPriceScale: { scaleMargins: { top: 0.04, bottom: 0.06 } },
     });
@@ -170,7 +170,7 @@ export function FootprintChart({ tape, footprint, delta, profile, showZones, sho
   return (
     <div className="flex h-full min-h-0 flex-col">
       {shown !== null && (
-        <div data-testid="footprint-legend" className="flex h-6 shrink-0 items-center gap-3 overflow-hidden px-2 text-[11px] whitespace-nowrap tabular-nums text-ink-muted">
+        <div data-testid="footprint-legend" className="flex h-6 shrink-0 items-center gap-3 overflow-hidden px-2 text-[12px] whitespace-nowrap tabular-nums text-ink-muted">
           <span className="text-ink">{new Date(shown.time * 1000).toISOString().slice(11, 19)}</span>
           <span>
             Close <span className="text-ink">{priceFormatter(decimalsOf(footprint?.tick_size ?? 0.01))(shown.close)}</span>

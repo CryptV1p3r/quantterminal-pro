@@ -20,7 +20,7 @@ export function Segments<T extends string>({ label, options, value, onChange, te
           role="radio"
           aria-checked={value === o.id}
           {...(testId === undefined ? {} : { 'data-testid': `${testId}-${o.id}` })}
-          className={cn('h-6 rounded-md px-2 text-[12px] text-ink-muted hover:text-ink', value === o.id && 'bg-edge-strong text-ink')}
+          className={cn('h-6 rounded-md px-2 text-[13px] text-ink-muted hover:text-ink', value === o.id && 'bg-edge-strong text-ink')}
           onClick={() => onChange(o.id)}
         >
           {o.label}

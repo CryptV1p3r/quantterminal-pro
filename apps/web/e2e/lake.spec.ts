@@ -53,6 +53,8 @@ test('keeps loaded bars in the browser across reloads', async ({ page }) => {
 });
 
 test('reads only the saved bars that a chart or panel shows', async ({ page }) => {
+  // Without the venues' lists the heatmap shows what the lake holds and nothing else.
+  for (const host of ['https://data-api.binance.vision/**', 'https://api.hyperliquid.xyz/**']) await page.route(host, (route) => route.abort('internetdisconnected'));
   await page.goto('/');
   await lakeReady(page);
   const named = (symbol: string, count: number, scale: number) =>
@@ -72,8 +74,10 @@ test('reads only the saved bars that a chart or panel shows', async ({ page }) =
   const priced = (price: number) => price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   await expect(row('NQZ6@cme')).toContainText(priced(nq.at(-1)!.close));
   await expect(row('YMZ6@cme')).toContainText(priced(ym.at(-1)!.close));
-  await openPanel(page, 'heatmap');
-  await expect(page.getByTestId('heatmap-tile')).toHaveCount(3);
+  await page.getByTestId('panel-heatmap').click();
+  await page.getByTestId('heatmap-kind').click();
+  await page.getByTestId('heatmap-kind-mine').click();
+  await expect(page.getByTestId('heatmap-page')).toHaveAttribute('data-tiles', '3');
   await expect(status).toHaveAttribute('data-loaded-bars', '120');
 
   // Another symbol reads its bars; the first stays in memory for the way back.

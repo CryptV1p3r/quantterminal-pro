@@ -181,12 +181,12 @@ export function ChartLegend({ info, rows, settings, onAction, onMenu, children, 
           ref={rootRef}
           data-testid="chart-legend"
           data-tone="flat"
-          className="group/legend pointer-events-none absolute top-2.5 left-3 flex max-w-[calc(100%-7.5rem)] flex-col gap-0.5 text-[12px] leading-[18px] select-none"
+          className="group/legend pointer-events-none absolute top-2.5 left-3 flex max-w-[calc(100%-7.5rem)] flex-col gap-0.5 text-[13px] leading-[18px] select-none"
         >
           <div className="flex min-w-0 flex-wrap items-center gap-x-2">
             <span className={cn('flex items-center gap-1.5 font-medium text-ink', !settings.legendTitle && 'hidden')} title={info.title ?? undefined}>
               <PairMark instrument={`${info.symbol}@${info.venue}`} size={18} className="mr-0.5" />
-              <span data-testid="legend-symbol" className="text-[13px] font-semibold">
+              <span data-testid="legend-symbol" className="text-[14px] font-semibold">
                 {info.symbol}
               </span>
               {info.timeframe !== null && <span className="text-ink-muted">{info.timeframe}</span>}
@@ -230,7 +230,7 @@ export function ChartLegend({ info, rows, settings, onAction, onMenu, children, 
               data-testid="legend-collapse"
               aria-expanded={!collapsed}
               aria-label={collapsed ? 'Show indicator titles' : 'Hide indicator titles'}
-              className="pointer-events-auto mt-0.5 flex h-[18px] w-fit items-center gap-1 rounded bg-panel-raised/80 px-1 text-[11px] text-ink-muted hover:bg-panel-hover hover:text-ink"
+              className="pointer-events-auto mt-0.5 flex h-[18px] w-fit items-center gap-1 rounded bg-panel-raised/80 px-1 text-[12px] text-ink-muted hover:bg-panel-hover hover:text-ink"
               onClick={() => setCollapsed((c) => !c)}
             >
               {collapsed ? <ChevronDown className="size-3" /> : <ChevronUp className="size-3" />}
@@ -241,7 +241,7 @@ export function ChartLegend({ info, rows, settings, onAction, onMenu, children, 
       </div>
       {rows.map((row) =>
         row.top === null ? null : (
-          <div key={row.key} className="pointer-events-none absolute left-3 z-[2] max-w-[calc(100%-5rem)] text-[12px] leading-[18px] select-none" style={{ top: row.top + 5 }}>
+          <div key={row.key} className="pointer-events-none absolute left-3 z-[2] max-w-[calc(100%-5rem)] text-[13px] leading-[18px] select-none" style={{ top: row.top + 5 }}>
             {line(row)}
           </div>
         ),

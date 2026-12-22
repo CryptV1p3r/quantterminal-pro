@@ -222,7 +222,7 @@ export function ScreenerPanel({ lake, coreReady, alerts, instruments, onSelect }
               {showSql ? 'Hide SQL' : `Show SQL (${plan.tables.join(', ')})`}
             </button>
             {showSql && (
-              <pre data-testid="screener-sql" className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap rounded bg-panel p-2 font-mono text-[11px] text-ink-muted">
+              <pre data-testid="screener-sql" className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap rounded bg-panel p-2 font-mono text-[13px] text-ink-muted">
                 {plan.sql}
               </pre>
             )}
@@ -244,7 +244,7 @@ export function ScreenerPanel({ lake, coreReady, alerts, instruments, onSelect }
           {run !== null && run.rows.length > 0 && (
             <table data-testid="screener-results" className="w-full border-collapse text-right tabular-nums">
               <thead className="sticky top-0 z-10 bg-panel-raised text-ink-muted">
-                <tr className="text-[10.5px] text-ink-faint">
+                <tr className="text-[12px] text-ink-faint">
                   <th colSpan={4} className="border-b border-panel-edge px-2 pt-1 pb-0.5 text-left font-medium">
                     Instrument
                   </th>

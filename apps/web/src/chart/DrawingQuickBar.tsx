@@ -33,7 +33,7 @@ export function DrawingQuickBar({ drawing, locked, onEdit, onChange, onSettings,
       className="absolute top-9 right-20 z-[3] flex items-center gap-0.5 rounded-lg bg-panel-raised p-0.5 shadow-lg shadow-black/40 @[860px]:top-2"
       onPointerDown={(e) => e.stopPropagation()}
     >
-      <span className="hidden px-2 text-[12px] text-ink-muted @[620px]:block">{DRAWING_LABELS[drawing.kind]}</span>
+      <span className="hidden px-2 text-[13px] text-ink-muted @[620px]:block">{DRAWING_LABELS[drawing.kind]}</span>
       {onChange !== undefined && (
         <>
           <ColorField

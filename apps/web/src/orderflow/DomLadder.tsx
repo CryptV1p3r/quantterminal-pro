@@ -79,7 +79,7 @@ export function DomLadder({ snapshots, trades, icebergs, absorptions, tickSize, 
 
   const onWheel = (event: WheelEvent) => setOffset((o) => o + (event.deltaY < 0 ? 2 : -2));
   return (
-    <div className="flex h-full min-h-0 flex-col gap-1.5 text-[12px]">
+    <div className="flex h-full min-h-0 flex-col gap-1.5 text-[13px]">
       <div className="flex h-7 items-center gap-1">
         <button
           type="button"

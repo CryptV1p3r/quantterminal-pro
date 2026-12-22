@@ -60,7 +60,7 @@ export function TradeList({ trades, bars, name, onShow }: TradeListProps) {
         <button
           type="button"
           data-testid="tester-trades-csv"
-          className="flex h-7 items-center gap-1.5 rounded-lg bg-panel-raised px-2.5 text-[12px] text-ink hover:bg-panel-hover"
+          className="flex h-7 items-center gap-1.5 rounded-lg bg-panel-raised px-2.5 text-[13px] text-ink hover:bg-panel-hover"
           onClick={() => downloadFile(new TextEncoder().encode(tradesCsv(rows)), `${name}_trades.csv`, 'text/csv')}
         >
           <Download className="size-3.5" />
@@ -106,11 +106,11 @@ export function TradeList({ trades, bars, name, onShow }: TradeListProps) {
               </td>
               <td className="py-1 pr-2 whitespace-nowrap">
                 {formatNumber(t.entry_price)}
-                <span className="block text-[11px] text-ink-faint">{formatTime(t.entry_ts)}</span>
+                <span className="block text-[13px] text-ink-faint">{formatTime(t.entry_ts)}</span>
               </td>
               <td className="py-1 pr-2 whitespace-nowrap">
                 {formatNumber(t.exit_price)}
-                <span className="block text-[11px] text-ink-faint">{formatTime(t.exit_ts)}</span>
+                <span className="block text-[13px] text-ink-faint">{formatTime(t.exit_ts)}</span>
               </td>
               <td className={cn('py-1 pr-2', t.pnl >= 0 ? 'text-up' : 'text-down')}>{formatNumber(t.pnl)}</td>
               <td className={cn('py-1 pr-2', t.pnl >= 0 ? 'text-up' : 'text-down')}>{formatPercent(t.return_on_equity, 2, true)}</td>
@@ -124,7 +124,7 @@ export function TradeList({ trades, bars, name, onShow }: TradeListProps) {
         </tbody>
       </table>
       {sorted.length > count && (
-        <button type="button" className="h-7 self-center rounded-lg bg-panel-raised px-3 text-[12px] hover:bg-panel-hover" onClick={() => setCount(count + PAGE)}>
+        <button type="button" className="h-7 self-center rounded-lg bg-panel-raised px-3 text-[13px] hover:bg-panel-hover" onClick={() => setCount(count + PAGE)}>
           Show {Math.min(PAGE, sorted.length - count)} more of {formatNumber(sorted.length, 0)}
         </button>
       )}

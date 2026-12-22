@@ -244,7 +244,7 @@ export function OrderFlowPanel({ lake, coreReady, onWritten, live = null, connec
   const problem = error ?? analysis.error ?? book.error;
   const hasBook = showingLive || (tape?.book.tsMs.length ?? 0) > 0;
   return (
-    <div data-testid="orderflow-panel" className="flex h-full min-h-0 flex-col gap-2 px-3 pb-3 text-[12px]">
+    <div data-testid="orderflow-panel" className="flex h-full min-h-0 flex-col gap-2 px-3 pb-3 text-[13px]">
       <div className="flex flex-wrap items-center gap-1.5">
         <select data-testid="orderflow-market" aria-label="Market" className="field max-w-[16rem] font-medium" value={market} onChange={(e) => setMarket(e.target.value)}>
           {liveValue !== null && <option value={liveValue}>{live?.market.split('@')[0]} on {venueLabel(live?.market.split('@')[1] ?? '')}, live</option>}
@@ -377,7 +377,7 @@ export function OrderFlowPanel({ lake, coreReady, onWritten, live = null, connec
         )}
       </div>
       {(shown !== null || note !== null || problem !== null) && (
-        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px]">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px]">
           {shown !== null && (
             <span data-testid="orderflow-summary" className="tnum text-ink-faint">
               {shown.tape.trades.tsMs.length} trades → {shown.fp.bars.length} bars, {shown.fp.zones.length} stacked zones, {shown.ice.length} icebergs, {shown.absorbed.length} absorptions in {shown.ms.toFixed(1)} ms

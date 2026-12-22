@@ -69,7 +69,7 @@ export function MarketBrowser({ venue: initialVenue, current, favorites, onToggl
         data-testid="market-browser"
         role="dialog"
         aria-label="Live markets"
-        className="flex max-h-[80vh] w-[56rem] max-w-[95vw] flex-col overflow-hidden rounded-xl bg-panel text-[13px] shadow-2xl ring-1 ring-edge-strong"
+        className="flex max-h-[80vh] w-[56rem] max-w-[95vw] flex-col overflow-hidden rounded-xl bg-panel text-[14px] shadow-2xl ring-1 ring-edge-strong"
         onPointerDown={(e) => e.stopPropagation()}
       >
         <div className="flex items-center gap-1.5 px-3 pt-3">

@@ -9,7 +9,7 @@ import { useState } from 'react';
 import { cn } from '../ui/cn.ts';
 import { useOms } from './session.tsx';
 
-const FIELD = 'h-8 w-full rounded-md border border-edge-strong bg-canvas px-2 text-[13px] text-ink placeholder:text-ink-faint focus:outline-none';
+const FIELD = 'h-8 w-full rounded-md border border-edge-strong bg-canvas px-2 text-[14px] text-ink placeholder:text-ink-faint focus:outline-none';
 
 export function OmsSignInForm({ onSignedIn, className }: { onSignedIn?: () => void; className?: string }) {
   const { session } = useOms();
@@ -28,7 +28,7 @@ export function OmsSignInForm({ onSignedIn, className }: { onSignedIn?: () => vo
         });
       }}
     >
-      <label className="flex flex-col gap-1 text-[12px] text-ink-muted">
+      <label className="flex flex-col gap-1 text-[13px] text-ink-muted">
         Address
         <input
           aria-label="OMS URL"
@@ -40,7 +40,7 @@ export function OmsSignInForm({ onSignedIn, className }: { onSignedIn?: () => vo
           onChange={(e) => setUrl(e.target.value)}
         />
       </label>
-      <label className="flex flex-col gap-1 text-[12px] text-ink-muted">
+      <label className="flex flex-col gap-1 text-[13px] text-ink-muted">
         Token
         <input
           aria-label="OMS token"
@@ -53,11 +53,11 @@ export function OmsSignInForm({ onSignedIn, className }: { onSignedIn?: () => vo
           onChange={(e) => setToken(e.target.value)}
         />
       </label>
-      <p className="text-[11px] leading-snug text-ink-faint">
+      <p className="text-[12px] leading-snug text-ink-faint">
         The launcher writes it to <span className="font-mono text-ink-muted">~/.quantterminal/oms.token</span>. It stays in this tab&apos;s memory and is never saved.
       </p>
       {session.error !== null && (
-        <p data-testid="oms-error" role="alert" className="text-[12px] text-down">
+        <p data-testid="oms-error" role="alert" className="text-[13px] text-down">
           {session.error}
         </p>
       )}
@@ -65,7 +65,7 @@ export function OmsSignInForm({ onSignedIn, className }: { onSignedIn?: () => vo
         type="submit"
         data-testid="oms-sign-in"
         disabled={busy || url.trim() === '' || token.trim() === ''}
-        className="flex h-8 items-center justify-center gap-2 rounded-md bg-accent text-[13px] font-semibold text-canvas hover:bg-accent-strong disabled:opacity-40"
+        className="flex h-8 items-center justify-center gap-2 rounded-md bg-accent text-[14px] font-semibold text-canvas hover:bg-accent-strong disabled:opacity-40"
       >
         {busy && <LoaderCircle className="size-3.5 animate-spin" />}
         {busy ? 'Signing in' : 'Sign in'}

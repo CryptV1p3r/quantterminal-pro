@@ -46,7 +46,8 @@ import { ChartLegend, type LegendAction, type LegendHandle, type LegendInfo, typ
 import { DrawingQuickBar } from './DrawingQuickBar.tsx';
 import type { ChartHandle, PaneMenu } from './handle.ts';
 import { DisplaySeries, candleColors, usesCandles } from './mainSeries.ts';
-import { ScaleLabels, countdownText } from './scaleLabels.ts';
+import { offsetAfterResize } from './resize.ts';
+import { SCALE_FONT_PX, ScaleLabels, countdownText } from './scaleLabels.ts';
 import { DEFAULT_CHART_SETTINGS, type ChartSettings } from './settings.ts';
 import { axisTimeLabel, zonedFormatters } from './timeFormat.ts';
 import { NORMAL_SCALE, isPriceDriven, type ChartType, type PriceScale, type ScaleMode } from './types.ts';
@@ -68,7 +69,7 @@ import { alpha, CANVAS_SANS, PALETTE, SERIES_COLORS } from '../ui/palette.ts';
 
 const COLORS = {
   text: PALETTE.muted,
-  grid: '#17191b',
+  grid: PALETTE.grid,
   edge: PALETTE.line,
   crosshair: PALETTE.faint,
   crosshairLabel: PALETTE.edge,
@@ -574,7 +575,7 @@ export function ChartPane({
         background: { type: ColorType.Solid, color: PALETTE.panel },
         textColor: COLORS.text,
         fontFamily: CANVAS_SANS,
-        fontSize: 11,
+        fontSize: SCALE_FONT_PX,
         // The Lightweight Charts attribution is shown in the workstation's About menu instead.
         attributionLogo: false,
         panes: { separatorColor: COLORS.edge, separatorHoverColor: alpha(PALETTE.ink, 0.12), enableResize: true },
@@ -605,6 +606,15 @@ export function ChartPane({
     };
     const labels = new ScaleLabels();
     candles.attachPrimitive(labels);
+    // Free space right of the newest bar is kept in bars, so in a chart made narrower it would push the bars off
+    // screen. It shrinks and grows with the chart instead.
+    let width = chart.timeScale().width();
+    const onWidth = (next: number) => {
+      const offset = offsetAfterResize(chart.timeScale().scrollPosition(), width, next, live.current.settings.marginRight);
+      width = next;
+      if (offset !== null) chart.timeScale().scrollToPosition(offset, false);
+    };
+    chart.timeScale().subscribeSizeChange(onWidth);
     const main = chart.panes()[0];
     if (main === undefined) return undefined;
     handlesRef.current = {
@@ -685,6 +695,7 @@ export function ChartPane({
       chart.unsubscribeDblClick(onDouble);
       chart.unsubscribeCrosshairMove(onCrosshair);
       chart.timeScale().unsubscribeVisibleLogicalRangeChange(onRange);
+      chart.timeScale().unsubscribeSizeChange(onWidth);
       handlesRef.current = null;
       overlayRef.current = { layout: '', series: [], drawn: [] };
       compareRef.current = { layout: '', series: [], drawn: [] };
@@ -1678,7 +1689,7 @@ export function ChartPane({
         onContextMenu={onContextMenu}
       />
       <div ref={cutRef} data-testid="replay-cut" className="pointer-events-none absolute top-0 z-[1] border-l-2 border-mark bg-canvas/65" style={{ visibility: 'hidden' }}>
-        <span className="tnum absolute bottom-2 left-0 rounded bg-mark px-1.5 py-0.5 text-[11.5px] whitespace-nowrap text-canvas" />
+        <span className="tnum absolute bottom-2 left-0 rounded bg-mark px-1.5 py-0.5 text-[12.5px] whitespace-nowrap text-canvas" />
       </div>
       {settings.plusButton && onMenu !== undefined && (
         <button

@@ -29,7 +29,7 @@ interface DataMenuProps {
   alert: boolean;
 }
 
-const ROW = 'flex h-8 w-full cursor-pointer items-center gap-2.5 rounded px-2 text-left text-[13px] text-ink hover:bg-panel-hover [&_svg]:size-4 [&_svg]:text-ink-muted';
+const ROW = 'flex h-8 w-full cursor-pointer items-center gap-2.5 rounded px-2 text-left text-[14px] text-ink hover:bg-panel-hover [&_svg]:size-4 [&_svg]:text-ink-muted';
 
 /**
  * The `⋯` menu: open and import bars, export the active series, pane synchronization, the
@@ -85,11 +85,11 @@ export function DataMenu(props: DataMenuProps) {
           </label>
           <div className="flex items-center gap-2 px-2 py-1">
             <Download className="size-4 text-ink-muted" />
-            <span className="text-[13px]">Export series as</span>
+            <span className="text-[14px]">Export series as</span>
             <select
               data-testid="export-format"
               aria-label="Export format"
-              className="ml-auto h-7 rounded-md bg-panel-raised px-1.5 text-[12px]"
+              className="ml-auto h-7 rounded-md bg-panel-raised px-1.5 text-[13px]"
               value={props.exportFormat}
               onChange={(e) => props.onExportFormat(e.target.value as ExportFormat)}
             >
@@ -102,7 +102,7 @@ export function DataMenu(props: DataMenuProps) {
             <button
               type="button"
               data-testid="export-button"
-              className="h-7 rounded-md bg-ink px-2.5 text-[12px] font-medium text-canvas hover:bg-ink/85 disabled:opacity-40"
+              className="h-7 rounded-md bg-ink px-2.5 text-[13px] font-medium text-canvas hover:bg-ink/85 disabled:opacity-40"
               disabled={!props.canExport}
               onClick={props.onExport}
             >
@@ -120,7 +120,7 @@ export function DataMenu(props: DataMenuProps) {
                 role="switch"
                 aria-pressed={props.sync[key]}
                 aria-checked={props.sync[key]}
-                className="flex h-8 items-center justify-between rounded px-1.5 text-[13px] hover:bg-panel-hover"
+                className="flex h-8 items-center justify-between rounded px-1.5 text-[14px] hover:bg-panel-hover"
                 onClick={() => props.onSync(key, !props.sync[key])}
               >
                 {SYNC_LABELS[key]}
@@ -132,7 +132,7 @@ export function DataMenu(props: DataMenuProps) {
           </div>
         </Section>
         <Section title="Status">
-          <div className="flex flex-col gap-1 px-2 pb-1.5 text-[12px] leading-snug text-ink-muted [&>*]:break-words">{props.status}</div>
+          <div className="flex flex-col gap-1 px-2 pb-1.5 text-[13px] leading-snug text-ink-muted [&>*]:break-words">{props.status}</div>
         </Section>
         <div className="border-t border-panel-edge pt-1">
           <button
@@ -146,7 +146,7 @@ export function DataMenu(props: DataMenuProps) {
           >
             <Command />
             Command palette
-            <kbd className="ml-auto font-sans text-[11px] text-ink-faint">Ctrl K</kbd>
+            <kbd className="ml-auto font-sans text-[12px] text-ink-faint">Ctrl K</kbd>
           </button>
           <button
             type="button"
@@ -159,9 +159,9 @@ export function DataMenu(props: DataMenuProps) {
           >
             <Keyboard />
             Keyboard shortcuts
-            <kbd className="ml-auto font-sans text-[11px] text-ink-faint">Ctrl /</kbd>
+            <kbd className="ml-auto font-sans text-[12px] text-ink-faint">Ctrl /</kbd>
           </button>
-          <div data-testid="about" className="flex items-start gap-2.5 px-2 py-1.5 text-[12px] leading-snug text-ink-muted">
+          <div data-testid="about" className="flex items-start gap-2.5 px-2 py-1.5 text-[13px] leading-snug text-ink-muted">
             <Info className="mt-0.5 size-4 shrink-0" />
             <span>
               QuantTerminal Pro. Charts by{' '}
@@ -184,7 +184,7 @@ export function DataMenu(props: DataMenuProps) {
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section className="border-b border-panel-edge pb-1 last:border-b-0">
-      <h3 className="px-2 pt-2 pb-1 text-[11px] font-medium text-ink-faint">{title}</h3>
+      <h3 className="px-2 pt-2 pb-1 text-[12px] font-medium text-ink-faint">{title}</h3>
       {children}
     </section>
   );

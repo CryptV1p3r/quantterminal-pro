@@ -49,7 +49,7 @@ export function ChartSettingsDialog({ settings, onChange, chartType, synthetic, 
                 type="button"
                 data-testid={`settings-section-${s.id}`}
                 aria-pressed={section === s.id}
-                className="h-8 rounded-md px-2.5 text-left text-[13px] text-ink-muted hover:bg-panel-hover hover:text-ink aria-pressed:bg-edge-strong aria-pressed:text-ink"
+                className="h-8 rounded-md px-2.5 text-left text-[14px] text-ink-muted hover:bg-panel-hover hover:text-ink aria-pressed:bg-edge-strong aria-pressed:text-ink"
                 onClick={() => setSection(s.id)}
               >
                 {s.label}
@@ -81,7 +81,7 @@ export function ChartSettingsDialog({ settings, onChange, chartType, synthetic, 
                     {chartType !== 'line_break' && (
                       <FieldRow label={`${CHART_TYPE_LABELS[chartType]} size`} hint={synthetic.step === null ? 'Chosen from the typical bar' : drawnStep > synthetic.step ? `Too small to draw, shown with ${drawnStep}` : 'In price'}>
                         {synthetic.step !== null && (
-                          <button type="button" className="h-7 rounded-md px-2 text-[12px] text-ink-muted hover:bg-panel-hover hover:text-ink" onClick={() => onSynthetic({ step: null })}>
+                          <button type="button" className="h-7 rounded-md px-2 text-[13px] text-ink-muted hover:bg-panel-hover hover:text-ink" onClick={() => onSynthetic({ step: null })}>
                             Automatic
                           </button>
                         )}
@@ -150,14 +150,14 @@ export function ChartSettingsDialog({ settings, onChange, chartType, synthetic, 
           </div>
         </div>
         <div className="flex h-13 shrink-0 items-center gap-2 px-4">
-          <button type="button" data-testid="settings-reset" className="h-8 rounded-md px-2.5 text-[13px] text-ink-muted hover:bg-panel-hover hover:text-ink" onClick={() => onChange(DEFAULT_CHART_SETTINGS)}>
+          <button type="button" data-testid="settings-reset" className="h-8 rounded-md px-2.5 text-[14px] text-ink-muted hover:bg-panel-hover hover:text-ink" onClick={() => onChange(DEFAULT_CHART_SETTINGS)}>
             Defaults
           </button>
           <div className="flex-1" />
           <button
             type="button"
             data-testid="settings-cancel"
-            className="h-8 rounded-md bg-panel-hover px-3 text-[13px] hover:bg-edge-strong"
+            className="h-8 rounded-md bg-panel-hover px-3 text-[14px] hover:bg-edge-strong"
             onClick={() => {
               onChange(before.settings);
               if (JSON.stringify(before.synthetic) !== JSON.stringify(synthetic)) onSynthetic(before.synthetic);
@@ -166,7 +166,7 @@ export function ChartSettingsDialog({ settings, onChange, chartType, synthetic, 
           >
             Cancel
           </button>
-          <button type="button" data-testid="settings-done" className="h-8 rounded-md bg-ink px-3.5 text-[13px] font-medium text-canvas hover:bg-accent-strong" onClick={onClose}>
+          <button type="button" data-testid="settings-done" className="h-8 rounded-md bg-ink px-3.5 text-[14px] font-medium text-canvas hover:bg-accent-strong" onClick={onClose}>
             Done
           </button>
         </div>

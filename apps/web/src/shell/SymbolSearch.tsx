@@ -128,7 +128,7 @@ export function SymbolSearch({ open, onOpenChange, initial = '', lake, current, 
             // The dialog opens to type a symbol.
             autoFocus
             placeholder="Symbol, base asset, or ES, NQ, S&P 500"
-            className="h-11 flex-1 bg-transparent text-[15px] text-ink outline-none placeholder:text-ink-faint"
+            className="h-11 flex-1 bg-transparent text-[16px] text-ink outline-none! placeholder:text-ink-faint"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
@@ -152,20 +152,20 @@ export function SymbolSearch({ open, onOpenChange, initial = '', lake, current, 
               type="button"
               data-testid={`symbol-source-${s.id}`}
               aria-pressed={source === s.id}
-              className="h-7 rounded-md px-2.5 text-[12px] text-ink-muted hover:bg-panel-hover hover:text-ink aria-pressed:bg-edge-strong aria-pressed:text-ink"
+              className="h-7 rounded-md px-2.5 text-[13px] text-ink-muted hover:bg-panel-hover hover:text-ink aria-pressed:bg-edge-strong aria-pressed:text-ink"
               onClick={() => setSource(s.id)}
             >
               {s.label}
             </button>
           ))}
-          <span data-testid="symbol-count" data-total={rows.length} className="ml-auto text-[11px] text-ink-faint">
+          <span data-testid="symbol-count" data-total={rows.length} className="ml-auto text-[12px] text-ink-faint">
             {rows.length.toLocaleString('en-US')} shown
           </span>
         </div>
         <div ref={listRef} role="listbox" aria-label="Symbols" className="max-h-[min(52vh,520px)] min-h-40 overflow-y-auto py-1">
-          {loading && <p className="px-4 py-6 text-center text-[13px] text-ink-muted">Loading market lists…</p>}
+          {loading && <p className="px-4 py-6 text-center text-[14px] text-ink-muted">Loading market lists…</p>}
           {!loading && rows.length === 0 && (
-            <p className="px-4 py-6 text-center text-[13px] text-ink-muted">{error !== null ? `No markets: ${error}` : 'Nothing matches. Try the base asset, such as BTC.'}</p>
+            <p className="px-4 py-6 text-center text-[14px] text-ink-muted">{error !== null ? `No markets: ${error}` : 'Nothing matches. Try the base asset, such as BTC.'}</p>
           )}
           {rows.map((row, i) => (
             <div
@@ -180,18 +180,18 @@ export function SymbolSearch({ open, onOpenChange, initial = '', lake, current, 
               onClick={() => pick(row)}
             >
               <PairMark instrument={row.instrument} size={24} />
-              <span className="w-32 shrink-0 truncate text-[13px] font-semibold text-ink">{row.symbol}</span>
+              <span className="w-32 shrink-0 truncate text-[14px] font-semibold text-ink">{row.symbol}</span>
               <span className="flex min-w-0 flex-1 items-center gap-2">
                 {row.lake !== null && (
                   <Tip label={`In the lake: ${row.lake.join(', ')}`}>
-                    <span data-testid="symbol-lake-chip" className="shrink-0 rounded bg-edge-strong px-1.5 py-0.5 text-[10.5px] leading-none text-ink-muted">
+                    <span data-testid="symbol-lake-chip" className="shrink-0 rounded bg-edge-strong px-1.5 py-0.5 text-[11.5px] leading-none text-ink-muted">
                       Saved
                     </span>
                   </Tip>
                 )}
-                <span className={cn('min-w-0 truncate text-[12px]', row.lake !== null && row.market === null ? 'tnum text-ink-faint' : 'text-ink-muted')}>{row.description}</span>
+                <span className={cn('min-w-0 truncate text-[13px]', row.lake !== null && row.market === null ? 'tnum text-ink-faint' : 'text-ink-muted')}>{row.description}</span>
               </span>
-              <span className="tnum flex w-40 shrink-0 items-baseline justify-end gap-2 text-[12px]">
+              <span className="tnum flex w-40 shrink-0 items-baseline justify-end gap-2 text-[13px]">
                 {row.market === null ? (
                   <span className="text-ink-faint">—</span>
                 ) : (
@@ -201,16 +201,16 @@ export function SymbolSearch({ open, onOpenChange, initial = '', lake, current, 
                   </>
                 )}
               </span>
-              <span className="w-24 shrink-0 text-right text-[11px] text-ink-muted">{venueLabel(row.venue)}</span>
+              <span className="w-24 shrink-0 text-right text-[12px] text-ink-muted">{venueLabel(row.venue)}</span>
             </div>
           ))}
         </div>
-        <div className="flex items-center justify-between border-t border-panel-edge px-4 py-2 text-[11px] text-ink-faint">
+        <div className="flex items-center justify-between border-t border-panel-edge px-4 py-2 text-[12px] text-ink-faint">
           <span>Enter charts the highlighted symbol; a live market turns Live on.</span>
           <button
             type="button"
             data-testid="symbol-browse"
-            className="flex items-center gap-1.5 rounded px-2 py-1 text-[12px] text-ink-muted hover:bg-panel-hover hover:text-ink"
+            className="flex items-center gap-1.5 rounded px-2 py-1 text-[13px] text-ink-muted hover:bg-panel-hover hover:text-ink"
             onClick={() => {
               onOpenChange(false);
               onBrowse();

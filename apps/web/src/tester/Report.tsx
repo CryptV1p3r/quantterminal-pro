@@ -15,7 +15,7 @@ function Section({ title, actions, children }: { title: string; actions?: ReactN
   return (
     <section className="flex flex-col gap-2.5">
       <header className="flex min-h-7 flex-wrap items-center gap-2">
-        <h3 className="mr-auto text-[13px] font-medium">{title}</h3>
+        <h3 className="mr-auto text-[14px] font-medium">{title}</h3>
         {actions}
       </header>
       {children}
@@ -26,11 +26,11 @@ function Section({ title, actions, children }: { title: string; actions?: ReactN
 function Tile({ label, value, detail, className, testId }: { label: string; value: string; detail: string; className?: string | undefined; testId?: string }) {
   return (
     <div className="flex flex-col gap-0.5 rounded-lg bg-panel-raised px-3 py-2">
-      <span className="text-[12px] text-ink-muted">{label}</span>
-      <span data-testid={testId} className={cn('tnum text-[17px] leading-tight font-medium', className)}>
+      <span className="text-[13px] text-ink-muted">{label}</span>
+      <span data-testid={testId} className={cn('tnum text-[18px] leading-tight font-medium', className)}>
         {value}
       </span>
-      <span className="tnum text-[12px] text-ink-muted">{detail}</span>
+      <span className="tnum text-[13px] text-ink-muted">{detail}</span>
     </div>
   );
 }
@@ -69,13 +69,13 @@ function PeriodBars({ rows }: { rows: readonly PeriodResult[] }) {
                 <span className="relative flex-1">{bar(r.pnl, r.pnl >= 0 ? 'bg-up' : 'bg-down')}</span>
                 {r.hold !== null && <span className="relative flex-1">{bar(r.hold, 'bg-ink-faint')}</span>}
               </div>
-              <span className="truncate text-center text-[11px] text-ink-faint">{r.label.replace(/ 20(\d\d)$/, " '$1")}</span>
+              <span className="truncate text-center text-[13px] text-ink-faint">{r.label.replace(/ 20(\d\d)$/, " '$1")}</span>
             </div>
           ))}
         </div>
       </div>
       {row !== undefined && (
-        <p data-testid="tester-period-detail" className="tnum flex flex-wrap gap-x-4 gap-y-1 text-[12px] text-ink-muted">
+        <p data-testid="tester-period-detail" className="tnum flex flex-wrap gap-x-4 gap-y-1 text-[13px] text-ink-muted">
           <span className="text-ink">{row.label}</span>
           <span>
             Strategy{' '}
@@ -129,7 +129,7 @@ function ReturnChart({ bins }: { bins: readonly ReturnBin[] }) {
           />
         ))}
       </div>
-      <div className="tnum relative h-4 text-[11px] text-ink-faint">
+      <div className="tnum relative h-4 text-[13px] text-ink-faint">
         <span className="absolute left-0">{first.from < 0 ? formatPercent(first.from, digits) : '0%'}</span>
         {zero > 15 && zero < 85 && (
           <span className="absolute -translate-x-1/2" style={{ left: `${zero}%` }}>
@@ -198,7 +198,7 @@ export function Report({ result, bars, initial }: ReportProps) {
                 type="button"
                 data-testid="tester-hold"
                 aria-pressed={compare}
-                className={cn('h-7 rounded-lg px-2.5 text-[12px]', compare ? 'bg-edge-strong text-ink' : 'bg-panel-raised text-ink-muted hover:text-ink')}
+                className={cn('h-7 rounded-lg px-2.5 text-[13px]', compare ? 'bg-edge-strong text-ink' : 'bg-panel-raised text-ink-muted hover:text-ink')}
                 onClick={() => setCompare(!compare)}
               >
                 Buy and hold

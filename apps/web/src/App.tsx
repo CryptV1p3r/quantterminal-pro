@@ -27,13 +27,13 @@ import { lakeSeriesOf, type CatalogSeries, type LakeSeries, type StoredSeries } 
 import { loadBars, type LoadResult } from './data/loadBars.ts';
 import { lookFor, rememberLook } from './drawings/defaults.ts';
 import { DRAWING_KINDS, DRAWING_LABELS, TOOL_LABELS, type Drawing } from './drawings/model.ts';
+import { HeatmapPage } from './heatmap/HeatmapPage.tsx';
 import { NO_PANE_INDICATORS, computePaneIndicators } from './indicators/compute.ts';
 import { newInstance } from './indicators/instance.ts';
 import { VISIBLE_PROFILE } from './indicators/visibleProfile.ts';
 import { eventMarkers } from './market/calendar.ts';
 import { CalendarPanel } from './market/CalendarPanel.tsx';
 import { FundamentalsPanel } from './market/FundamentalsPanel.tsx';
-import { HeatmapPanel } from './market/HeatmapPanel.tsx';
 import { SeasonalsPanel } from './market/SeasonalsPanel.tsx';
 import { OrderBook } from './orderflow/OrderBook.tsx';
 import { OrderFlowPanel } from './orderflow/OrderFlowPanel.tsx';
@@ -78,19 +78,25 @@ import { ObjectsPanel } from './shell/ObjectsPanel.tsx';
 import { byDuration } from './shell/QuickDialogs.tsx';
 import { QuoteContext, type QuoteSource } from './shell/quotes.ts';
 import { QuickOrder } from './shell/QuickOrder.tsx';
-import { MODULES, RightDock, type ModuleId } from './shell/RightDock.tsx';
+import { MODULES, ModulePanel, ModuleRail, type ModuleId } from './shell/RightDock.tsx';
 import { SymbolInspector } from './shell/SymbolInspector.tsx';
 import { SymbolSearch } from './shell/SymbolSearch.tsx';
 import { TabStrip } from './shell/TabStrip.tsx';
+import { ModulePage } from './shell/ModulePage.tsx';
+import { NewTabPage } from './shell/NewTabPage.tsx';
+import { PAGES, pageTitle, type PageId } from './shell/pages.ts';
+import { useTabs } from './shell/useTabs.ts';
 import { AccountMenu } from './shell/AccountMenu.tsx';
 import { TopToolbar } from './shell/TopToolbar.tsx';
-import { useShortcuts } from './shell/useShortcuts.ts';
+import { useShortcuts, withoutChart, type ShortcutActions } from './shell/useShortcuts.ts';
 import { Watchlist, describe } from './shell/Watchlist.tsx';
+import { WatchPanel } from './shell/WatchPanel.tsx';
 import { SocialPanel } from './social/SocialPanel.tsx';
 import { EMPTY_ACTION, EmptyState as PanelEmpty } from './ui/EmptyState.tsx';
 import { MarketplacePanel } from './marketplace/MarketplacePanel.tsx';
 import { StrategyTester } from './tester/StrategyTester.tsx';
 import { TradePanel, type TicketDraft } from './trade/TradePanel.tsx';
+import { cn } from './ui/cn.ts';
 import { TooltipProvider } from './ui/primitives.tsx';
 import { SeriesCatalog } from './workspace/catalog.ts';
 import { ChartGrid } from './workspace/ChartGrid.tsx';
@@ -104,6 +110,8 @@ import {
   SYNC_KEYS,
   SYNC_LABELS,
   drawingsForPane,
+  emptyPane,
+  initialWorkspace,
   layoutOf,
   visiblePanes,
   workspaceReducer,
@@ -115,11 +123,9 @@ import { PALETTE } from './ui/palette.ts';
 const EMPTY: LoadResult = { series: [], rejected: [] };
 
 const RIGHT_PANEL_KEY = 'qt.shell.right-panel';
-const TABS_KEY = 'qt.shell.tabs';
 const ZONE_KEY = 'qt.shell.time-zone';
 /** The named layout that is open. */
 const LAYOUT_KEY = 'qt.workspace.layout';
-const MAX_TABS = 12;
 /** How long the workspace rests before it is written to storage. */
 const SAVE_AFTER_MS = 400;
 
@@ -146,15 +152,6 @@ function loadRightPanel(): ModuleId | null {
   const raw = readStored(RIGHT_PANEL_KEY);
   if (raw === '') return null;
   return MODULES.find((m) => m.id === raw)?.id ?? 'watchlist';
-}
-
-function loadTabs(): string[] {
-  try {
-    const raw: unknown = JSON.parse(readStored(TABS_KEY) ?? '[]');
-    return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string' && x.includes('@')).slice(0, MAX_TABS) : [];
-  } catch {
-    return [];
-  }
 }
 
 function loadTimeZone(): string {
@@ -262,7 +259,7 @@ export function App() {
   const [workspace, dispatch] = useReducer(workspaceReducer, undefined, loadWorkspace);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [rightPanel, setRightPanelState] = useState<ModuleId | null>(loadRightPanel);
-  const setRightPanel = useCallback((id: ModuleId | null) => {
+  const showPanel = useCallback((id: ModuleId | null) => {
     setRightPanelState(id);
     try {
       window.localStorage.setItem(RIGHT_PANEL_KEY, id ?? '');
@@ -275,7 +272,6 @@ export function App() {
   const [symbolSearch, setSymbolSearch] = useState<string | null>(null);
   const [indicatorsOpen, setIndicatorsOpen] = useState(false);
   const [browsing, setBrowsing] = useState(false);
-  const [tabs, setTabs] = useState<string[]>(loadTabs);
   const [timeZone, setTimeZone] = useState<string>(loadTimeZone);
   const [ticketDraft, setTicketDraft] = useState<TicketDraft | null>(null);
   const lastShaded = useRef<string[]>([]);
@@ -396,14 +392,36 @@ export function App() {
   // Live series: every visible pane on a live venue, plus the order flow market's book.
   const shownPanes = useMemo(() => visiblePanes(workspace), [workspace.panes, workspace.layoutId]);
   const activeLiveMarket = liveMarketOf(shownPanes[workspace.active]?.instrument);
+
+  // Tabs: symbols, shown on the chart, and pages that take its place. A module is on screen once, as a page or in the side panel.
+  const tabs = useTabs(shownPanes[workspace.active]?.instrument ?? null);
+  const { page, toChart } = tabs;
+  const openPage = useCallback(
+    (id: PageId) => {
+      tabs.openPage(id);
+      if (rightPanel === id) showPanel(null);
+    },
+    [tabs.openPage, rightPanel, showPanel],
+  );
+  const setRightPanel = useCallback(
+    (id: ModuleId | null) => {
+      if (id === 'heatmap') return openPage(id);
+      if (id !== null && id === page) return;
+      showPanel(id);
+      // The new tab page has no side panel.
+      if (id !== null && page === 'home') toChart();
+    },
+    [openPage, showPanel, page, toChart],
+  );
+  const showing = (id: ModuleId) => rightPanel === id || page === id;
   // What the live controls describe: the active chart's market in the timeframe the feed streams for it.
   const activeLiveChart: LiveChart | null =
     activeLiveMarket === null ? null : { ...activeLiveMarket, timeframe: shownPanes[workspace.active]?.timeframe ?? liveSettings.timeframe };
   // The active live market keeps a rolling tape (trades, best bid/ask); its depth streams while the order flow panel is open.
   const tapeMarket = liveSettings.enabled && activeLiveMarket !== null ? `${activeLiveMarket.symbol}@${activeLiveMarket.venue}` : null;
-  const showBook = tapeMarket !== null && (rightPanel === 'orderflow' || rightPanel === 'book');
+  const showBook = tapeMarket !== null && (showing('orderflow') || showing('book'));
   // Only the order flow panel's footprint looks back at saved books.
-  const recordBook = tapeMarket !== null && rightPanel === 'orderflow';
+  const recordBook = tapeMarket !== null && showing('orderflow');
   // Markets with an active price alert stream too, on screen or not.
   const alertMarkets = useMemo(() => [...new Set(priceAlerts.alerts.filter((a) => a.active).map((a) => a.instrument))].sort().join('\n'), [priceAlerts.alerts]);
   const liveWants = useMemo((): LiveWant[] => {
@@ -491,11 +509,11 @@ export function App() {
       want(pane.instrument, pane.timeframe);
       for (const other of pane.compare) want(other, pane.timeframe !== null && seriesCatalog.has(other, pane.timeframe) ? pane.timeframe : null);
     }
-    if (rightPanel === 'watchlist' || rightPanel === 'seasonals') want(activePane?.instrument ?? null, '1d');
-    if (rightPanel === 'risk') for (const instrument of riskInstruments) want(instrument, '1d');
+    if (showing('watchlist') || showing('seasonals')) want(activePane?.instrument ?? null, '1d');
+    if (showing('risk')) for (const instrument of riskInstruments) want(instrument, '1d');
     if (mobile) for (const key of deckKeys) keys.add(key);
     return [...keys].sort();
-  }, [seriesCatalog, panes, activePane?.instrument, liveWants, rightPanel, riskInstruments, mobile, deckKeys]);
+  }, [seriesCatalog, panes, activePane?.instrument, liveWants, rightPanel, page, riskInstruments, mobile, deckKeys]);
   const wantedKey = JSON.stringify(wantedSeries);
   useEffect(() => stored?.want(JSON.parse(wantedKey) as string[]), [stored, wantedKey]);
   const activeStored = seriesCatalog.stored(activePane?.instrument ?? null, activePane?.timeframe ?? null);
@@ -716,8 +734,23 @@ export function App() {
       title: 'Remove all indicators from this chart',
       run: () => dispatch({ type: 'indicators', pane, ids: [] }),
     });
-    return list;
-  }, [workspace.active, workspace.layoutId, workspace.sync, activePane, seriesCatalog, indicatorSpecs, sessionSetup, setRightPanel]);
+    const pages = PAGES.map((id): Command => ({ id: `page/${id}`, group: 'Page', title: id === 'home' ? pageTitle(id) : `${pageTitle(id)} in a tab`, keywords: 'open full tab', run: () => openPage(id) }));
+    // Whatever else a command does, it does to the chart.
+    return [
+      ...list.map((c) =>
+        c.group === 'Panel' && !c.keywords?.includes('dock')
+          ? c
+          : {
+              ...c,
+              run: () => {
+                toChart();
+                c.run();
+              },
+            },
+      ),
+      ...pages,
+    ];
+  }, [workspace.active, workspace.layoutId, workspace.sync, activePane, seriesCatalog, indicatorSpecs, sessionSetup, setRightPanel, openPage, toChart]);
 
   const priceOf = useCallback(
     (symbol: string) => {
@@ -853,14 +886,16 @@ export function App() {
       barsOf: (i) => seriesCatalog.resolve(i, null)?.bars ?? feed.series.find((s) => s.key === liveKeyByInstrument.get(i))?.bars ?? null,
       summaryOf: (i) => seriesCatalog.summary(i, null),
       marketOf: (i) => marketIndex.get(i) ?? null,
+      listedAt: (venue) => (venue === 'binance' ? binanceList.fetchedMs : venue === 'hyperliquid' ? hyperliquidList.fetchedMs : null),
     }),
-    [feed.tap, feed.series, liveKeyByInstrument, seriesCatalog, marketIndex],
+    [feed.tap, feed.series, liveKeyByInstrument, seriesCatalog, marketIndex, binanceList.fetchedMs, hyperliquidList.fetchedMs],
   );
 
   const activeInstrument = activePane?.instrument ?? null;
   /** Charts `instrument` in the active pane; a live market without lake bars (or `live`) switches Live on. */
   const showInstrument = useCallback(
     (instrument: string, live = false) => {
+      toChart(instrument);
       const market = liveMarketOf(instrument);
       if (market !== null && (live || !seriesCatalog.instruments.includes(instrument))) {
         const wanted = activePane?.timeframe ?? liveSettings.timeframe;
@@ -871,22 +906,9 @@ export function App() {
       }
       dispatch({ type: 'series', pane: workspace.active, instrument });
     },
-    [seriesCatalog, activePane?.timeframe, liveSettings.timeframe, workspace.active],
+    [seriesCatalog, activePane?.timeframe, liveSettings.timeframe, workspace.active, toChart],
   );
-
-  useEffect(() => {
-    if (activeInstrument === null) return;
-    setTabs((t) => (t.includes(activeInstrument) ? t : [...t, activeInstrument].slice(-MAX_TABS)));
-  }, [activeInstrument]);
-  useEffect(() => writeStored(TABS_KEY, JSON.stringify(tabs)), [tabs]);
   useEffect(() => writeStored(ZONE_KEY, timeZone), [timeZone]);
-  const closeTab = (instrument: string) => {
-    const at = tabs.indexOf(instrument);
-    const next = tabs.filter((t) => t !== instrument);
-    setTabs(next);
-    const neighbour = next[Math.min(at, next.length - 1)];
-    if (instrument === activeInstrument && neighbour !== undefined) showInstrument(neighbour);
-  };
 
   /** The streaming series a pane's bars come from: its own, or the one its interval is built from. */
   const streamOf = (bars: { key: string; resampledFrom: string | null }): string | null => {
@@ -966,13 +988,24 @@ export function App() {
     notice(`Saved layout ${name}`);
   };
   const saveLayout = () => (openLayout === null ? setDialog({ kind: 'layout-name' }) : saveLayoutAs(openLayout.name));
+  /** One chart of the symbol on screen, saved as `name`. Charts that had no name are kept under one, not dropped. */
+  const newLayout = (name: string) => {
+    if (openLayout === null && (workspace.panes.length > 1 || workspace.panes.some((p) => p.indicators.length > 0))) layoutBook.save('Unnamed charts', savedPart(workspace));
+    const blank = initialWorkspace();
+    const saved = savedPart({ ...blank, settings: workspace.settings, panes: [{ ...emptyPane(0), instrument: activeInstrument, timeframe: activePane?.timeframe ?? null }] });
+    setLayoutName(layoutBook.save(name, saved));
+    dispatch({ type: 'restore', saved });
+    charts.setMaximized(false);
+    toChart();
+  };
   const showLayout = (named: NamedLayout) => {
+    toChart();
     dispatch({ type: 'restore', saved: named.saved });
     setLayoutName(named.id);
     charts.setMaximized(false);
   };
 
-  useShortcuts({
+  const shortcuts: ShortcutActions = {
     ...charts.keys,
     escape: () => {
       replay.setPicking(false);
@@ -991,7 +1024,8 @@ export function App() {
     watchlist: () => setRightPanel(rightPanel === 'watchlist' ? null : 'watchlist'),
     saveLayout,
     fullScreen: () => void (document.fullscreenElement === null ? document.documentElement.requestFullscreen() : document.exitFullscreen()).catch(() => notice('This browser did not allow full screen')),
-  });
+  };
+  useShortcuts(page === null ? shortcuts : withoutChart(shortcuts));
 
   // Price alerts, watched while the page is open.
   useAlertWatch(priceAlerts, quoteSource, (alert, text) => setAlertToast({ text, panel: 'alerts', key: `${alert.id}:${alert.fires}` }));
@@ -1030,6 +1064,16 @@ export function App() {
     return !feed.online || state === 'offline' ? 'offline' : state === 'live' ? 'live' : state === 'reconnecting' ? 'reconnecting' : 'connecting';
   };
 
+  const summaries = useMemo(
+    () =>
+      new Map(
+        seriesCatalog.instruments.flatMap((i) => {
+          const summary = seriesCatalog.summary(i, null);
+          return summary === null ? [] : [[i, summary] as const];
+        }),
+      ),
+    [seriesCatalog],
+  );
   const onActiveChart = useMemo(() => activePane?.indicators.map((x) => x.id) ?? NO_STRINGS, [activePane?.indicators]);
   const compareChoices = useMemo(() => seriesCatalog.instruments.filter((i) => i !== activeInstrument), [seriesCatalog, activeInstrument]);
   const lakeOnly = useMemo(() => seriesCatalog.instruments.filter((i) => !liveSettings.favorites.includes(i)), [seriesCatalog, liveSettings.favorites]);
@@ -1108,440 +1152,510 @@ export function App() {
     </>
   );
 
+  /** The contents of a module, in the side panel or on its own page. */
+  const renderModule = (id: ModuleId): ReactNode => {
+    switch (id) {
+      case 'watchlist':
+        return (
+          <WatchPanel
+            list={
+              <Watchlist
+                favorites={favorites}
+                lake={lakeOnly}
+                active={activeInstrument}
+                onPick={(instrument) => showInstrument(instrument)}
+                onAdd={() => activeInstrument !== null && setLiveSettings((s) => (s.favorites.includes(activeInstrument) ? s : toggleFavorite(s, activeInstrument)))}
+                onRemove={(instrument) => setLiveSettings((s) => toggleFavorite(s, instrument))}
+                onBrowse={() => setBrowsing(true)}
+                canAdd={activeIsLiveMarket && !favorites.includes(activeInstrument ?? '')}
+              />
+            }
+            details={
+              <SymbolInspector
+                instrument={activeInstrument}
+                daily={dailyOfActive}
+                chart={active?.bars ?? null}
+                best={bestOf(activeInstrument)}
+                streaming={activeLiveKey !== null}
+                starred={activeInstrument !== null && favorites.includes(activeInstrument)}
+                onStar={activeIsLiveMarket ? () => activeInstrument !== null && setLiveSettings((s) => toggleFavorite(s, activeInstrument)) : null}
+              />
+            }
+          />
+        );
+      case 'book':
+        return feed.tape !== null ? (
+          <Fill>
+            <OrderBook key={feed.tape.market} source={feed.tape} connected={bookConnected} />
+          </Fill>
+        ) : (
+          <PanelEmpty
+            icon={BookOpen}
+            testId="order-book-empty"
+            className="flex-1"
+            title={liveSettings.enabled ? 'This chart is not a live market' : 'Live data is off'}
+            action={
+              <button type="button" className={EMPTY_ACTION} onClick={liveSettings.enabled ? () => setSymbolSearch('') : toggleLive}>
+                {liveSettings.enabled ? 'Pick a crypto market' : 'Turn on Live'}
+              </button>
+            }
+          >
+            The order book shows the resting bids and asks of a Binance or Hyperliquid market.
+          </PanelEmpty>
+        );
+      case 'objects':
+        return (
+          <ObjectsPanel
+            instrument={activeInstrument}
+            bars={shown[workspace.active]?.bars ?? NO_BARS}
+            decimals={charts.decimals}
+            timeZone={timeZone}
+            indicators={activeIndicators.indicators}
+            drawings={activePane === undefined ? NO_DRAWINGS : drawingsForPane(workspace, activePane)}
+            selected={workspace.selectedDrawing}
+            hover={hover}
+            onIndicator={(key, action) => charts.indicatorAction(workspace.active, key, action)}
+            onDrawing={(drawing, action) => (action === 'select' ? dispatch({ type: 'select-drawing', id: drawing.id }) : charts.drawingAction(drawing.id, action))}
+            onSymbol={() => setSymbolSearch('')}
+          />
+        );
+      case 'heatmap':
+        return (
+          <HeatmapPage
+            active
+            store={market}
+            summaries={summaries}
+            watched={liveSettings.favorites}
+            version={marketVersion}
+            onWritten={onMarketWritten}
+            onOpen={(instrument) => showInstrument(instrument)}
+            notice={notice}
+          />
+        );
+      case 'seasonals':
+        return (
+          <Scroll>
+            <SeasonalsPanel instrument={activeInstrument} bars={dailyOfActive} loading={activeInstrument !== null && dailySource.loading(activeInstrument)} coreReady={core.status === 'ready'} />
+          </Scroll>
+        );
+      case 'fundamentals':
+        return (
+          <Scroll>
+            <FundamentalsPanel store={market} activeSymbol={activeInstrument?.split('@')[0] ?? null} priceOf={priceOf} version={marketVersion} onWritten={onMarketWritten} />
+          </Scroll>
+        );
+      case 'calendar':
+        return (
+          <Scroll>
+            <CalendarPanel
+              store={market}
+              showOnCharts={calendarShown}
+              onShowOnCharts={setCalendarShown}
+              onEvents={setCalendarEvents}
+              version={marketVersion}
+              onWritten={onMarketWritten}
+            />
+          </Scroll>
+        );
+      case 'sessions':
+        return (
+          <Fill>
+            <SessionsPanel
+              setup={sessionSetup}
+              onSetup={setSessionSetup}
+              active={target === null ? null : (sessionsByPane[workspace.active] ?? null)}
+              activeLabel={active?.key ?? null}
+              fired={firedAlerts}
+              onClearFired={() => setFiredAlerts([])}
+            />
+          </Fill>
+        );
+      case 'screener':
+        return (
+          <Fill>
+            <ScreenerPanel
+              lake={openedLake}
+              coreReady={core.status === 'ready'}
+              alerts={screenerAlerts}
+              instruments={seriesCatalog.instruments}
+              onSelect={(instrument) => showInstrument(instrument)}
+            />
+          </Fill>
+        );
+      case 'alerts':
+        return (
+          <>
+            <PriceAlertList
+              book={priceAlerts}
+              timeZone={timeZone}
+              current={activeInstrument === null || active === undefined ? null : { instrument: activeInstrument, price: Number((active.bars.at(-1)?.close ?? 0).toFixed(charts.decimals)) }}
+              onEdit={(draft) => setDialog({ kind: 'price-alert', draft })}
+              onSelect={(instrument) => showInstrument(instrument)}
+            />
+            <Fill>
+              <SmartAlertPanel coreReady={core.status === 'ready'} target={target} onMarkers={onTesterTrades} />
+            </Fill>
+          </>
+        );
+      case 'risk':
+        return (
+          <Fill>
+            <RiskPanel coreReady={core.status === 'ready'} source={dailySource} onNeed={setRiskInstruments} onSelect={(instrument) => showInstrument(instrument)} />
+          </Fill>
+        );
+      case 'workspace':
+        return (
+          <Fill>
+            <WorkspacePanel
+              offline={offline}
+              collab={collab}
+              symbol={active?.bars[0]?.symbol ?? null}
+              lastPrice={active?.bars.at(-1)?.close ?? null}
+              drawingCount={workspace.drawings.filter((d) => d.room === undefined).length}
+              alertCount={screenerAlerts.alerts.length}
+            />
+          </Fill>
+        );
+      case 'collab':
+        return (
+          <Fill>
+            <CollabPanel collab={collab} activePane={activePane ?? null} />
+          </Fill>
+        );
+      case 'social':
+        return (
+          <Fill>
+            <SocialPanel />
+          </Fill>
+        );
+      case 'market':
+        return (
+          <Fill>
+            <MarketplacePanel
+              defaults={active?.bars[0] === undefined ? null : { symbol: active.bars[0].symbol, venue: active.bars[0].venue, timeframe: active.bars[0].timeframe }}
+            />
+          </Fill>
+        );
+      case 'orderflow':
+        return (
+          <Fill>
+            <OrderFlowPanel lake={openedLake} coreReady={core.status === 'ready'} onWritten={onLakeWritten} live={feed.tape} connected={bookConnected} />
+          </Fill>
+        );
+    }
+  };
+
   return (
     <OmsProvider session={omsSession} openMenu={openOmsMenu}>
     <QuoteContext value={quoteSource}>
       <TooltipProvider>
         <div className="flex h-full flex-col bg-canvas text-ink">
           <TabStrip
-            tabs={tabs}
-            active={activeInstrument}
-            onSelect={(instrument) => showInstrument(instrument)}
-            onClose={closeTab}
-            onNew={() => setSymbolSearch('')}
-            live={activeLiveKey === null ? null : { tap: feed.tap, key: activeLiveKey }}
+            tabs={tabs.tabs}
+            active={tabs.active}
+            onSelect={(tab) => tabs.select(tab, showInstrument)}
+            onClose={(tab) => tabs.close(tab, showInstrument)}
+            onNew={() => openPage('home')}
+            live={activeLiveKey === null || activeInstrument === null ? null : { instrument: activeInstrument, tap: feed.tap, key: activeLiveKey }}
+            account={<AccountMenu open={omsMenuOpen} onOpenChange={setOmsMenuOpen} onPalette={() => setPaletteOpen(true)} />}
             notice={
               !offline.online || !feed.online ? (
-                <span data-testid="offline-notice" className="rounded-full border border-warn/40 px-2 py-0.5 text-[11px] text-warn">
+                <span data-testid="offline-notice" className="rounded-full border border-warn/40 px-2 py-0.5 text-[12px] text-warn">
                   Offline
                 </span>
               ) : null
             }
           />
-          <TopToolbar
-            live={{
-              enabled: liveSettings.enabled,
-              badge,
-              latencyMs: liveLatency,
-              latencyKind: liveVenueStatus?.latencyKind ?? 'rtt',
-              detail: liveDetail,
-              onToggle: toggleLive,
-            }}
-            instrument={activeInstrument}
-            onSymbolSearch={() => setSymbolSearch('')}
-            compareChoices={compareChoices}
-            compare={activePane?.compare ?? NO_STRINGS}
-            onCompare={(instrument, on) => dispatch({ type: 'compare', pane: workspace.active, instrument, on })}
-            timeframe={activeTimeframe ?? activePane?.timeframe ?? null}
-            timeframes={toolbarTimeframes}
-            onTimeframe={onTimeframe}
-            intervals={intervals}
-            onCustomInterval={() => setDialog({ kind: 'interval', text: '' })}
-            chartType={activePane?.chartType ?? 'candles'}
-            onChartType={(chartType) => dispatch({ type: 'chart-type', pane: workspace.active, chartType })}
-            indicatorsReady={core.status === 'ready'}
-            onIndicators={() => setIndicatorsOpen(true)}
-            onAlert={() => (active === undefined ? setRightPanel('alerts') : charts.newAlert(null))}
-            replayOn={dock === 'replay'}
-            onReplay={() => setDock((d) => (d === 'replay' ? null : 'replay'))}
-            canUndo={workspace.history.past.length > 0}
-            canRedo={workspace.history.future.length > 0}
-            onUndo={() => dispatch({ type: 'undo' })}
-            onRedo={() => dispatch({ type: 'redo' })}
-            layoutMenu={
-              <LayoutMenu
-                layoutId={workspace.layoutId}
-                onLayout={(id) => {
-                  dispatch({ type: 'layout', id });
-                  charts.setMaximized(false);
-                }}
-                book={layoutBook}
-                current={openLayout}
-                onOpen={showLayout}
-                onSave={saveLayout}
-                onSaveAs={() => setDialog({ kind: 'layout-name' })}
-                maximized={charts.maximized}
-                onMaximize={charts.keys.maximize}
-              />
-            }
-            onSnapshot={(to) => void charts.snapshot(to)}
-            canSnapshot={active !== undefined}
-            onTrade={() => setDock((d) => (d === 'trade' ? null : 'trade'))}
-            dataMenu={
-              <DataMenu
-                importAccept={IMPORT_ACCEPT}
-                lakeReady={lakeState.status === 'ready'}
-                canExport={lakeState.status === 'ready' && active !== undefined}
-                exportFormat={exportFormat}
-                onExportFormat={setExportFormat}
-                onExport={() => void onExport()}
-                onFile={(e) => void onFile(e)}
-                onImport={(e) => void onImport(e)}
-                sync={workspace.sync}
-                onSync={(key, on) => dispatch({ type: 'sync', key, on })}
-                onPalette={() => setPaletteOpen(true)}
-                onShortcuts={() => setDialog({ kind: 'shortcuts' })}
-                status={statusLines}
-                alert={dataAlert}
-              />
-            }
-            account={<AccountMenu open={omsMenuOpen} onOpenChange={setOmsMenuOpen} onPalette={() => setPaletteOpen(true)} />}
-          />
           <div className="flex min-h-0 flex-1">
-            <DrawingRail
-              tool={workspace.tool}
-              prefs={workspace.drawingPrefs}
-              drawingCount={workspace.drawings.length}
-              onTool={(tool) => dispatch({ type: 'tool', tool })}
-              onPref={(key, on) => dispatch({ type: 'drawing-pref', key, on })}
-              onClearDrawings={() => dispatch({ type: 'clear-drawings' })}
-              onClearIndicators={() => dispatch({ type: 'indicators', pane: workspace.active, ids: [] })}
-            />
             <div className="flex min-w-0 flex-1 flex-col">
-              <main className="relative min-h-0 flex-1">
-                {allSeries.length === 0 ? (
-                  <EmptyState
-                    live={liveSettings.enabled}
-                    ready={startupDone}
-                    onLive={toggleLive}
-                    onSearch={() => setSymbolSearch('')}
-                    onFile={(e) => void onFile(e)}
-                  />
-                ) : (
-                  <ChartGrid
-                    layout={layout}
-                    cols={workspace.cols}
-                    rows={workspace.rows}
-                    active={workspace.active}
-                    maximized={charts.maximized}
-                    onResize={(axis, index, delta) => dispatch({ type: 'resize', axis, index, delta })}
-                    renderPane={(i) => {
-                      const pane = panes[i];
-                      const series = resolved[i];
-                      const drawn = shown[i];
-                      if (pane === undefined || series === null || series === undefined || drawn === null || drawn === undefined) {
-                        const source = seriesCatalog.stored(pane?.instrument ?? null, pane?.timeframe ?? null);
-                        return (
-                          <div data-testid="pane-empty" className="flex h-full items-center justify-center text-xs text-ink-faint">
-                            {source === null ? 'No bars for this pane' : source.error === null ? 'Loading bars…' : 'The saved bars could not be read'}
-                          </div>
-                        );
-                      }
-                      const replaying = i === replayPane ? replayView : null;
-                      // Sessions are spans of time, which bricks and boxes do not keep.
-                      const sessions = isPriceDriven(pane.chartType) ? NO_PANE_SESSIONS : (sessionsByPane[i] ?? NO_PANE_SESSIONS);
-                      const [symbol = '', venue = ''] = (pane.instrument ?? series.key).split('@');
-                      const isActive = i === workspace.active;
-                      const stream = streamOf(series);
-                      const streams = replaying === null && drawn.key === stream;
-                      const lastClose = series.bars.at(-1)?.close ?? null;
-                      return (
-                        <ChartPane
-                          paneId={pane.id}
-                          instrument={pane.instrument}
-                          bars={drawn.bars}
-                          dataKey={drawn.key}
-                          indicators={(paneIndicators[i] ?? NO_PANE_INDICATORS).indicators}
-                          settings={workspace.settings}
-                          scale={pane.scale}
-                          {...(drawn.step === null ? {} : { boxSize: drawn.step })}
-                          alerts={replaying === null ? (alertLines[i] ?? NO_ALERTS) : NO_ALERTS}
-                          onAlertMove={moveAlert}
-                          onMenu={(at) => charts.setMenu(at)}
-                          onHandle={charts.onHandle}
-                          onAutoScale={(on) => charts.onAutoScale(pane.id, on)}
-                          onHover={(index) => isActive && hover.set(index)}
-                          markers={mergeMarkers(
-                            replaying === null ? (testerMarkers.paneId === pane.id && testerMarkers.key === series.key ? testerMarkers.markers : NO_MARKERS) : replaying.markers,
-                            calendarMarkers,
-                            sessions.markers,
-                          )}
-                          sessionScene={sessions.scene}
-                          overlayLines={sessions.lines}
-                          {...(replaying === null ? {} : { priceLines: replaying.priceLines })}
-                          drawings={drawingsForPane(workspace, pane)}
-                          selectedDrawing={workspace.selectedDrawing}
-                          tool={isActive && !collab.readOnly(pane.id) ? workspace.tool : null}
-                          hub={hub}
-                          active={isActive}
-                          syncDateRange={workspace.sync.dateRange}
-                          onActivate={() => dispatch({ type: 'activate', pane: i })}
-                          onDrawingCreate={(drawing) => createDrawing(i, drawing)}
-                          onDrawingChange={changeDrawing}
-                          onDrawingOpen={(drawing) => charts.drawingAction(drawing.id, 'settings')}
-                          onDrawingSelect={(id) => dispatch({ type: 'select-drawing', id })}
-                          collab={collab.sceneFor(pane)}
-                          pickMode={collab.pickMode && pane.id === collab.roomPaneId}
-                          onPick={collab.pick}
-                          onReplayPick={replay.picking && replaying === null && isActive ? (time) => replay.onPicked.current?.(time) : null}
-                          onPinSelect={(id) => {
-                            collab.selectThread(id);
-                            setRightPanel('collab');
-                          }}
-                          {...(streams ? { liveTap: feed.tap, liveKey: stream } : {})}
-                          {...(stream !== null && replaying === null ? { onNeedOlder: () => feed.loadOlder(stream) } : {})}
-                          chartType={pane.chartType}
-                          compare={paneCompare[i] ?? NO_COMPARE}
-                          drawingPrefs={workspace.drawingPrefs}
-                          rangeRequest={rangeTarget !== null && rangeTarget.paneId === pane.id ? rangeTarget.request : null}
-                          timeZone={timeZone}
-                          legend={{
-                            symbol,
-                            venue,
-                            timeframe: series.bars[0]?.timeframe ?? pane.timeframe,
-                            title: describe(quoteSource, pane.instrument ?? series.key),
-                            status: legendStatus(stream, replaying !== null, venue),
-                          }}
-                          legendExtra={
-                            isActive && replaying === null ? (
-                              <QuickOrder best={bestOf(pane.instrument)} last={lastClose} onOrder={openTicket} />
-                            ) : undefined
-                          }
-                          onIndicator={(key, action) => charts.indicatorAction(i, key, action)}
-                          onRemoveCompare={(instrument) => dispatch({ type: 'compare', pane: i, instrument, on: false })}
-                          onToolDone={() => {
-                            if (!workspace.drawingPrefs.keep) dispatch({ type: 'tool', tool: null });
-                          }}
-                          onDrawingDelete={(id) => charts.drawingAction(id, 'delete')}
-                          onDrawingClone={(drawing) => charts.drawingAction(drawing.id, 'clone')}
-                        />
-                      );
-                    }}
-                  />
-                )}
-                {alertToast !== null && (
-                  <button
-                    type="button"
-                    data-testid="alert-toast"
-                    data-panel={alertToast.panel ?? ''}
-                    className="animate-pop-in absolute right-4 bottom-4 z-30 flex max-w-[min(420px,80%)] items-center gap-2 rounded-lg bg-edge-strong px-3 py-2 text-left text-[12.5px] text-ink shadow-[0_8px_24px_rgb(0_0_0/0.45)] hover:bg-panel-hover"
-                    onClick={() => {
-                      setAlertToast(null);
-                      if (alertToast.panel !== null) setRightPanel(alertToast.panel);
-                    }}
-                  >
-                    {alertToast.panel !== null && <BellRing className="size-4 shrink-0 text-accent" strokeWidth={1.75} />}
-                    <span className="truncate">{alertToast.text}</span>
-                  </button>
-                )}
-              </main>
-              <BottomBar
-                rangeEnabled={active !== undefined && active.bars.length > 0}
-                onRange={onRange}
-                dock={dock}
-                onDock={setDock}
-                replayOpen={dock === 'replay' || replay.session !== null}
-                timeZone={timeZone}
-                onTimeZone={setTimeZone}
-                sessionsOn={sessionsOn}
-                onSessions={toggleSessions}
-                onGoTo={charts.keys.goTo}
-                scale={activePane?.scale ?? NORMAL_SCALE}
-                comparing={(activePane?.compare.length ?? 0) > 0}
-                autoScale={charts.autoScale}
-                onScale={(change) => dispatch({ type: 'scale', pane: workspace.active, change })}
-                onAutoScale={charts.setAutoScale}
-              />
-              {dock !== null && (
-                <BottomDock tab={dock}>
-                  {dock === 'tester' && <StrategyTester target={target} onTrades={onTesterTrades} onShow={showSpan} />}
-                  {dock === 'replay' && <ReplayPanel replay={replay} target={target} timeZone={timeZone} loadTrades={loadTrades} />}
-                  {dock === 'agent' && (
-                    <AgentPanel
-                      lake={openedLake}
-                      coreReady={core.status === 'ready'}
-                      context={chartContext}
-                      paneId={activePane?.id ?? null}
-                      paneKey={active?.key ?? null}
-                      onTrades={onTesterTrades}
-                    />
-                  )}
-                  {dock === 'trade' && (
-                    <TradePanel instrument={activeInstrument} lastPrice={active?.bars.at(-1)?.close ?? null} draft={ticketDraft} />
-                  )}
-                </BottomDock>
-              )}
-            </div>
-            <RightDock open={rightPanel} onOpen={setRightPanel} badges={toastBadges}>
-              {rightPanel === 'watchlist' && (
-                <div className="flex min-h-0 flex-1 flex-col">
-                  <Watchlist
-                    favorites={favorites}
-                    lake={lakeOnly}
-                    active={activeInstrument}
-                    onPick={(instrument) => showInstrument(instrument)}
-                    onAdd={() => activeInstrument !== null && setLiveSettings((s) => (s.favorites.includes(activeInstrument) ? s : toggleFavorite(s, activeInstrument)))}
-                    onRemove={(instrument) => setLiveSettings((s) => toggleFavorite(s, instrument))}
-                    onBrowse={() => setBrowsing(true)}
-                    canAdd={activeIsLiveMarket && !favorites.includes(activeInstrument ?? '')}
-                  />
-                  <SymbolInspector
-                    instrument={activeInstrument}
-                    daily={dailyOfActive}
-                    chart={active?.bars ?? null}
-                    best={bestOf(activeInstrument)}
-                    streaming={activeLiveKey !== null}
-                    starred={activeInstrument !== null && favorites.includes(activeInstrument)}
-                    onStar={activeIsLiveMarket ? () => activeInstrument !== null && setLiveSettings((s) => toggleFavorite(s, activeInstrument)) : null}
-                  />
-                </div>
-              )}
-              {rightPanel === 'book' &&
-                (feed.tape !== null ? (
-                  <Fill>
-                    <OrderBook key={feed.tape.market} source={feed.tape} connected={bookConnected} />
-                  </Fill>
-                ) : (
-                  <PanelEmpty
-                    icon={BookOpen}
-                    testId="order-book-empty"
-                    className="flex-1"
-                    title={liveSettings.enabled ? 'This chart is not a live market' : 'Live data is off'}
-                    action={
-                      <button type="button" className={EMPTY_ACTION} onClick={liveSettings.enabled ? () => setSymbolSearch('') : toggleLive}>
-                        {liveSettings.enabled ? 'Pick a crypto market' : 'Turn on Live'}
-                      </button>
-                    }
-                  >
-                    The order book shows the resting bids and asks of a Binance or Hyperliquid market.
-                  </PanelEmpty>
-                ))}
-              {rightPanel === 'objects' && (
-                <ObjectsPanel
+              <div className={page === null ? 'contents' : 'hidden'}>
+                <TopToolbar
+                  live={{
+                    enabled: liveSettings.enabled,
+                    badge,
+                    latencyMs: liveLatency,
+                    latencyKind: liveVenueStatus?.latencyKind ?? 'rtt',
+                    detail: liveDetail,
+                    onToggle: toggleLive,
+                  }}
                   instrument={activeInstrument}
-                  bars={shown[workspace.active]?.bars ?? NO_BARS}
-                  decimals={charts.decimals}
-                  timeZone={timeZone}
-                  indicators={activeIndicators.indicators}
-                  drawings={activePane === undefined ? NO_DRAWINGS : drawingsForPane(workspace, activePane)}
-                  selected={workspace.selectedDrawing}
-                  hover={hover}
-                  onIndicator={(key, action) => charts.indicatorAction(workspace.active, key, action)}
-                  onDrawing={(drawing, action) => (action === 'select' ? dispatch({ type: 'select-drawing', id: drawing.id }) : charts.drawingAction(drawing.id, action))}
-                  onSymbol={() => setSymbolSearch('')}
+                  onSymbolSearch={() => setSymbolSearch('')}
+                  compareChoices={compareChoices}
+                  compare={activePane?.compare ?? NO_STRINGS}
+                  onCompare={(instrument, on) => dispatch({ type: 'compare', pane: workspace.active, instrument, on })}
+                  timeframe={activeTimeframe ?? activePane?.timeframe ?? null}
+                  timeframes={toolbarTimeframes}
+                  onTimeframe={onTimeframe}
+                  intervals={intervals}
+                  onCustomInterval={() => setDialog({ kind: 'interval', text: '' })}
+                  chartType={activePane?.chartType ?? 'candles'}
+                  onChartType={(chartType) => dispatch({ type: 'chart-type', pane: workspace.active, chartType })}
+                  indicatorsReady={core.status === 'ready'}
+                  onIndicators={() => setIndicatorsOpen(true)}
+                  onAlert={() => (active === undefined ? setRightPanel('alerts') : charts.newAlert(null))}
+                  replayOn={dock === 'replay'}
+                  onReplay={() => setDock((d) => (d === 'replay' ? null : 'replay'))}
+                  canUndo={workspace.history.past.length > 0}
+                  canRedo={workspace.history.future.length > 0}
+                  onUndo={() => dispatch({ type: 'undo' })}
+                  onRedo={() => dispatch({ type: 'redo' })}
+                  layoutMenu={
+                    <LayoutMenu
+                      layoutId={workspace.layoutId}
+                      onLayout={(id) => {
+                        dispatch({ type: 'layout', id });
+                        charts.setMaximized(false);
+                      }}
+                      book={layoutBook}
+                      current={openLayout}
+                      onOpen={showLayout}
+                      onSave={saveLayout}
+                      onSaveAs={() => setDialog({ kind: 'layout-name' })}
+                      maximized={charts.maximized}
+                      onMaximize={charts.keys.maximize}
+                    />
+                  }
+                  onSnapshot={(to) => void charts.snapshot(to)}
+                  canSnapshot={active !== undefined}
+                  onTrade={() => setDock((d) => (d === 'trade' ? null : 'trade'))}
+                  dataMenu={
+                    <DataMenu
+                      importAccept={IMPORT_ACCEPT}
+                      lakeReady={lakeState.status === 'ready'}
+                      canExport={lakeState.status === 'ready' && active !== undefined}
+                      exportFormat={exportFormat}
+                      onExportFormat={setExportFormat}
+                      onExport={() => void onExport()}
+                      onFile={(e) => void onFile(e)}
+                      onImport={(e) => void onImport(e)}
+                      sync={workspace.sync}
+                      onSync={(key, on) => dispatch({ type: 'sync', key, on })}
+                      onPalette={() => setPaletteOpen(true)}
+                      onShortcuts={() => setDialog({ kind: 'shortcuts' })}
+                      status={statusLines}
+                      alert={dataAlert}
+                    />
+                  }
                 />
-              )}
-              {rightPanel === 'heatmap' && (
-                <Scroll>
-                  <HeatmapPanel
-                    store={market}
-                    series={allSeries}
-                    instruments={seriesCatalog.instruments}
-                    onSelect={(instrument) => showInstrument(instrument)}
-                    version={marketVersion}
-                    onWritten={onMarketWritten}
-                  />
-                </Scroll>
-              )}
-              {rightPanel === 'seasonals' && (
-                <Scroll>
-                  <SeasonalsPanel instrument={activeInstrument} bars={dailyOfActive} loading={activeInstrument !== null && dailySource.loading(activeInstrument)} coreReady={core.status === 'ready'} />
-                </Scroll>
-              )}
-              {rightPanel === 'fundamentals' && (
-                <Scroll>
-                  <FundamentalsPanel store={market} activeSymbol={activeInstrument?.split('@')[0] ?? null} priceOf={priceOf} version={marketVersion} onWritten={onMarketWritten} />
-                </Scroll>
-              )}
-              {rightPanel === 'calendar' && (
-                <Scroll>
-                  <CalendarPanel
-                    store={market}
-                    showOnCharts={calendarShown}
-                    onShowOnCharts={setCalendarShown}
-                    onEvents={setCalendarEvents}
-                    version={marketVersion}
-                    onWritten={onMarketWritten}
-                  />
-                </Scroll>
-              )}
-              {rightPanel === 'sessions' && (
-                <Fill>
-                  <SessionsPanel
-                    setup={sessionSetup}
-                    onSetup={setSessionSetup}
-                    active={target === null ? null : (sessionsByPane[workspace.active] ?? null)}
-                    activeLabel={active?.key ?? null}
-                    fired={firedAlerts}
-                    onClearFired={() => setFiredAlerts([])}
-                  />
-                </Fill>
-              )}
-              {rightPanel === 'screener' && (
-                <Fill>
-                  <ScreenerPanel
-                    lake={openedLake}
-                    coreReady={core.status === 'ready'}
-                    alerts={screenerAlerts}
-                    instruments={seriesCatalog.instruments}
-                    onSelect={(instrument) => showInstrument(instrument)}
-                  />
-                </Fill>
-              )}
-              {rightPanel === 'alerts' && (
-                <>
-                  <PriceAlertList
-                    book={priceAlerts}
-                    timeZone={timeZone}
-                    current={activeInstrument === null || active === undefined ? null : { instrument: activeInstrument, price: Number((active.bars.at(-1)?.close ?? 0).toFixed(charts.decimals)) }}
-                    onEdit={(draft) => setDialog({ kind: 'price-alert', draft })}
-                    onSelect={(instrument) => showInstrument(instrument)}
-                  />
-                  <Fill>
-                    <SmartAlertPanel coreReady={core.status === 'ready'} target={target} onMarkers={onTesterTrades} />
-                  </Fill>
-                </>
-              )}
-              {rightPanel === 'risk' && (
-                <Fill>
-                  <RiskPanel coreReady={core.status === 'ready'} source={dailySource} onNeed={setRiskInstruments} onSelect={(instrument) => showInstrument(instrument)} />
-                </Fill>
-              )}
-              {rightPanel === 'workspace' && (
-                <Fill>
-                  <WorkspacePanel
-                    offline={offline}
-                    collab={collab}
-                    symbol={active?.bars[0]?.symbol ?? null}
-                    lastPrice={active?.bars.at(-1)?.close ?? null}
-                    drawingCount={workspace.drawings.filter((d) => d.room === undefined).length}
-                    alertCount={screenerAlerts.alerts.length}
-                  />
-                </Fill>
-              )}
-              {rightPanel === 'collab' && (
-                <Fill>
-                  <CollabPanel collab={collab} activePane={activePane ?? null} />
-                </Fill>
-              )}
-              {rightPanel === 'social' && (
-                <Fill>
-                  <SocialPanel />
-                </Fill>
-              )}
-              {rightPanel === 'market' && (
-                <Fill>
-                  <MarketplacePanel
-                    defaults={active?.bars[0] === undefined ? null : { symbol: active.bars[0].symbol, venue: active.bars[0].venue, timeframe: active.bars[0].timeframe }}
-                  />
-                </Fill>
-              )}
-              {rightPanel === 'orderflow' && (
-                <Fill>
-                  <OrderFlowPanel lake={openedLake} coreReady={core.status === 'ready'} onWritten={onLakeWritten} live={feed.tape} connected={bookConnected} />
-                </Fill>
-              )}
-            </RightDock>
+              </div>
+              <div className="flex min-h-0 flex-1">
+                <div className="relative flex min-w-0 flex-1">
+                  {/* The charts keep their size and their state behind a page. */}
+                  <div inert={page !== null} className={cn('flex min-w-0 flex-1', page !== null && 'invisible')}>
+                    <DrawingRail
+                      tool={workspace.tool}
+                      prefs={workspace.drawingPrefs}
+                      drawingCount={workspace.drawings.length}
+                      onTool={(tool) => dispatch({ type: 'tool', tool })}
+                      onPref={(key, on) => dispatch({ type: 'drawing-pref', key, on })}
+                      onClearDrawings={() => dispatch({ type: 'clear-drawings' })}
+                      onClearIndicators={() => dispatch({ type: 'indicators', pane: workspace.active, ids: [] })}
+                    />
+                    <div className="flex min-w-0 flex-1 flex-col">
+                      <main className="relative min-h-0 flex-1">
+                        {allSeries.length === 0 ? (
+                          <EmptyState
+                            live={liveSettings.enabled}
+                            ready={startupDone}
+                            onLive={toggleLive}
+                            onSearch={() => setSymbolSearch('')}
+                            onFile={(e) => void onFile(e)}
+                          />
+                        ) : (
+                          <ChartGrid
+                            layout={layout}
+                            cols={workspace.cols}
+                            rows={workspace.rows}
+                            active={workspace.active}
+                            maximized={charts.maximized}
+                            onResize={(axis, index, delta) => dispatch({ type: 'resize', axis, index, delta })}
+                            renderPane={(i) => {
+                              const pane = panes[i];
+                              const series = resolved[i];
+                              const drawn = shown[i];
+                              if (pane === undefined || series === null || series === undefined || drawn === null || drawn === undefined) {
+                                const source = seriesCatalog.stored(pane?.instrument ?? null, pane?.timeframe ?? null);
+                                return (
+                                  <div data-testid="pane-empty" className="flex h-full items-center justify-center text-xs text-ink-faint">
+                                    {source === null ? 'No bars for this pane' : source.error === null ? 'Loading bars…' : 'The saved bars could not be read'}
+                                  </div>
+                                );
+                              }
+                              const replaying = i === replayPane ? replayView : null;
+                              // Sessions are spans of time, which bricks and boxes do not keep.
+                              const sessions = isPriceDriven(pane.chartType) ? NO_PANE_SESSIONS : (sessionsByPane[i] ?? NO_PANE_SESSIONS);
+                              const [symbol = '', venue = ''] = (pane.instrument ?? series.key).split('@');
+                              const isActive = i === workspace.active;
+                              const stream = streamOf(series);
+                              const streams = replaying === null && drawn.key === stream;
+                              const lastClose = series.bars.at(-1)?.close ?? null;
+                              return (
+                                <ChartPane
+                                  paneId={pane.id}
+                                  instrument={pane.instrument}
+                                  bars={drawn.bars}
+                                  dataKey={drawn.key}
+                                  indicators={(paneIndicators[i] ?? NO_PANE_INDICATORS).indicators}
+                                  settings={workspace.settings}
+                                  scale={pane.scale}
+                                  {...(drawn.step === null ? {} : { boxSize: drawn.step })}
+                                  alerts={replaying === null ? (alertLines[i] ?? NO_ALERTS) : NO_ALERTS}
+                                  onAlertMove={moveAlert}
+                                  onMenu={(at) => charts.setMenu(at)}
+                                  onHandle={charts.onHandle}
+                                  onAutoScale={(on) => charts.onAutoScale(pane.id, on)}
+                                  onHover={(index) => isActive && hover.set(index)}
+                                  markers={mergeMarkers(
+                                    replaying === null ? (testerMarkers.paneId === pane.id && testerMarkers.key === series.key ? testerMarkers.markers : NO_MARKERS) : replaying.markers,
+                                    calendarMarkers,
+                                    sessions.markers,
+                                  )}
+                                  sessionScene={sessions.scene}
+                                  overlayLines={sessions.lines}
+                                  {...(replaying === null ? {} : { priceLines: replaying.priceLines })}
+                                  drawings={drawingsForPane(workspace, pane)}
+                                  selectedDrawing={workspace.selectedDrawing}
+                                  tool={isActive && !collab.readOnly(pane.id) ? workspace.tool : null}
+                                  hub={hub}
+                                  active={isActive}
+                                  syncDateRange={workspace.sync.dateRange}
+                                  onActivate={() => dispatch({ type: 'activate', pane: i })}
+                                  onDrawingCreate={(drawing) => createDrawing(i, drawing)}
+                                  onDrawingChange={changeDrawing}
+                                  onDrawingOpen={(drawing) => charts.drawingAction(drawing.id, 'settings')}
+                                  onDrawingSelect={(id) => dispatch({ type: 'select-drawing', id })}
+                                  collab={collab.sceneFor(pane)}
+                                  pickMode={collab.pickMode && pane.id === collab.roomPaneId}
+                                  onPick={collab.pick}
+                                  onReplayPick={replay.picking && replaying === null && isActive ? (time) => replay.onPicked.current?.(time) : null}
+                                  onPinSelect={(id) => {
+                                    collab.selectThread(id);
+                                    setRightPanel('collab');
+                                  }}
+                                  {...(streams ? { liveTap: feed.tap, liveKey: stream } : {})}
+                                  {...(stream !== null && replaying === null ? { onNeedOlder: () => feed.loadOlder(stream) } : {})}
+                                  chartType={pane.chartType}
+                                  compare={paneCompare[i] ?? NO_COMPARE}
+                                  drawingPrefs={workspace.drawingPrefs}
+                                  rangeRequest={rangeTarget !== null && rangeTarget.paneId === pane.id ? rangeTarget.request : null}
+                                  timeZone={timeZone}
+                                  legend={{
+                                    symbol,
+                                    venue,
+                                    timeframe: series.bars[0]?.timeframe ?? pane.timeframe,
+                                    title: describe(quoteSource, pane.instrument ?? series.key),
+                                    status: legendStatus(stream, replaying !== null, venue),
+                                  }}
+                                  legendExtra={
+                                    isActive && replaying === null ? (
+                                      <QuickOrder best={bestOf(pane.instrument)} last={lastClose} onOrder={openTicket} />
+                                    ) : undefined
+                                  }
+                                  onIndicator={(key, action) => charts.indicatorAction(i, key, action)}
+                                  onRemoveCompare={(instrument) => dispatch({ type: 'compare', pane: i, instrument, on: false })}
+                                  onToolDone={() => {
+                                    if (!workspace.drawingPrefs.keep) dispatch({ type: 'tool', tool: null });
+                                  }}
+                                  onDrawingDelete={(id) => charts.drawingAction(id, 'delete')}
+                                  onDrawingClone={(drawing) => charts.drawingAction(drawing.id, 'clone')}
+                                />
+                              );
+                            }}
+                          />
+                        )}
+                      </main>
+                      <BottomBar
+                        rangeEnabled={active !== undefined && active.bars.length > 0}
+                        onRange={onRange}
+                        dock={dock}
+                        onDock={setDock}
+                        replayOpen={dock === 'replay' || replay.session !== null}
+                        timeZone={timeZone}
+                        onTimeZone={setTimeZone}
+                        sessionsOn={sessionsOn}
+                        onSessions={toggleSessions}
+                        onGoTo={charts.keys.goTo}
+                        scale={activePane?.scale ?? NORMAL_SCALE}
+                        comparing={(activePane?.compare.length ?? 0) > 0}
+                        autoScale={charts.autoScale}
+                        onScale={(change) => dispatch({ type: 'scale', pane: workspace.active, change })}
+                        onAutoScale={charts.setAutoScale}
+                      />
+                      {dock !== null && (
+                        <BottomDock tab={dock}>
+                          {dock === 'tester' && <StrategyTester target={target} onTrades={onTesterTrades} onShow={showSpan} />}
+                          {dock === 'replay' && <ReplayPanel replay={replay} target={target} timeZone={timeZone} loadTrades={loadTrades} />}
+                          {dock === 'agent' && (
+                            <AgentPanel
+                              lake={openedLake}
+                              coreReady={core.status === 'ready'}
+                              context={chartContext}
+                              paneId={activePane?.id ?? null}
+                              paneKey={active?.key ?? null}
+                              onTrades={onTesterTrades}
+                            />
+                          )}
+                          {dock === 'trade' && (
+                            <TradePanel instrument={activeInstrument} lastPrice={active?.bars.at(-1)?.close ?? null} draft={ticketDraft} />
+                          )}
+                        </BottomDock>
+                      )}
+                    </div>
+                  </div>
+                  {page !== null && (
+                    <div data-testid="page" data-page={page} className="absolute inset-0 z-20 bg-canvas">
+                      {page === 'home' ? (
+                        <NewTabPage
+                          book={layoutBook}
+                          current={openLayout?.id ?? null}
+                          onLayout={showLayout}
+                          onNewLayout={newLayout}
+                          onSymbol={(text) => setSymbolSearch(text)}
+                          onTool={(id) => {
+                            if (id !== 'tester' && id !== 'agent') return openPage(id);
+                            toChart();
+                            setDock(id);
+                          }}
+                        />
+                      ) : page === 'heatmap' ? (
+                        <div className="@container h-full">{renderModule(page)}</div>
+                      ) : (
+                        <ModulePage
+                          id={page}
+                          onDock={() => {
+                            tabs.leavePage();
+                            showPanel(page);
+                          }}
+                        >
+                          {renderModule(page)}
+                        </ModulePage>
+                      )}
+                    </div>
+                  )}
+                  {alertToast !== null && (
+                    <button
+                      type="button"
+                      data-testid="alert-toast"
+                      data-panel={alertToast.panel ?? ''}
+                      className="animate-pop-in absolute right-4 bottom-4 z-30 flex max-w-[min(420px,80%)] items-center gap-2 rounded-lg bg-edge-strong px-3 py-2 text-left text-[13.5px] text-ink shadow-[0_8px_24px_rgb(0_0_0/0.45)] hover:bg-panel-hover"
+                      onClick={() => {
+                        setAlertToast(null);
+                        if (alertToast.panel !== null) setRightPanel(alertToast.panel);
+                      }}
+                    >
+                      {alertToast.panel !== null && <BellRing className="size-4 shrink-0 text-accent" strokeWidth={1.75} />}
+                      <span className="truncate">{alertToast.text}</span>
+                    </button>
+                  )}
+                </div>
+                {page !== 'home' && (
+                  <ModulePanel open={rightPanel} onOpen={setRightPanel} onPage={openPage}>
+                    {rightPanel !== null && renderModule(rightPanel)}
+                  </ModulePanel>
+                )}
+              </div>
+            </div>
+            {page !== 'home' && <ModuleRail open={rightPanel} page={page} onOpen={setRightPanel} onPage={openPage} badges={toastBadges} />}
           </div>
         </div>
         <SymbolSearch
@@ -1651,24 +1765,24 @@ function EmptyState({ live, ready, onLive, onSearch, onFile }: EmptyStateProps) 
       <div className="flex max-w-md flex-col items-center gap-4 text-center">
         <BrandMark className="size-10 text-ink-faint" />
         {live ? (
-          <p className="text-[13px] text-ink-muted">Loading live bars…</p>
+          <p className="text-[14px] text-ink-muted">Loading live bars…</p>
         ) : (
           <>
             <div className="space-y-1.5">
-              <h1 className="text-[15px] font-semibold text-ink">{ready ? 'Nothing charted yet' : 'Opening your workspace…'}</h1>
-              <p className="text-[13px] leading-relaxed text-ink-muted">
+              <h1 className="text-[16px] font-semibold text-ink">{ready ? 'Nothing charted yet' : 'Opening your workspace…'}</h1>
+              <p className="text-[14px] leading-relaxed text-ink-muted">
                 Stream a crypto market for free, or open bars you already have: a JSON array of NormalizedBar rows, or a CSV, Parquet or Arrow file from
                 the Data menu.
               </p>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-2">
-              <button type="button" data-testid="empty-live" className="h-8 rounded-md bg-accent px-3 text-[13px] font-medium text-canvas hover:bg-accent-strong" onClick={onLive}>
+              <button type="button" data-testid="empty-live" className="h-8 rounded-md bg-accent px-3 text-[14px] font-medium text-canvas hover:bg-accent-strong" onClick={onLive}>
                 Turn on Live
               </button>
-              <button type="button" className="h-8 rounded-md bg-panel-raised px-3 text-[13px] text-ink hover:bg-panel-hover" onClick={onSearch}>
+              <button type="button" className="h-8 rounded-md bg-panel-raised px-3 text-[14px] text-ink hover:bg-panel-hover" onClick={onSearch}>
                 Search symbols
               </button>
-              <label className="flex h-8 cursor-pointer items-center rounded-md bg-panel-raised px-3 text-[13px] text-ink hover:bg-panel-hover">
+              <label className="flex h-8 cursor-pointer items-center rounded-md bg-panel-raised px-3 text-[14px] text-ink hover:bg-panel-hover">
                 Open bars (JSON)
                 <input type="file" accept="application/json,.json" className="sr-only" onChange={onFile} />
               </label>

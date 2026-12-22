@@ -58,7 +58,7 @@ export interface PlacedDrawing {
 
 const LABEL_BOX = alpha(PALETTE.panel, 0.88);
 /** Shades of Fibonacci and fan levels, in order. */
-const LEVEL_COLORS = [PALETTE.muted, '#ee5d6c', '#eba53a', '#b9c95a', '#2fb98a', '#4dc4c9', '#5ab0f2', '#8b9cf5', '#b388eb', '#f08ab4'] as const;
+const LEVEL_COLORS = [PALETTE.muted, '#f23645', '#f7a02b', '#b9c95a', '#22ab94', '#4dc4c9', '#5ab0f2', '#8b9cf5', '#b388eb', '#f08ab4'] as const;
 const levelColor = (i: number): string => LEVEL_COLORS[i % LEVEL_COLORS.length] ?? PALETTE.muted;
 const sign = (x: number) => (x > 0 ? '+' : x < 0 ? '−' : '');
 

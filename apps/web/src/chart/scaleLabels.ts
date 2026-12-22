@@ -6,7 +6,7 @@
 import { PluginBase } from '@tradingview/lwc-toolkit/plugin-base';
 import type { IPrimitivePaneRenderer, IPrimitivePaneView, ISeriesPrimitiveAxisView } from 'lightweight-charts';
 
-import { alpha, PALETTE } from '../ui/palette.ts';
+import { alpha, CANVAS_SANS, inkOn, PALETTE } from '../ui/palette.ts';
 
 export interface ScaleLabelScene {
   countdown: { price: number; text: string; color: string } | null;
@@ -25,6 +25,27 @@ export function countdownText(closesAt: number, now: number): string | null {
   const [days, hours, minutes, seconds] = [Math.floor(left / 86_400), Math.floor(left / 3600) % 24, Math.floor(left / 60) % 60, left % 60];
   if (days > 0) return `${days}d ${hours}h`;
   return hours > 0 ? `${hours}:${two(minutes)}:${two(seconds)}` : `${minutes}:${two(seconds)}`;
+}
+
+/** Type size on the scales of a chart. */
+export const SCALE_FONT_PX = 12;
+/** From the middle of the price's label (17 px high) to that of the label touching it below (21 px). */
+const LABEL_BELOW = SCALE_FONT_PX + 7;
+const HAIR_SPACE = '\u200a';
+
+let measuring: CanvasRenderingContext2D | null = null;
+function textWidth(text: string): number {
+  measuring ??= document.createElement('canvas').getContext('2d');
+  if (measuring === null) return 0;
+  measuring.font = `${SCALE_FONT_PX}px ${CANVAS_SANS}`;
+  return measuring.measureText(text).width;
+}
+
+/** `text` filled up with thin spaces to the width of `like`: the library makes a label as wide as its text. */
+export function widened(text: string, like: string, measure: (text: string) => number = textWidth): string {
+  const missing = measure(like) - measure(text);
+  const space = measure(HAIR_SPACE);
+  return missing > 0 && space > 0 ? text + HAIR_SPACE.repeat(Math.round(missing / space)) : text;
 }
 
 export class ScaleLabels extends PluginBase {
@@ -48,15 +69,16 @@ export class ScaleLabels extends PluginBase {
 
   priceAxisViews(): readonly ISeriesPrimitiveAxisView[] {
     const { countdown, high, low, format } = this.scene;
-    const label = (price: number, text: string, back: string, ink: string): ISeriesPrimitiveAxisView => ({
-      coordinate: () => this.series.priceToCoordinate(price) ?? -100,
+    const label = (price: number, text: string, back: string, ink: string, down = 0): ISeriesPrimitiveAxisView => ({
+      coordinate: () => (this.series.priceToCoordinate(price) ?? -100 - down) + down,
       text: () => text,
       textColor: () => ink,
       backColor: () => back,
       tickVisible: () => false,
     });
     return [
-      ...(countdown === null ? [] : [label(countdown.price, countdown.text, countdown.color, PALETTE.canvas)]),
+      // The label below the newest price, of the same width, so that the two read as one.
+      ...(countdown === null ? [] : [label(countdown.price, widened(countdown.text, format(countdown.price)), countdown.color, inkOn(countdown.color), LABEL_BELOW)]),
       ...(high === null ? [] : [label(high, `High ${format(high)}`, PALETTE.edge, PALETTE.ink)]),
       ...(low === null ? [] : [label(low, `Low ${format(low)}`, PALETTE.edge, PALETTE.ink)]),
     ];

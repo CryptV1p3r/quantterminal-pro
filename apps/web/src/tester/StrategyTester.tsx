@@ -221,7 +221,7 @@ export function StrategyTester({ target, onTrades, onShow }: StrategyTesterProps
   }
 
   return (
-    <div data-testid="tester-panel" className="grid h-full grid-cols-[minmax(22rem,2fr)_3fr] gap-3 p-3 text-[12px]">
+    <div data-testid="tester-panel" className="grid h-full grid-cols-[minmax(22rem,2fr)_3fr] gap-3 p-3 text-[13px]">
       <div className="flex min-h-0 flex-col gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <select data-testid="tester-sample" aria-label="Sample strategy" className="rounded-md bg-panel-raised px-2 py-0.5" value={sampleId} onChange={(e) => setSampleId(e.target.value)}>
@@ -254,7 +254,7 @@ export function StrategyTester({ target, onTrades, onShow }: StrategyTesterProps
           data-testid="tester-editor"
           aria-label="Strategy source"
           spellCheck={false}
-          className="min-h-40 flex-1 resize-none rounded-md bg-panel-raised p-2 font-mono text-[11px] leading-snug"
+          className="min-h-40 flex-1 resize-none rounded-md bg-panel-raised p-2 font-mono text-[13px] leading-snug"
           value={source}
           onChange={(e) => setSources({ ...sources, [language]: e.target.value })}
           onKeyDown={(e) => e.stopPropagation()}
@@ -315,7 +315,7 @@ export function StrategyTester({ target, onTrades, onShow }: StrategyTesterProps
           {graduation !== null && <span data-testid="tester-graduation">{graduation}</span>}
         </div>
       </div>
-      <div className="@container flex min-h-0 flex-col gap-3 overflow-auto pr-1 text-[12px]">
+      <div className="@container flex min-h-0 flex-col gap-3 overflow-auto pr-1 text-[13px]">
         <div className="flex gap-1" role="tablist">
           {(['overview', 'trades', 'checks'] as const).map((v) => (
             <button

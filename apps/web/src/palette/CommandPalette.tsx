@@ -41,7 +41,7 @@ export function CommandPalette({ commands, onClose }: CommandPaletteProps) {
           autoFocus
           value={query}
           placeholder="Search layouts, symbols, timeframes, tools, indicators, panels…"
-          className="w-full border-b border-panel-edge bg-transparent px-4 py-3 text-sm outline-none"
+          className="w-full border-b border-panel-edge bg-transparent px-4 py-3 text-sm outline-none!"
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'ArrowDown') {

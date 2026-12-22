@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { DEFAULT_MARKETS, liveMarketOf, normalizeSymbol, readSettings } from './markets.ts';
+import { DEFAULT_MARKETS, liveMarketOf, normalizeSymbol, readSettings, venueLabel } from './markets.ts';
 
 describe('normalizeSymbol', () => {
   it('upper-cases Binance pairs and keeps Hyperliquid coins as the venue names them', () => {
@@ -27,5 +27,11 @@ describe('liveMarketOf', () => {
     const saved = JSON.stringify({ venue: 'hyperliquid', symbol: 'xyz:XYZ100', timeframe: '5m', favorites: ['xyz:SP500@hyperliquid', 'BTC@hyperliquid'] });
     expect(readSettings(saved)).toMatchObject({ venue: 'hyperliquid', symbol: 'xyz:XYZ100', timeframe: '5m', favorites: ['xyz:SP500@hyperliquid', 'BTC@hyperliquid'] });
     expect(DEFAULT_MARKETS.hyperliquid).toEqual(expect.arrayContaining(['xyz:SP500', 'xyz:XYZ100']));
+  });
+});
+
+describe('venueLabel', () => {
+  it('writes the exchanges it knows as they write themselves', () => {
+    expect(['nasdaq', 'cme', 'hyperliquid', 'my-csv', 'constructor'].map(venueLabel)).toEqual(['NASDAQ', 'CME', 'Hyperliquid perps', 'my-csv', 'constructor']);
   });
 });

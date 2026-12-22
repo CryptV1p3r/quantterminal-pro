@@ -36,7 +36,7 @@ function Card({ name, check, children }: { name: keyof Checks; check: Check<obje
     >
       <div className="flex items-center justify-between">
         <span className="font-semibold">{TITLES[name]}</span>
-        <span className={`rounded px-1.5 text-[10px] font-bold ${check.passed ? 'bg-up/20 text-up' : 'bg-down/20 text-down'}`}>
+        <span className={`rounded px-1.5 text-[12px] font-bold ${check.passed ? 'bg-up/20 text-up' : 'bg-down/20 text-down'}`}>
           {check.passed ? 'PASS' : 'FAIL'}
         </span>
       </div>
@@ -76,7 +76,7 @@ export function Diagnostics({ report }: { report: ValidationReport }) {
           <Row label="Profitable OOS windows" value={`${formatPercent(wfa.profitable_windows, 0)} of ${wfa.windows?.length ?? 0}`} />
           <Row label="OOS Sharpe / return" value={`${formatNumber(wfa.oos_sharpe)} / ${formatPercent(wfa.oos_total_return)}`} />
           <PairedBars testId="wfa-windows" pairs={(wfa.windows ?? []).map((w) => [w.is_sharpe, w.oos_sharpe])} />
-          <span className="text-[10px] text-ink-muted">In-sample (grey) vs out-of-sample (white) Sharpe per window</span>
+          <span className="text-[12px] text-ink-muted">In-sample (grey) vs out-of-sample (white) Sharpe per window</span>
         </Card>
         <Card name="pbo" check={pbo}>
           <Row label="PBO" value={formatPercent(pbo.pbo, 1)} gate={`< ${formatPercent(pbo.max_pbo, 0)}`} />
@@ -87,7 +87,7 @@ export function Diagnostics({ report }: { report: ValidationReport }) {
             counts={(pbo.logits ?? []).map((b) => b.count)}
             color={(i) => ((pbo.logits?.[i]?.hi ?? 0) <= 0 ? PALETTE.down : PALETTE.up)}
           />
-          <span className="text-[10px] text-ink-muted">Logit of the IS-best trial's OOS rank (red: below median)</span>
+          <span className="text-[12px] text-ink-muted">Logit of the IS-best trial's OOS rank (red: below median)</span>
         </Card>
         <Card name="deflated_sharpe" check={dsr}>
           <Row label="Sharpe (annualized)" value={formatNumber(dsr.sharpe_annualized)} />
@@ -120,7 +120,7 @@ export function Diagnostics({ report }: { report: ValidationReport }) {
               ))}
             </tbody>
           </table>
-          <span className="text-[10px] text-ink-muted">Gate: profitable in every gated scenario (greyed rows are shown, not gated)</span>
+          <span className="text-[12px] text-ink-muted">Gate: profitable in every gated scenario (greyed rows are shown, not gated)</span>
         </Card>
         <Card name="sensitivity" check={sens}>
           <Row label="Base Sharpe" value={formatNumber(sens.base_sharpe)} />

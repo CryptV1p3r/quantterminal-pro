@@ -41,7 +41,7 @@ export function EquityChart({ times, equity, hold, drawdown, initial, percent }:
         background: { type: ColorType.Solid, color: PALETTE.panel },
         textColor: PALETTE.muted,
         fontFamily: CANVAS_SANS,
-        fontSize: 11,
+        fontSize: 12,
         attributionLogo: false,
         panes: { separatorColor: PALETTE.line, enableResize: false },
       },
@@ -108,7 +108,7 @@ export function EquityChart({ times, equity, hold, drawdown, initial, percent }:
   const money = (value: number | undefined) => (value === undefined ? '—' : percent ? formatPercent(value / initial - 1, 2, true) : formatNumber(value));
   return (
     <div className="flex flex-col gap-1.5">
-      <div data-testid="tester-equity-legend" className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-ink-muted">
+      <div data-testid="tester-equity-legend" className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] text-ink-muted">
         <span>
           Account <b className="tnum font-medium text-ink">{money(equity[at])}</b>
         </span>

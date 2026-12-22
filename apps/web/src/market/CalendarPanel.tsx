@@ -151,7 +151,7 @@ export function CalendarPanel({ store, showOnCharts, onShowOnCharts, onEvents, v
       ) : (
         <table data-testid="calendar-table" className="tnum w-full border-collapse">
           <thead className="sticky top-0 z-10 bg-panel">
-            <tr className="border-b border-panel-edge text-[11px] text-ink-faint">
+            <tr className="border-b border-panel-edge text-[13px] text-ink-faint">
               <th className="py-1.5 pr-2 pl-1 text-left font-normal">Time (UTC)</th>
               <th className="px-2 text-left font-normal">Country</th>
               <th className="px-2 text-left font-normal">Event</th>
@@ -166,7 +166,7 @@ export function CalendarPanel({ store, showOnCharts, onShowOnCharts, onEvents, v
             {byDay(events).map(([day, list]) => (
               <Fragment key={day}>
                 <tr data-testid="calendar-day">
-                  <th colSpan={8} className="bg-panel-raised/70 px-1 pt-2.5 pb-1 text-left text-[11px] font-medium text-ink-muted">
+                  <th colSpan={8} className="bg-panel-raised/70 px-1 pt-2.5 pb-1 text-left text-[13px] font-medium text-ink-muted">
                     {day}
                   </th>
                 </tr>

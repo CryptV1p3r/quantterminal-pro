@@ -128,9 +128,9 @@ function configOf(s: Settings, scenarios: Scenario[]): Partial<RiskConfig> {
 function Kpi({ label, value, sub, testId, className = '' }: { label: string; value: string; sub?: string; testId: string; className?: string }) {
   return (
     <div data-testid={testId} className="flex min-w-36 flex-1 flex-col rounded-md bg-panel-raised px-2 py-1.5">
-      <span className="text-[10px] text-ink-muted">{label}</span>
+      <span className="text-[12px] text-ink-muted">{label}</span>
       <span className={`text-base font-semibold tabular-nums ${className}`}>{value}</span>
-      {sub !== undefined && <span className="text-[10px] text-ink-muted">{sub}</span>}
+      {sub !== undefined && <span className="text-[12px] text-ink-muted">{sub}</span>}
     </div>
   );
 }
@@ -142,7 +142,7 @@ function VarTable({ report }: { report: RiskReport }) {
     ['monte_carlo', `Monte Carlo (${report.config.mc_paths.toLocaleString('en-US')} paths)`],
   ] as const;
   return (
-    <table data-testid="risk-var-table" className="w-full text-[11px]">
+    <table data-testid="risk-var-table" className="w-full text-[13px]">
       <thead>
         <tr>
           <th className={`${th} text-left`}>Method</th>
@@ -178,7 +178,7 @@ function Positions({ report, onSelect, instrumentOf }: { report: RiskReport; onS
   const top = report.var[report.var.length - 1];
   const maxShare = Math.max(...(top?.components ?? []).map((c) => Math.abs(c.share)), 1e-9);
   return (
-    <table data-testid="risk-positions" className="w-full text-[11px]">
+    <table data-testid="risk-positions" className="w-full text-[13px]">
       <thead>
         <tr>
           <th className={`${th} text-left`}>Holding</th>
@@ -199,7 +199,7 @@ function Positions({ report, onSelect, instrumentOf }: { report: RiskReport; onS
               <td className="px-1.5 py-0.5">
                 <button type="button" className="flex items-center gap-1.5 text-left" disabled={instrument === null} onClick={() => instrument !== null && onSelect(instrument)}>
                   <PairMark instrument={instrument ?? e.symbol} assetClass={e.asset_class} size={16} />
-                  {e.symbol} <span className="text-[10px] text-ink-muted">{e.asset_class}</span>
+                  {e.symbol} <span className="text-[12px] text-ink-muted">{e.asset_class}</span>
                 </button>
               </td>
               <td className={`${td} ${tone(e.exposure)}`}>{money(e.exposure)}</td>
@@ -233,7 +233,7 @@ function Factors({ factors }: { factors: FactorReport }) {
   const rows = [...factors.holdings, { ...factors.portfolio, name: 'Portfolio' }];
   return (
     <div data-testid="risk-factors" className="flex flex-col gap-1.5">
-      <div className="text-[11px] text-ink-muted">
+      <div className="text-[13px] text-ink-muted">
         P&amp;L variance by factor ({factors.observations} returns; each factor beyond the ones before it)
         {factors.missing.length > 0 && <span className="text-down"> · not used: {factors.missing.join(', ')} (no series covering 80% of the dates)</span>}
       </div>
@@ -242,7 +242,7 @@ function Factors({ factors }: { factors: FactorReport }) {
           <div key={s.label} data-testid="risk-variance-share" data-share={s.share} title={`${s.label}: ${formatPercent(s.share, 1)}`} style={{ width: `${Math.max(0, s.share) * 100}%`, background: s.color }} />
         ))}
       </div>
-      <div className="flex flex-wrap gap-x-3 text-[11px]">
+      <div className="flex flex-wrap gap-x-3 text-[13px]">
         {segments.map((s) => (
           <span key={s.label} className="flex items-center gap-1">
             <span className="inline-block h-2 w-2 rounded-sm" style={{ background: s.color }} />
@@ -250,7 +250,7 @@ function Factors({ factors }: { factors: FactorReport }) {
           </span>
         ))}
       </div>
-      <table className="w-full text-[11px]">
+      <table className="w-full text-[13px]">
         <thead>
           <tr>
             <th className={`${th} text-left`}>Beta to</th>
@@ -286,7 +286,7 @@ function Factors({ factors }: { factors: FactorReport }) {
           ))}
         </tbody>
       </table>
-      <div className="text-[10px] text-ink-muted">The portfolio row is P&amp;L in currency per unit factor return; holding rows are betas of their own returns.</div>
+      <div className="text-[12px] text-ink-muted">The portfolio row is P&amp;L in currency per unit factor return; holding rows are betas of their own returns.</div>
     </div>
   );
 }
@@ -296,7 +296,7 @@ function Sparkline({ ts, values, testId }: { ts: readonly number[]; values: read
   const w = 320;
   const h = 64;
   const finite = values.filter((v): v is number => v !== null && Number.isFinite(v));
-  if (finite.length < 2 || ts.length < 2) return <div className="text-[11px] text-ink-muted">Not enough returns for a rolling window.</div>;
+  if (finite.length < 2 || ts.length < 2) return <div className="text-[13px] text-ink-muted">Not enough returns for a rolling window.</div>;
   const lo = Math.min(-0.1, ...finite);
   const hi = Math.max(0.1, ...finite);
   const t0 = ts[0] ?? 0;
@@ -320,7 +320,7 @@ function Sparkline({ ts, values, testId }: { ts: readonly number[]; values: read
         <line x1={0} x2={w} y1={y(0)} y2={y(0)} stroke={PALETTE.edge} strokeDasharray="3 3" />
         <path d={d} fill="none" stroke={PALETTE.ink} strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
       </svg>
-      <div className="flex flex-col text-[10px] text-ink-muted">
+      <div className="flex flex-col text-[12px] text-ink-muted">
         <span>
           now <span className="text-ink">{formatNumber(last, 2)}</span>
         </span>
@@ -341,7 +341,7 @@ function Correlation({ correlation, window }: { correlation: CorrelationReport; 
   const clusterCount = new Set(correlation.clusters).size;
   return (
     <div data-testid="risk-correlation" className="flex flex-col gap-1.5">
-      <div className="flex flex-wrap items-center gap-2 text-[11px]">
+      <div className="flex flex-wrap items-center gap-2 text-[13px]">
         <span className="text-ink-muted">
           Average linkage on √(½(1 − ρ)); {clusterCount} cluster{clusterCount === 1 ? '' : 's'}
         </span>
@@ -361,7 +361,7 @@ function Correlation({ correlation, window }: { correlation: CorrelationReport; 
         </label>
       </div>
       <div className="overflow-auto">
-        <table className="border-separate border-spacing-0.5 text-[11px] tabular-nums">
+        <table className="border-separate border-spacing-0.5 text-[13px] tabular-nums">
           <thead>
             <tr>
               <th />
@@ -391,7 +391,7 @@ function Correlation({ correlation, window }: { correlation: CorrelationReport; 
           </tbody>
         </table>
       </div>
-      <div className="text-[11px] text-ink-muted">Mean pairwise correlation, rolling {window} returns</div>
+      <div className="text-[13px] text-ink-muted">Mean pairwise correlation, rolling {window} returns</div>
       <Sparkline ts={correlation.rolling_ts} values={correlation.rolling_mean} testId="risk-rolling-correlation" />
     </div>
   );
@@ -402,11 +402,11 @@ function Drawdown({ report }: { report: RiskReport }) {
   const max = Math.max(...dd.contributions.map((c) => Math.abs(c)), 1e-9);
   return (
     <div data-testid="risk-drawdown" className="flex flex-col gap-1.5">
-      <div className="text-[11px]">
+      <div className="text-[13px]">
         Largest fall of today's holdings: <span className="font-semibold text-down">{money(dd.drawdown)}</span> ({formatPercent(dd.drawdown_pct, 1)}) from {formatDate(dd.peak_ts)} to {formatDate(dd.trough_ts)}
       </div>
       <CurveChart ts={dd.ts} values={dd.value} drawdown={dd.underwater} drawdownCurrency valueTitle="Value" height={240} testId="risk-drawdown-chart" />
-      <div className="flex flex-col gap-0.5 text-[11px]">
+      <div className="flex flex-col gap-0.5 text-[13px]">
         {report.exposures.map((e, i) => {
           const c = dd.contributions[i] ?? 0;
           return (
@@ -431,7 +431,7 @@ function StressRow({ s, open, onToggle }: { s: ScenarioResult; open: boolean; on
         <td className="px-1.5 py-0.5">
           <span className="mr-1 text-ink-muted">{open ? '▾' : '▸'}</span>
           {s.name}
-          <span className="ml-1 text-[10px] text-ink-muted">{s.kind}</span>
+          <span className="ml-1 text-[12px] text-ink-muted">{s.kind}</span>
         </td>
         <td className={`${td} font-semibold ${tone(s.pnl)}`}>{signedMoney(s.pnl)}</td>
         <td className={`${td} ${tone(s.pnl)}`}>{formatPercent(s.pnl_pct, 1, true)}</td>
@@ -440,13 +440,13 @@ function StressRow({ s, open, onToggle }: { s: ScenarioResult; open: boolean; on
       {open && (
         <tr>
           <td colSpan={4} className="bg-panel-raised px-2 py-1.5">
-            <div data-testid="risk-scenario-detail" className="flex flex-col gap-1 text-[11px]">
+            <div data-testid="risk-scenario-detail" className="flex flex-col gap-1 text-[13px]">
               {s.description !== undefined && s.description !== '' && <div className="text-ink-muted">{s.description}</div>}
               <div className="flex flex-wrap gap-2">
                 {s.factor_shocks.map((f) => (
                   <span key={f.name} className={`rounded-md bg-panel-raised px-1.5 ${tone(f.shock)}`}>
                     {f.name} {formatPercent(f.shock, 1, true)}
-                    {f.implied && <span className="ml-1 text-[10px] text-ink-muted">implied</span>}
+                    {f.implied && <span className="ml-1 text-[12px] text-ink-muted">implied</span>}
                   </span>
                 ))}
                 {s.rates_bp !== null && s.rates_bp !== undefined && <span className="rounded-md bg-panel-raised px-1.5">yields {s.rates_bp > 0 ? '+' : ''}{s.rates_bp} bp</span>}
@@ -473,7 +473,7 @@ function StressRow({ s, open, onToggle }: { s: ScenarioResult; open: boolean; on
                   ))}
                 </tbody>
               </table>
-              {s.source !== undefined && s.source !== '' && <div className="text-[10px] text-ink-muted">Source: {s.source}</div>}
+              {s.source !== undefined && s.source !== '' && <div className="text-[12px] text-ink-muted">Source: {s.source}</div>}
             </div>
           </td>
         </tr>
@@ -588,7 +588,7 @@ export function RiskPanel({ coreReady, source, onNeed, onSelect }: RiskPanelProp
                   ×
                 </button>
               </div>
-              <div className="flex flex-wrap items-center gap-1 text-[11px] text-ink-muted">
+              <div className="flex flex-wrap items-center gap-1 text-[13px] text-ink-muted">
                 qty
                 <NumberField label="Quantity" testId="risk-holding-qty" className={bondFields(r) ? 'w-16' : 'w-20'} value={r.quantity} onChange={(v) => update(r.id, { quantity: v ?? 0 })} />
                 price
@@ -660,7 +660,7 @@ export function RiskPanel({ coreReady, source, onNeed, onSelect }: RiskPanelProp
 
         <div className={card}>
           <span className="font-semibold">Settings</span>
-          <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-[11px]">
+          <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-[13px]">
             <label className="flex items-center justify-between gap-1">
               Horizon (days)
               <NumberField label="Horizon" testId="risk-horizon" className="w-16" value={settings.horizon} onChange={set('horizon')} />
@@ -709,7 +709,7 @@ export function RiskPanel({ coreReady, source, onNeed, onSelect }: RiskPanelProp
                 }}
               />
               <span>
-                {s.name} <span className="text-[10px] text-ink-muted">{s.kind}</span>
+                {s.name} <span className="text-[12px] text-ink-muted">{s.kind}</span>
               </span>
             </label>
           ))}
@@ -721,7 +721,7 @@ export function RiskPanel({ coreReady, source, onNeed, onSelect }: RiskPanelProp
               </button>
             </div>
           ))}
-          <div className="flex flex-col gap-1 border-t border-panel-edge pt-1.5 text-[11px]">
+          <div className="flex flex-col gap-1 border-t border-panel-edge pt-1.5 text-[13px]">
             <input aria-label="Scenario name" data-testid="risk-custom-name" placeholder="Custom scenario name (optional)" className={input} value={draft.name} onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value }))} />
             <div className="flex flex-wrap items-center gap-1 text-ink-muted">
               {FACTORS.map((f) => (
@@ -741,7 +741,7 @@ export function RiskPanel({ coreReady, source, onNeed, onSelect }: RiskPanelProp
           </div>
         </div>
         {note !== null && (
-          <div data-testid="risk-note" className="rounded-md bg-panel-raised p-1.5 text-[11px]">
+          <div data-testid="risk-note" className="rounded-md bg-panel-raised p-1.5 text-[13px]">
             {note}
           </div>
         )}
@@ -787,7 +787,7 @@ export function RiskPanel({ coreReady, source, onNeed, onSelect }: RiskPanelProp
               </div>
               <div className={card}>
                 <span className="font-semibold">Stress tests</span>
-                <table data-testid="risk-stress" className="w-full text-[11px]">
+                <table data-testid="risk-stress" className="w-full text-[13px]">
                   <thead>
                     <tr>
                       <th className={`${th} text-left`}>Scenario</th>

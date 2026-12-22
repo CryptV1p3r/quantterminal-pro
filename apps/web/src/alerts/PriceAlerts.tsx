@@ -167,22 +167,22 @@ export function PriceAlertDialog({ draft, timeZone, onSave, onClose }: PriceAler
               testId="price-alert-sound"
             />
             {permission === 'default' && (
-              <button type="button" className="mx-2 mt-1 h-7 rounded-md bg-panel-hover px-2.5 text-[12px] hover:bg-edge-strong" onClick={() => void Notification.requestPermission().then(setPermission)}>
+              <button type="button" className="mx-2 mt-1 h-7 rounded-md bg-panel-hover px-2.5 text-[13px] hover:bg-edge-strong" onClick={() => void Notification.requestPermission().then(setPermission)}>
                 Also show it outside this tab
               </button>
             )}
-            <p className="px-2 pt-2 text-[12px] text-ink-faint">Price alerts are watched while this page is open. A smart alert on the OMS works with the page closed.</p>
+            <p className="px-2 pt-2 text-[13px] text-ink-faint">Price alerts are watched while this page is open. A smart alert on the OMS works with the page closed.</p>
           </div>
           <div className="flex h-13 items-center justify-end gap-2 px-4">
             {problem !== null && (
-              <span role="alert" className="mr-auto text-[12px] text-ink-muted">
+              <span role="alert" className="mr-auto text-[13px] text-ink-muted">
                 {problem}
               </span>
             )}
-            <button type="button" className="h-8 rounded-md bg-panel-hover px-3 text-[13px] hover:bg-edge-strong" onClick={onClose}>
+            <button type="button" className="h-8 rounded-md bg-panel-hover px-3 text-[14px] hover:bg-edge-strong" onClick={onClose}>
               Cancel
             </button>
-            <button type="submit" data-testid="price-alert-save" disabled={problem !== null} className="h-8 rounded-md bg-ink px-3.5 text-[13px] font-medium text-canvas hover:bg-accent-strong disabled:opacity-40">
+            <button type="submit" data-testid="price-alert-save" disabled={problem !== null} className="h-8 rounded-md bg-ink px-3.5 text-[14px] font-medium text-canvas hover:bg-accent-strong disabled:opacity-40">
               {draft.id === null ? 'Create alert' : 'Save changes'}
             </button>
           </div>
@@ -218,28 +218,28 @@ export function PriceAlertList({ book, timeZone, current, onEdit, onSelect }: Pr
   return (
     <section data-testid="price-alerts" className="flex shrink-0 flex-col gap-1 px-3 pt-1 pb-2">
       <header className="flex h-8 items-center gap-2">
-        <h3 className="flex-1 text-[13px] font-medium">Price alerts</h3>
+        <h3 className="flex-1 text-[14px] font-medium">Price alerts</h3>
         <button
           type="button"
           data-testid="price-alert-new"
           disabled={current === null}
-          className="flex h-7 items-center gap-1 rounded-md bg-panel-raised px-2 text-[12px] hover:bg-panel-hover disabled:opacity-40"
+          className="flex h-7 items-center gap-1 rounded-md bg-panel-raised px-2 text-[13px] hover:bg-panel-hover disabled:opacity-40"
           onClick={() => current !== null && onEdit({ id: null, ...current, last: current.price })}
         >
           <Plus className="size-3.5" />
           New
         </button>
       </header>
-      {book.alerts.length === 0 && <p className="pb-1 text-[12px] text-ink-muted">None yet. Right-click a chart, or use the plus beside its price scale, to be told when a price is reached.</p>}
+      {book.alerts.length === 0 && <p className="pb-1 text-[13px] text-ink-muted">None yet. Right-click a chart, or use the plus beside its price scale, to be told when a price is reached.</p>}
       <ul className="flex max-h-56 flex-col gap-1 overflow-y-auto">
         {book.alerts.map((a) => (
-          <li key={a.id} data-testid="price-alert" data-active={a.active} data-fires={a.fires} className="group flex items-center gap-2 rounded-lg bg-panel-raised py-1 pr-1 pl-2.5 text-[12.5px]">
+          <li key={a.id} data-testid="price-alert" data-active={a.active} data-fires={a.fires} className="group flex items-center gap-2 rounded-lg bg-panel-raised py-1 pr-1 pl-2.5 text-[13.5px]">
             {a.active ? <Bell className="size-3.5 shrink-0 text-ink-muted" /> : <BellOff className="size-3.5 shrink-0 text-ink-faint" />}
             <button type="button" className="min-w-0 flex-1 text-left" onClick={() => onSelect(a.instrument)} onDoubleClick={() => onEdit(draftOf(a))}>
               <span className={cn('block truncate', !a.active && 'text-ink-muted')}>{alertText(a, formatFor(a))}</span>
-              <span className="block truncate text-[11.5px] text-ink-faint">{stateText(a, timeZone)}</span>
+              <span className="block truncate text-[13px] text-ink-faint">{stateText(a, timeZone)}</span>
             </button>
-            <button type="button" className="h-7 rounded-md px-2 text-[12px] text-ink-muted hover:bg-edge-strong hover:text-ink" onClick={() => onEdit(draftOf(a))}>
+            <button type="button" className="h-7 rounded-md px-2 text-[13px] text-ink-muted hover:bg-edge-strong hover:text-ink" onClick={() => onEdit(draftOf(a))}>
               Edit
             </button>
             <Tip label={a.active ? 'Pause' : 'Watch again'}>

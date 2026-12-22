@@ -54,7 +54,7 @@ const POLL_MS = 3_000;
 
 function Truth({ value }: { value: boolean | null }) {
   const [text, tone] = value === true ? ['true', 'bg-up/20 text-up'] : value === false ? ['false', 'bg-down/20 text-down'] : ['unknown', 'bg-panel-edge text-ink-muted'];
-  return <span className={`rounded px-1 text-[10px] font-semibold ${tone}`}>{text}</span>;
+  return <span className={`rounded px-1 text-[12px] font-semibold ${tone}`}>{text}</span>;
 }
 
 /** The rule tree with each node's value on the last bar. */
@@ -64,9 +64,9 @@ function Tree({ node, depth = 0 }: { node: AlertNodeState; depth?: number }) {
     <li data-testid="alert-node" data-op={node.op} data-value={String(node.value)} className="flex flex-col gap-0.5">
       <div className="flex items-center gap-1.5" style={{ paddingLeft: depth * 14 }}>
         {composite ? (
-          <span className="rounded bg-accent/15 px-1 font-mono text-[10px] font-semibold text-accent">{node.op}</span>
+          <span className="rounded bg-accent/15 px-1 font-mono text-[12px] font-semibold text-accent">{node.op}</span>
         ) : (
-          <span className="font-mono text-[10px] text-ink-muted">{node.op}</span>
+          <span className="font-mono text-[12px] text-ink-muted">{node.op}</span>
         )}
         <span className={composite ? 'text-ink-muted' : ''}>{node.label}</span>
         <Truth value={node.value} />
@@ -278,7 +278,7 @@ export function SmartAlertPanel({ coreReady, target, onMarkers }: SmartAlertPane
         )}
         {rule !== null && (
           <div className="flex flex-col gap-1.5 rounded-md bg-panel-raised p-2">
-            <div data-testid="alert-explain" className="font-mono text-[11px]">
+            <div data-testid="alert-explain" className="font-mono text-[13px]">
               {rule.explain}
             </div>
             <div className="text-ink-muted">
@@ -450,7 +450,7 @@ export function SmartAlertPanel({ coreReady, target, onMarkers }: SmartAlertPane
                   {a.symbol}@{a.venue} {a.timeframe}, fired {a.fired_count} times
                 </span>
               </div>
-              <span className="font-mono text-[11px] text-ink-muted">{a.explain}</span>
+              <span className="font-mono text-[13px] text-ink-muted">{a.explain}</span>
               <div className="flex flex-wrap items-center gap-1.5">
                 {a.action === null ? (
                   <span className="text-ink-muted">notify only</span>
@@ -481,7 +481,7 @@ export function SmartAlertPanel({ coreReady, target, onMarkers }: SmartAlertPane
           {events.map((e) => (
             <div key={e.seq} data-testid="smart-alert-event" data-kind={e.kind} data-action={e.action?.status ?? ''} className="flex flex-col rounded-md bg-panel-raised px-2 py-1">
               <span className={e.kind === 'error' ? 'text-down' : ''}>{smartEventText(e)}</span>
-              <span className="text-[10px] text-ink-muted">
+              <span className="text-[12px] text-ink-muted">
                 {formatTime(e.ts)} UTC{e.bar_ts === null ? '' : ` · bar ${formatTime(e.bar_ts)}`}
                 {e.action?.plan != null &&
                   ` · entry ${formatNumber(e.action.plan.entry_price, 2)}, stop ${formatNumber(e.action.plan.stop_price, 2)}, targets ${e.action.plan.target_prices.map((p) => formatNumber(p, 2)).join(' / ')}`}

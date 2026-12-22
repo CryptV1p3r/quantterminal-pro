@@ -111,13 +111,13 @@ export function ReplayPanel({ replay, target, timeZone, loadTrades }: ReplayPane
     const [first, last] = [bars[0]?.ts_open, bars.at(-1)?.ts_open];
     if (target === null || first === undefined || last === undefined || bars.length < 2) {
       return (
-        <div data-testid="replay-panel" className="p-3 text-[12px] text-ink-muted">
+        <div data-testid="replay-panel" className="p-3 text-[13px] text-ink-muted">
           Load bars into the active chart to replay them.
         </div>
       );
     }
     return (
-      <div data-testid="replay-panel" className="flex flex-col gap-3 p-3 text-[12px]">
+      <div data-testid="replay-panel" className="flex flex-col gap-3 p-3 text-[13px]">
         <div className="flex flex-wrap items-center gap-2">
           <button type="button" data-testid="replay-pick" aria-pressed={replay.picking} className={cn(button, replay.picking && 'bg-edge-strong')} disabled={starting} onClick={() => setPicking(!replay.picking)}>
             <MousePointerClick className="size-3.5" />
@@ -188,7 +188,7 @@ export function ReplayPanel({ replay, target, timeZone, loadTrades }: ReplayPane
   const { account } = snapshot;
   const working = snapshot.orders.filter((o) => o.state === 'working');
   return (
-    <div data-testid="replay-panel" className="flex flex-col gap-2 p-3 text-[12px]">
+    <div data-testid="replay-panel" className="flex flex-col gap-2 p-3 text-[13px]">
       <div className="flex flex-wrap items-center gap-2">
         <button type="button" data-testid="replay-back" title="One step back (Shift+←)" className={button} disabled={snapshot.position === 0} onClick={replay.stepBack}>
           <StepBack className="size-3.5" />

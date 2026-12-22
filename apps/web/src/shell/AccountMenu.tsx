@@ -20,7 +20,7 @@ const DOT: Record<ReturnType<typeof sessionLabel>['tone'], string> = {
   down: 'bg-warn',
 };
 
-const ROW = 'flex h-8 w-full items-center gap-2.5 rounded px-2 text-left text-[13px] text-ink hover:bg-panel-hover [&_svg]:size-4 [&_svg]:text-ink-muted';
+const ROW = 'flex h-8 w-full items-center gap-2.5 rounded px-2 text-left text-[14px] text-ink hover:bg-panel-hover [&_svg]:size-4 [&_svg]:text-ink-muted';
 
 /** Shortcuts the workstation handles (App's key handler and the drawing rail). */
 const SHORTCUTS: readonly {
@@ -64,7 +64,7 @@ function useFullscreen(): [boolean, () => void] {
 }
 
 function Kbd({ children }: { children: string }) {
-  return <kbd className="ml-auto font-sans text-[11px] whitespace-pre text-ink-faint">{children}</kbd>;
+  return <kbd className="ml-auto font-sans text-[12px] whitespace-pre text-ink-faint">{children}</kbd>;
 }
 
 export function AccountMenu({ open, onOpenChange, onPalette }: { open: boolean; onOpenChange: (open: boolean) => void; onPalette: () => void }) {
@@ -86,7 +86,7 @@ export function AccountMenu({ open, onOpenChange, onPalette }: { open: boolean; 
             data-status={session.status}
             aria-label={`OMS: ${label.text}`}
             className={cn(
-              'flex h-7 items-center gap-1.5 rounded-md px-2 text-[12px] font-medium hover:bg-panel-hover aria-expanded:bg-panel-hover',
+              'flex h-7 items-center gap-1.5 rounded-md px-2 text-[13px] font-medium hover:bg-panel-hover aria-expanded:bg-panel-hover',
               label.tone === 'off' ? 'text-ink-muted' : 'text-ink',
             )}
           >
@@ -98,19 +98,19 @@ export function AccountMenu({ open, onOpenChange, onPalette }: { open: boolean; 
         <PopoverContent align="end" className="w-[308px] p-0" data-testid="oms-panel">
           <div className="border-b border-panel-edge p-3">
             <div className="mb-2 flex items-center gap-2">
-              <h3 className="text-[13px] font-semibold text-ink">OMS connection</h3>
+              <h3 className="text-[14px] font-semibold text-ink">OMS connection</h3>
               <span className={cn('size-1.5 rounded-full', DOT[label.tone])} />
-              <span className="text-[12px] text-ink-muted">{label.tone === 'off' ? 'Not signed in' : label.text}</span>
+              <span className="text-[13px] text-ink-muted">{label.tone === 'off' ? 'Not signed in' : label.text}</span>
             </div>
             {signedIn ? (
-              <div className="flex flex-col gap-2 text-[12px]">
+              <div className="flex flex-col gap-2 text-[13px]">
                 <p data-testid="oms-me" className="text-ink">
                   Signed in as <span className="font-semibold">{session.me?.name}</span>
-                  {session.me?.admin === true && <span className="ml-1.5 rounded bg-panel-hover px-1 py-px text-[10px] text-ink-muted">admin</span>}
+                  {session.me?.admin === true && <span className="ml-1.5 rounded bg-panel-hover px-1 py-px text-[11px] text-ink-muted">admin</span>}
                 </p>
                 <dl className="grid grid-cols-[64px_1fr] gap-x-2 gap-y-1 text-ink-muted">
                   <dt className="text-ink-faint">Address</dt>
-                  <dd className="truncate font-mono text-[11px]" title={session.connection.url}>
+                  <dd className="truncate font-mono text-[12px]" title={session.connection.url}>
                     {session.connection.url}
                   </dd>
                   <dt className="text-ink-faint">Venues</dt>
@@ -193,17 +193,17 @@ export function AccountMenu({ open, onOpenChange, onPalette }: { open: boolean; 
           <div className="overflow-y-auto p-4">
             {SHORTCUTS.map((section) => (
               <section key={section.group} className="mb-4 last:mb-0">
-                <h4 className="mb-1.5 text-[11px] font-medium text-ink-faint">{section.group}</h4>
+                <h4 className="mb-1.5 text-[12px] font-medium text-ink-faint">{section.group}</h4>
                 <ul className="divide-y divide-panel-edge">
                   {section.rows.map(([what, keys]) => (
-                    <li key={what} className="flex h-8 items-center text-[13px] text-ink">
+                    <li key={what} className="flex h-8 items-center text-[14px] text-ink">
                       {what}
                       <span className="ml-auto flex gap-1">
                         {keys.split('  or  ').map((combo, i) => (
                           <span key={combo} className="flex items-center gap-1">
-                            {i > 0 && <span className="text-[11px] text-ink-faint">or</span>}
+                            {i > 0 && <span className="text-[12px] text-ink-faint">or</span>}
                             {combo.split(' ').map((k) => (
-                              <kbd key={k} className="min-w-5 rounded border border-edge-strong bg-canvas px-1.5 py-px text-center font-sans text-[11px] text-ink-muted">
+                              <kbd key={k} className="min-w-5 rounded border border-edge-strong bg-canvas px-1.5 py-px text-center font-sans text-[12px] text-ink-muted">
                                 {k}
                               </kbd>
                             ))}

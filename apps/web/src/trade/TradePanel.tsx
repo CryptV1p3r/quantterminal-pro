@@ -77,8 +77,8 @@ interface TradePanelProps {
   draft: TicketDraft | null;
 }
 
-const field = 'h-7 w-full rounded-md bg-panel-raised px-2 text-[12px] text-ink tnum';
-const label = 'flex flex-col gap-1 text-[11px] text-ink-faint';
+const field = 'h-7 w-full rounded-md bg-panel-raised px-2 text-[13px] text-ink tnum';
+const label = 'flex flex-col gap-1 text-[13px] text-ink-faint';
 
 /**
  * Broker and paper OMS: a bracket ticket (entry, one take-profit, a stop) sent to the
@@ -185,7 +185,7 @@ export function TradePanel({ instrument, lastPrice, draft }: TradePanelProps) {
   }
 
   return (
-    <div data-testid="trade-panel" className="grid h-full min-h-0 grid-cols-[minmax(300px,340px)_1fr] text-[12px]">
+    <div data-testid="trade-panel" className="grid h-full min-h-0 grid-cols-[minmax(300px,340px)_1fr] text-[13px]">
       <form
         className="flex min-h-0 flex-col gap-2 overflow-y-auto border-r border-panel-edge p-3"
         onSubmit={(e) => {
@@ -220,7 +220,7 @@ export function TradePanel({ instrument, lastPrice, draft }: TradePanelProps) {
               role="radio"
               aria-checked={side === s}
               data-testid={`trade-side-${s.toLowerCase()}`}
-              className={cn('h-7 rounded text-[12px] font-semibold', side === s ? (s === 'BUY' ? 'bg-up text-[#06120f]' : 'bg-down text-[#170707]') : 'text-ink-muted hover:text-ink')}
+              className={cn('h-7 rounded text-[13px] font-semibold', side === s ? (s === 'BUY' ? 'bg-up text-[#06120f]' : 'bg-down text-[#170707]') : 'text-ink-muted hover:text-ink')}
               onClick={() => {
                 setSide(s);
                 fillExits(s, reference);
@@ -263,7 +263,7 @@ export function TradePanel({ instrument, lastPrice, draft }: TradePanelProps) {
             Stop
             <input data-testid="trade-stop" inputMode="decimal" className={cn(field, 'text-down')} value={stop} onChange={(e) => setStop(e.target.value)} />
           </label>
-          <button type="button" className="h-7 rounded px-2 text-[11px] text-ink-muted hover:bg-panel-hover hover:text-ink" onClick={() => fillExits(side, reference)} title="One percent target, half a percent stop">
+          <button type="button" className="h-7 rounded px-2 text-[13px] text-ink-muted hover:bg-panel-hover hover:text-ink" onClick={() => fillExits(side, reference)} title="One percent target, half a percent stop">
             ±1%
           </button>
         </div>
@@ -301,7 +301,7 @@ export function TradePanel({ instrument, lastPrice, draft }: TradePanelProps) {
           </button>
         </div>
         {preview !== null && (
-          <dl data-testid="trade-preview-result" className="tnum grid grid-cols-2 gap-x-3 gap-y-0.5 rounded-md bg-panel-raised p-2 text-[11.5px]">
+          <dl data-testid="trade-preview-result" className="tnum grid grid-cols-2 gap-x-3 gap-y-0.5 rounded-md bg-panel-raised p-2 text-[13px]">
             <dt className="text-ink-faint">Mid</dt>
             <dd className="text-right">{preview.mid_price}</dd>
             <dt className="text-ink-faint">Expected fill</dt>
@@ -312,13 +312,13 @@ export function TradePanel({ instrument, lastPrice, draft }: TradePanelProps) {
             <dd className="text-right">{preview.fee}</dd>
           </dl>
         )}
-        <p data-testid="trade-message" className={cn('min-h-4 text-[11.5px]', message?.tone === 'error' ? 'text-down' : 'text-ink-muted')}>
+        <p data-testid="trade-message" className={cn('min-h-4 text-[13px]', message?.tone === 'error' ? 'text-down' : 'text-ink-muted')}>
           {message?.text ?? (connected ? (problem ?? '') : null)}
         </p>
       </form>
       <div className="flex min-h-0 min-w-0 flex-col">
         <div className="flex h-9 shrink-0 items-center gap-3 border-b border-panel-edge px-3">
-          <h3 className="text-[12px] font-semibold text-ink">Active brackets</h3>
+          <h3 className="text-[13px] font-semibold text-ink">Active brackets</h3>
           <span className="text-ink-faint">{brackets.length}</span>
           <div className="flex-1" />
           <button type="button" aria-label="Refresh" className="grid size-7 place-items-center rounded text-ink-muted hover:bg-panel-hover hover:text-ink disabled:opacity-40" disabled={!connected} onClick={() => void refresh()}>
@@ -326,8 +326,8 @@ export function TradePanel({ instrument, lastPrice, draft }: TradePanelProps) {
           </button>
         </div>
         <div className="min-h-0 flex-1 overflow-auto">
-          <table data-testid="trade-brackets" className="w-full text-left text-[12px]">
-            <thead className="sticky top-0 bg-panel text-[11px] text-ink-faint">
+          <table data-testid="trade-brackets" className="w-full text-left text-[13px]">
+            <thead className="sticky top-0 bg-panel text-[13px] text-ink-faint">
               <tr className="[&>th]:px-3 [&>th]:py-1.5 [&>th]:font-normal">
                 <th>Symbol</th>
                 <th>Side</th>
@@ -376,11 +376,11 @@ export function TradePanel({ instrument, lastPrice, draft }: TradePanelProps) {
             </tbody>
           </table>
           <div className="flex h-9 items-center gap-3 border-y border-panel-edge px-3">
-            <h3 className="text-[12px] font-semibold text-ink">Positions</h3>
+            <h3 className="text-[13px] font-semibold text-ink">Positions</h3>
             <span className="text-ink-faint">{positions.length}</span>
           </div>
-          <table data-testid="trade-positions" className="tnum w-full text-left text-[12px]">
-            <thead className="text-[11px] text-ink-faint">
+          <table data-testid="trade-positions" className="tnum w-full text-left text-[13px]">
+            <thead className="text-[13px] text-ink-faint">
               <tr className="[&>th]:px-3 [&>th]:py-1.5 [&>th]:font-normal">
                 <th>Symbol</th>
                 <th>Venue</th>

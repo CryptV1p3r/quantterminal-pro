@@ -7,9 +7,16 @@ import { liveIntervals, type LiveVenue } from '@quantterminal/sdk/live';
 
 export const VENUE_LABELS: Record<LiveVenue, string> = { binance: 'Binance spot', hyperliquid: 'Hyperliquid perps' };
 
-/** A venue as people write it; a venue of stored bars without a label keeps its own name. */
+/** Exchanges saved bars often come from, as they write their own names. */
+const EXCHANGE_NAMES: Record<string, string> = {
+  nasdaq: 'NASDAQ', nyse: 'NYSE', arca: 'NYSE Arca', amex: 'NYSE American', cboe: 'Cboe', lse: 'LSE', xetra: 'Xetra', euronext: 'Euronext', cme: 'CME', cbot: 'CBOT', nymex: 'NYMEX', comex: 'COMEX', ice: 'ICE', eurex: 'Eurex',
+  coinbase: 'Coinbase', kraken: 'Kraken', bybit: 'Bybit', okx: 'OKX', dydx: 'dYdX', deribit: 'Deribit', bitstamp: 'Bitstamp', ibkr: 'IBKR', tradovate: 'Tradovate', oanda: 'OANDA',
+};
+
+/** A venue as people write it; one nobody here knows keeps the name its bars carry. */
 export function venueLabel(venue: string): string {
-  return Object.hasOwn(VENUE_LABELS, venue) ? VENUE_LABELS[venue as LiveVenue] : venue;
+  if (Object.hasOwn(VENUE_LABELS, venue)) return VENUE_LABELS[venue as LiveVenue];
+  return Object.hasOwn(EXCHANGE_NAMES, venue) ? (EXCHANGE_NAMES[venue] ?? venue) : venue;
 }
 
 export const DEFAULT_MARKETS: Record<LiveVenue, readonly string[]> = {

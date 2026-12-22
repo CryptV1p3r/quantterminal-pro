@@ -84,7 +84,7 @@ export function BottomBar({ rangeEnabled, onRange, dock, onDock, replayOpen, tim
   const clock = new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(now);
   const tabs = replayOpen || dock === 'replay' ? [...DOCK_TABS, { id: 'replay' as const, label: 'Replay' }] : DOCK_TABS;
   return (
-    <div data-testid="bottom-bar" className="@container/bottom flex h-9 shrink-0 items-center gap-0.5 overflow-hidden px-1 text-[12px] whitespace-nowrap">
+    <div data-testid="bottom-bar" className="@container/bottom flex h-10 shrink-0 items-center gap-0.5 overflow-hidden border-t border-panel-edge px-1.5 text-[13px] whitespace-nowrap">
       <div role="group" aria-label="Date range" className="hidden items-center @[800px]/bottom:flex">
         {RANGES.map((r) => (
           <button
@@ -157,7 +157,7 @@ export function BottomBar({ rangeEnabled, onRange, dock, onDock, replayOpen, tim
             {zoneChoices().map((z) => (
               <MenuRadioItem key={z.id} value={z.id} data-testid={`zone-${z.id}`}>
                 <span className="flex-1">{z.label}</span>
-                <span className="text-[11px] text-ink-faint">{zoneOffset(z.id, now)}</span>
+                <span className="text-[12px] text-ink-faint">{zoneOffset(z.id, now)}</span>
               </MenuRadioItem>
             ))}
           </MenuRadioGroup>

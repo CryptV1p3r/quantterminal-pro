@@ -22,7 +22,7 @@ export function StepMenu({ steps, testId }: { steps: BookSteps; testId: string }
             data-step={step ?? ''}
             disabled={step === null}
             aria-label="Price per row"
-            className="tnum flex h-7 items-center gap-1 rounded-md px-2 text-[12px] text-ink-muted hover:bg-panel-hover hover:text-ink disabled:opacity-40 data-[state=open]:bg-panel-hover"
+            className="tnum flex h-7 items-center gap-1 rounded-md px-2 text-[13px] text-ink-muted hover:bg-panel-hover hover:text-ink disabled:opacity-40 data-[state=open]:bg-panel-hover"
           >
             {step === null ? '–' : label(step)}
             <ChevronDown className="size-3" />
@@ -50,7 +50,7 @@ const STATE_TEXT: Record<BookState, string> = { live: 'Every level in step with 
 export function BookStatus({ state, testId }: { state: BookState; testId: string }) {
   return (
     <Tip label={STATE_TEXT[state]}>
-      <span data-testid={testId} data-state={state} role="status" aria-label={STATE_TEXT[state]} className={cn('flex items-center gap-1.5 text-[12px]', state === 'live' ? 'text-ink-muted' : 'text-warn')}>
+      <span data-testid={testId} data-state={state} role="status" aria-label={STATE_TEXT[state]} className={cn('flex items-center gap-1.5 text-[13px]', state === 'live' ? 'text-ink-muted' : 'text-warn')}>
         {state === 'live' ? <Check className="size-3.5" strokeWidth={2} /> : <span className="size-1.5 animate-pulse rounded-full bg-warn" />}
         {state === 'live' ? 'In sync' : state === 'loading' ? 'Loading' : 'Reconnecting'}
       </span>
