@@ -24,6 +24,7 @@ export * from './lake/sql.ts';
 export * from './lake/engine.ts';
 export * from './lake/formats.ts';
 export * from './lake/arrow.ts';
+export * from './lake/series.ts';
 export * from './lake/lake.ts';
 export * from './market/market.ts';
 export * from './orderflow/orderflow.ts';

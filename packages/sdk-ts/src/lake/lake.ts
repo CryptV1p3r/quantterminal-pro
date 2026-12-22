@@ -6,12 +6,13 @@
  */
 
 import { decode } from '../decode.ts';
-import { PRIMITIVE_TABLES, type PrimitiveName, type PrimitiveTypes } from '../primitives.ts';
+import { PRIMITIVE_TABLES, type NormalizedBar, type PrimitiveName, type PrimitiveTypes } from '../primitives.ts';
 import { TABLE_CONTRACTS, createTableSql, type DuckType } from '../schema/columns.ts';
 import { validate, type Issue } from '../validation.ts';
 import { checkMetadata, toArrowIpc, wireRowsFromArrow } from './arrow.ts';
 import { firstValue, toCount, type LakeEngine, type SqlRow } from './engine.ts';
 import { COMPRESSIONS, CSV_SUFFIX, DEFAULT_COMPRESSION, EXPORT_FORMATS, MIME, csvCompressionOf, detectFormat, type ExportFormat } from './formats.ts';
+import { barSeriesOf, barSeriesSql, barsOfColumns, seriesColumnsSql, type BarSeriesSummary } from './series.ts';
 import {
   canonicalProjection,
   columnNames,
@@ -317,6 +318,18 @@ export class DataLake {
     const { predicate, params } = renderFilters(kind, filters);
     const rows = await this.engine.query(selectSql(kind, predicate, `${wireJsonSql(kind)} AS row`), params);
     return rows.map((r) => decode(kind, JSON.parse(String(r.row))));
+  }
+
+  /** Every bar series passing the filters with its span and last day, without loading its bars. */
+  async barSeries(filters: Filters = {}): Promise<BarSeriesSummary[]> {
+    const { predicate, params } = renderFilters('NormalizedBar', filters);
+    return (await this.engine.query(barSeriesSql(predicate), params)).map(barSeriesOf);
+  }
+
+  /** The bars of one series, as `fetch` returns them but read column by column (several times faster). */
+  async fetchBars(symbol: string, venue: string, timeframe: string, range: Pick<Filters, 'startMs' | 'endMs'> = {}): Promise<NormalizedBar[]> {
+    const { predicate, params } = renderFilters('NormalizedBar', { ...range, symbols: [symbol], venues: [venue], where: 'timeframe = ?', params: [timeframe] });
+    return barsOfColumns({ symbol, venue, timeframe }, await this.engine.query(seriesColumnsSql(predicate), params));
   }
 
   // -- export ----------------------------------------------------------------------------------
