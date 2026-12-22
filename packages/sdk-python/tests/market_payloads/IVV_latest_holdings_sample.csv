@@ -1,0 +1,19 @@
+iShares Core S&P 500 ETF
+Fund Holdings as of,"Dec 18, 2026"
+Inception Date,"May 15, 2000"
+Shares Outstanding,"1,000,000,000.00"
+Stock,"-"
+Bond,"-"
+Cash,"-"
+Other,"-"
+ 
+Ticker,Name,Type,Sector,Asset Class,Market Value,Notional Value,Quantity,Price,Location,Exchange,Currency,FX Rate,Market Currency,Accrual Date,Notional Weight,Market Weight
+"NVDA","NVIDIA","EQUITY","Information Technology","Equity","45,000,000,000.00","45,000,000,000.00","250,000,000.00","180.00","United States","NASDAQ","USD","1.00","USD","-","7.09","7.10"
+"BRK B","BERKSHIRE HATHAWAY INC CLASS B","EQUITY","Financials","Equity","10,000,000,000.00","10,000,000,000.00","20,000,000.00","500.00","United States","NYSE","USD","1.00","USD","-","1.57","1.58"
+"BF B","BROWN FORMAN CLASS B","EQUITY","Consumer Staples","Equity","15,000,000.00","15,000,000.00","500,000.00","30.00","United States","NYSE","USD","1.00","USD","-","0.00","0.00"
+"SAMP/RT US","SAMPLE RIGHTS","RIGHTS","Health Care","Equity","1,200.00","1,200.00","400,000.00","0.00","United States","-","USD","1.00","USD","-","-","-"
+"-","SAMPLE ESCROW","EQUITY","Health Care","Equity","0.00","0.00","1,000.00","0.00","United States","-","USD","1.00","USD","-","0.00","0.00"
+"XTSLA","BLK CSH FND TREASURY SL AGENCY","MONEY MARKET","Cash and/or Derivatives","Money Market","500,000,000.00","500,000,000.00","500,000,000.00","1.00","United States","-","USD","1.00","USD","-","0.08","0.08"
+"ESZ6","S&P500 EMINI DEC 26","FUTURES","Cash and/or Derivatives","Futures","0.00","800,000,000.00","2,000.00","6,500.00","United States","Chicago Mercantile Exchange","USD","1.00","USD","-","0.13","0.00"
+ 
+"The content contained herein is owned or licensed by BlackRock and/or its third-party information providers."

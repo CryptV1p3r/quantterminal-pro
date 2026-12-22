@@ -198,8 +198,7 @@ def _parser() -> argparse.ArgumentParser:
 
 
 IVV_HOLDINGS_URL = (
-    "https://www.ishares.com/us/products/239726/ishares-core-sp-500-etf/1467271812596.ajax"
-    "?fileType=csv&fileName=IVV_holdings&dataType=fund"
+    "https://www.ishares.com/us/products/239726/ishares-core-s-p-500-etf/latest-holdings.csv"
 )
 
 #: Releases on the macro calendar: FRED release id, name, importance, headline series, unit.
