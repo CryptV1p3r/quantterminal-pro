@@ -14,14 +14,18 @@ from quantterminal_oms.domain import (
     Cancel,
     CancelRequested,
     FlattenRequested,
+    OrderCancelled,
+    OrderFilled,
     OrderRejected,
+    OrderTriggered,
     Place,
     PriceUpdate,
+    RetryDue,
     SendFailed,
     StopMoveRequested,
     TargetMoveRequested,
 )
-from quantterminal_oms.machine import InvalidRequestError, start, step
+from quantterminal_oms.machine import MAX_REJECTIONS, InvalidRequestError, start, step
 
 
 def price(script: Script, value: float) -> None:
@@ -465,3 +469,172 @@ def test_late_events_for_unknown_orders_are_alerted() -> None:
     s.send(OrderRejected(ts=s.tick(), client_id="b1.STOP.7", reason="?"))
     assert s.b.progress.alerts == ["event for unknown order b1.STOP.7"]
     assert SPEC.smallest_qty == 0.001
+
+
+# -- races and refusals that must not leave a position unprotected ---------------------------------
+
+
+def late_entry_fill(script: Script, qty: float, *, base_fee: float = 0.0, fee: float = 0.0) -> None:
+    script.trade += 1
+    script.send(
+        OrderFilled(
+            ts=script.tick(),
+            client_id="b1.ENTRY.1",
+            trade_id=f"late{script.trade}",
+            qty=qty,
+            price=100.0,
+            base_fee=base_fee,
+            fee=fee,
+        )
+    )
+
+
+def refuse(script: Script, slot: str, reason: str = "insufficient balance") -> None:
+    order = script.b.slot_order(slot)
+    assert order is not None, f"no working order in {slot}"
+    script.send(OrderRejected(ts=script.tick(), client_id=order.client_id, reason=reason))
+
+
+def test_an_entry_fill_that_crossed_the_cancel_is_protected() -> None:
+    s = Script(managed())
+    s.start()
+    s.send(CancelRequested(ts=s.tick(), order_id="b1"))
+    assert s.b.terminal
+    late_entry_fill(s, 0.4)
+    assert s.b.state == "BRACKETS_ACTIVE"
+    assert not s.b.terminal
+    assert s.b.progress.close_reason is None
+    assert s.working()["STOP"].remaining == pytest.approx(0.4)
+    assert s.working()["STOP"].trigger_price == 95.0
+    assert "after the bracket ended" in s.b.progress.alerts[-1]
+    s.fill("TP:tp1")
+    s.fill("TP:tp2")
+    assert s.b.state == "CLOSED"
+    assert s.b.progress.close_reason == "take-profits filled"
+
+
+def test_an_entry_fill_after_a_flatten_is_flattened_too() -> None:
+    s = Script(managed())
+    s.start()
+    s.fill("ENTRY", qty=0.4)
+    s.send(FlattenRequested(ts=s.tick(), order_id="b1"))
+    s.fill("FLATTEN", price=101.0)
+    assert s.b.state == "CLOSED"
+    late_entry_fill(s, 0.6)
+    assert sorted(s.working()) == ["FLATTEN"]
+    assert s.working()["FLATTEN"].qty == pytest.approx(0.6)
+    s.fill("FLATTEN", price=101.0)
+    assert s.b.state == "CLOSED"
+    assert s.b.progress.position == pytest.approx(0.0)
+
+
+@pytest.mark.parametrize("reported", [True, False])
+def test_an_entry_fill_after_the_stop_filled_is_closed(reported: bool) -> None:
+    s = Script(managed())
+    s.start()
+    s.fill("ENTRY", qty=0.4)
+    stop = s.b.slot_order("STOP")
+    assert stop is not None
+    if reported:
+        s.send(OrderTriggered(ts=s.tick(), client_id=stop.client_id))
+    s.fill("STOP", price=94.9)
+    assert s.b.state == "CLOSED"
+    late_entry_fill(s, 0.6)
+    # A new stop at 95 would trigger at once: the rest goes out at market.
+    closing = s.working()["STOP"]
+    assert closing.type == "MARKET"
+    assert closing.qty == pytest.approx(0.6)
+    s.fill("STOP", price=94.5)
+    assert s.b.state == "CLOSED"
+    assert s.b.progress.close_reason == "stopped out"
+
+
+def test_a_triggered_stop_the_venue_cancels_is_closed_from_here() -> None:
+    s = Script(managed())
+    s.start()
+    s.fill("ENTRY")
+    stop = s.b.slot_order("STOP")
+    assert stop is not None
+    s.send(OrderTriggered(ts=s.tick(), client_id=stop.client_id))
+    s.fill("STOP", qty=0.3, price=94.9)
+    s.send(OrderCancelled(ts=s.tick(), client_id=stop.client_id, reason="marginCanceled"))
+    closing = s.working()["STOP"]
+    assert closing.type == "MARKET"
+    assert closing.qty == pytest.approx(0.7)
+    assert "closing it from here" in s.b.progress.alerts[-1]
+    s.fill("STOP", price=94.0)
+    assert s.b.state == "CLOSED"
+
+
+def test_a_refused_stop_is_sent_again_until_the_venue_takes_it() -> None:
+    s = Script(managed(caps=SPOT))
+    s.start()
+    s.fill("ENTRY")
+    price(s, 94.0)
+    for _ in range(MAX_REJECTIONS):
+        refuse(s, "STOP")
+    assert "STOP" not in s.working()
+    assert "position unprotected" in s.b.progress.alerts[-1]
+    waits = []
+    for _ in range(9):
+        due = s.b.progress.retry_at["STOP"]
+        waits.append(due - s.ts)
+        s.send(RetryDue(ts=due - 1, order_id="b1"))
+        assert "STOP" not in s.working()
+        s.ts = due
+        price(s, 93.0)  # a price is as good as the engine's own reminder
+        assert s.working()["STOP"].qty == 1.0
+        refuse(s, "STOP")
+    assert waits == [1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000, 60_000]
+    assert s.b.progress.alerts[-1] != s.b.progress.alerts[-2]
+    assert len([o for o in s.b.orders.values() if o.slot == "STOP"]) <= MAX_REJECTIONS + 1
+    s.send(RetryDue(ts=s.b.progress.retry_at["STOP"], order_id="b1"))
+    s.fill("STOP", price=92.0)
+    assert s.b.state == "CLOSED"
+
+
+def test_a_refused_flatten_is_retried_and_can_be_asked_for_again() -> None:
+    s = Script(managed())
+    s.start()
+    s.fill("ENTRY")
+    s.send(FlattenRequested(ts=s.tick(), order_id="b1"))
+    for _ in range(MAX_REJECTIONS):
+        refuse(s, "FLATTEN")
+    assert s.working() == {}
+    s.send(FlattenRequested(ts=s.tick(), order_id="b1"))  # the user does not have to wait
+    assert sorted(s.working()) == ["FLATTEN"]
+    with pytest.raises(InvalidRequestError):  # nothing to hurry: it is working
+        step(s.b, FlattenRequested(ts=s.tick(), order_id="b1"))
+    s.fill("FLATTEN", price=101.0)
+    assert s.b.state == "CLOSED"
+
+
+# -- fees taken in the coin bought (spot) ----------------------------------------------------------
+
+
+def test_exits_sell_what_is_left_after_a_fee_in_coins() -> None:
+    s = Script(managed(caps=SPOT))
+    s.start()
+    late_entry_fill(s, 1.0, base_fee=0.001, fee=0.1)
+    p = s.b.progress
+    assert p.position == pytest.approx(0.999)
+    exits = s.working()
+    assert exits["TP:tp1"].qty + exits["TP:tp2"].qty == pytest.approx(0.999)
+    price(s, 94.0)
+    assert s.working()["STOP"].qty == pytest.approx(0.999)
+    s.fill("STOP", price=94.0)
+    assert s.b.state == "CLOSED"
+    # Paid 100.00 for 0.999 coins that sold for 93.906.
+    assert p.realized_pnl == pytest.approx(0.999 * 94.0 - 100.0)
+
+
+def test_a_part_of_a_lot_left_by_the_fee_does_not_hold_the_bracket_open() -> None:
+    s = Script(managed(caps=SPOT))
+    s.start()
+    late_entry_fill(s, 1.0, base_fee=0.0004, fee=0.04)
+    exits = s.working()
+    assert exits["TP:tp1"].qty + exits["TP:tp2"].qty == pytest.approx(0.999)
+    s.fill("TP:tp1")
+    s.fill("TP:tp2")
+    assert s.b.state == "CLOSED"
+    assert s.b.progress.alerts[-1] == "0.0006 stays in the account: too little for an order"

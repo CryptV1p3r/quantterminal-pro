@@ -135,6 +135,11 @@ class YClient:
         self.doc.get("chart", type=Map)[key] = value
         await self.socket.send(sync_message(SYNC_UPDATE, self.doc.get_update(before)))
 
+    async def delete(self, key: str) -> None:
+        before = self.doc.get_state()
+        del self.doc.get("chart", type=Map)[key]
+        await self.socket.send(sync_message(SYNC_UPDATE, self.doc.get_update(before)))
+
     def chart(self) -> dict[str, Any]:
         return self.doc.get("chart", type=Map).to_py() or {}
 
@@ -203,6 +208,39 @@ async def test_users_stream_only_their_brackets(tmp_path: Path) -> None:
             assert first["data"]["order"]["order_id"] == "b1"
             with pytest.raises(TimeoutError):
                 await asyncio.wait_for(b.recv(), 0.5)
+
+
+async def test_deletions_reach_the_room_and_stay_deleted(tmp_path: Path) -> None:
+    async with running(tmp_path) as (http, port, _, collab):
+        _, alice_token = await user(http, "alice", [])
+        bob, bob_token = await user(http, "bob", [])
+        created = await http.post("/v1/rooms", json={"name": "BTC"}, headers=auth(alice_token))
+        room_id = created.json()["room_id"]
+        doc = f"room:{room_id}"
+        await http.put(
+            f"/v1/rooms/{room_id}/members/{bob}", json={"role": "view"}, headers=auth(alice_token)
+        )
+        async with (
+            YClient.connect(port, doc, alice_token) as alice,
+            YClient.connect(port, doc, bob_token) as viewer,
+        ):
+            await alice.edit("line", 1)
+            await alice.edit("note", 2)
+            await eventually(lambda: viewer.chart() == {"line": 1.0, "note": 2.0})
+            # A viewer's deletion goes nowhere; an editor's reaches everyone.
+            await viewer.delete("note")
+            await alice.delete("line")
+            await eventually(lambda: "line" not in viewer.chart())
+            assert alice.chart() == {"note": 2.0}
+        await eventually(lambda: doc not in collab._docs)
+        # Loaded again from the stored log, and synced again with a browser that knows it all.
+        assert collab.document(doc).get("chart", type=Map).to_py() == {"note": 2.0}
+        count = "SELECT count(*) FROM doc_updates WHERE doc = ?"
+        stored = collab._con.execute(count, (doc,)).fetchone()
+        async with YClient.connect(port, doc, alice_token, alice.doc) as again:
+            await asyncio.sleep(0.1)
+            assert again.chart() == {"note": 2.0}
+        assert collab._con.execute(count, (doc,)).fetchone() == stored
 
 
 async def test_rooms_roles_and_shared_documents(tmp_path: Path) -> None:

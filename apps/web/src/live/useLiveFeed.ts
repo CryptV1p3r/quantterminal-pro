@@ -5,8 +5,8 @@
  * - bars in a `LiveSeriesStore`: cached lake bars, the REST backfill and the forming bar; panes
  *   read ticks through its tap, React gets a snapshot after each close or REST page and at most
  *   once a second while a bar forms (indicators, sessions, alerts recompute on it);
- * - a rolling tape (trades and book rows) of the order flow market for the footprint, CVD and
- *   DOM ladder;
+ * - a rolling tape (trades and book rows) of the active market for the footprint and CVD, and its
+ *   order book itself, which the DOM ladder and the order book read on every frame;
  * - persistence to the browser lake: closed bars, every trade as a `NormalizedTick`, and the
  *   order flow market's book once a second as a `book_updates` snapshot;
  * - the window's `online`/`offline` events passed to the hub, so it waits instead of retrying
@@ -23,14 +23,16 @@ import {
   newestHole,
   tradeToTick,
   type HistoryUpdate,
+  type LiveBookView,
   type LiveVenue,
   type LiveVenueStatus,
   type LiveWant,
 } from '@quantterminal/sdk/live';
-import { OrderFlowStore, type BookColumns, type BookUpdateRow, type DataLake, type NormalizedBar, type NormalizedTick, type TradeColumns } from '@quantterminal/sdk';
+import { OrderFlowStore, type BookColumns, type DataLake, type TradeColumns } from '@quantterminal/sdk';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { BarSeries } from '../data/loadBars.ts';
+import { LiveSaver } from './saver.ts';
 import { LiveSeriesStore, type Change, type LiveTap } from './store.ts';
 
 /** React hears about a forming bar at most this often; closes and REST pages come at once. */
@@ -39,6 +41,8 @@ const PERSIST_MS = 2_000;
 const CHECKPOINT_MS = 15_000;
 const BOOK_SAMPLE_MS = 1_000;
 const TAPE_WINDOW_MS = 5 * 60_000;
+/** Before a hole whose request failed is asked for again. */
+const STITCH_RETRY_MS = 30_000;
 
 /** The order flow market's rolling tape, as the order flow panel reads it. */
 export interface LiveTapeSource {
@@ -49,6 +53,10 @@ export interface LiveTapeSource {
   book(): BookColumns;
   /** Best bid and ask now (`null` before the first quote). */
   best(): { bid: number | null; ask: number | null };
+  /** The market's order book, to read at any moment (`null` until the market streams). */
+  depth(): LiveBookView | null;
+  /** Visits the trades after `sinceMs`, newest first (`side`: 1 bought, -1 sold), until `visit` returns false. */
+  recentTrades(sinceMs: number, visit: (tsMs: number, price: number, size: number, side: number) => boolean | void): void;
 }
 
 export interface LivePersisted {
@@ -72,7 +80,7 @@ export interface LiveFeed {
 export interface LiveFeedOptions {
   enabled: boolean;
   wants: readonly LiveWant[];
-  /** `symbol@venue` whose trades and book feed the order flow panel (the active pane's market). */
+  /** `symbol@venue` whose trades and book feed the order flow and order book panels (the active pane's market). */
   tapeMarket: string | null;
   /** Save the tape market's book to the lake (once a second) while its depth streams. */
   recordBook: boolean;
@@ -84,12 +92,6 @@ export interface LiveFeedOptions {
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-interface Queues {
-  bars: Map<string, NormalizedBar>;
-  ticks: NormalizedTick[];
-  book: BookUpdateRow[];
-}
-
 export function useLiveFeed({ enabled, wants, tapeMarket, recordBook, lake, persistent, onBarsSaved }: LiveFeedOptions): LiveFeed {
   const store = useMemo(() => new LiveSeriesStore(), []);
   const [series, setSeries] = useState<readonly BarSeries[]>([]);
@@ -100,7 +102,7 @@ export function useLiveFeed({ enabled, wants, tapeMarket, recordBook, lake, pers
   const [tape, setTape] = useState<LiveTapeSource | null>(null);
   const hubRef = useRef<LiveHub | null>(null);
   const tapeRef = useRef<{ market: string; tape: LiveTape; sampledAt: number; sampledChanges: number } | null>(null);
-  const queues = useRef<Queues>({ bars: new Map(), ticks: [], book: [] });
+  const saver = useMemo(() => new LiveSaver(), []);
   const seeded = useRef(new Set<string>());
   /** Series whose first REST page arrived, and holes already stitched (`key after before`). */
   const initialized = useRef(new Set<string>());
@@ -152,11 +154,15 @@ export function useLiveFeed({ enabled, wants, tapeMarket, recordBook, lake, pers
     const id = `${key} ${hole.afterOpenMs} ${hole.beforeOpenMs}`;
     if (stitched.current.has(id)) return;
     stitched.current.add(id);
-    hub.stitch(key, hole.afterOpenMs, hole.beforeOpenMs).catch((e: unknown) => setError(`${key} gap: ${message(e)}`));
+    hub.stitch(key, hole.afterOpenMs, hole.beforeOpenMs).catch((e: unknown) => {
+      setError(`${key} gap: ${message(e)}`);
+      stitched.current.delete(id);
+      window.setTimeout(() => stitchHole(key), STITCH_RETRY_MS);
+    });
   };
 
   const queueClosed = (change: Change) => {
-    for (const bar of change.closed) queues.current.bars.set(`${bar.symbol}@${bar.venue} ${bar.timeframe} ${bar.ts_open}`, bar);
+    for (const bar of change.closed) saver.addBar(bar);
   };
 
   // The hub lives while Live is on.
@@ -183,7 +189,7 @@ export function useLiveFeed({ enabled, wants, tapeMarket, recordBook, lake, pers
           publish(change.structural);
         },
         trades: (venue, symbol, trades) => {
-          for (const t of trades) queues.current.ticks.push(tradeToTick(t));
+          for (const t of trades) saver.addTick(tradeToTick(t));
           const tr = tapeRef.current;
           if (tr !== null && tr.market === `${symbol}@${venue}`) for (const t of trades) tr.tape.addTrade(t);
         },
@@ -203,7 +209,7 @@ export function useLiveFeed({ enabled, wants, tapeMarket, recordBook, lake, pers
             ['ASK', levels.asks],
           ] as const) {
             for (const l of list) {
-              queues.current.book.push(bookRowToUpdate(venue, symbol, { tsMs: last.tsMs, seq: last.seq * 64 + seq, side, price: l.price, size: l.size, snapshot: true }));
+              saver.addBook(bookRowToUpdate(venue, symbol, { tsMs: last.tsMs, seq: last.seq * 64 + seq, side, price: l.price, size: l.size, snapshot: true }));
               seq += 1;
             }
           }
@@ -230,7 +236,7 @@ export function useLiveFeed({ enabled, wants, tapeMarket, recordBook, lake, pers
       hubRef.current = null;
       initialized.current.clear();
     };
-  }, [enabled, store, publish]);
+  }, [enabled, store, saver, publish]);
 
   // What is on screen.
   const wantsKey = JSON.stringify(wants);
@@ -246,7 +252,7 @@ export function useLiveFeed({ enabled, wants, tapeMarket, recordBook, lake, pers
         if (seeded.current.has(key)) continue;
         seeded.current.add(key);
         opened
-          .fetch('NormalizedBar', { symbols: [w.symbol], venues: [w.venue], where: 'timeframe = ?', params: [tf] })
+          .fetchBars(w.symbol, w.venue, tf)
           .then((bars) => {
             if (bars.length > 0) {
               store.seed(key, bars);
@@ -254,7 +260,10 @@ export function useLiveFeed({ enabled, wants, tapeMarket, recordBook, lake, pers
               stitchHole(key);
             }
           })
-          .catch((e: unknown) => setError(`lake: ${message(e)}`));
+          .catch((e: unknown) => {
+            seeded.current.delete(key); // read again when the charts change
+            setError(`lake: ${message(e)}`);
+          });
       }
     }
   }, [wantsKey, enabled, store, publish, lake]);
@@ -268,6 +277,8 @@ export function useLiveFeed({ enabled, wants, tapeMarket, recordBook, lake, pers
     }
     if (tapeRef.current?.market === tapeMarket) return;
     const t = new LiveTape({ windowMs: TAPE_WINDOW_MS });
+    const [symbol = '', venue = ''] = tapeMarket.split('@');
+    const depth = () => hubRef.current?.book(venue as LiveVenue, symbol) ?? null;
     tapeRef.current = { market: tapeMarket, tape: t, sampledAt: 0, sampledChanges: -1 };
     setTape({
       market: tapeMarket,
@@ -275,9 +286,11 @@ export function useLiveFeed({ enabled, wants, tapeMarket, recordBook, lake, pers
       trades: () => t.tradeColumns(),
       book: () => t.bookColumns(),
       best: () => {
-        const top = t.currentLevels(1);
-        return { bid: top.bids[0]?.price ?? null, ask: top.asks[0]?.price ?? null };
+        const top = depth()?.top();
+        return { bid: top?.bid?.price ?? null, ask: top?.ask?.price ?? null };
       },
+      depth,
+      recentTrades: (sinceMs, visit) => t.recentTrades(sinceMs, visit),
     });
   }, [enabled, tapeMarket]);
 
@@ -302,33 +315,24 @@ export function useLiveFeed({ enabled, wants, tapeMarket, recordBook, lake, pers
   // Persistence: closed bars, ticks and sampled book snapshots, every two seconds.
   useEffect(() => {
     if (lake === null) return undefined;
-    let busy = false;
     let flowStore: OrderFlowStore | null = null;
     let lastCheckpoint = performance.now();
     const flush = async () => {
-      const q = queues.current;
-      if (busy || (q.bars.size === 0 && q.ticks.length === 0 && q.book.length === 0)) return;
-      busy = true;
-      queues.current = { bars: new Map(), ticks: [], book: [] };
-      try {
-        const bars = [...q.bars.values()];
-        const wrote = { bars: 0, ticks: 0, book: 0 };
-        if (bars.length > 0) wrote.bars = await lake.ingest('NormalizedBar', bars);
-        if (q.ticks.length > 0) wrote.ticks = await lake.ingest('NormalizedTick', q.ticks);
-        if (q.book.length > 0) {
+      const saved = await saver.flush({
+        bars: (rows) => lake.ingest('NormalizedBar', rows),
+        ticks: (rows) => lake.ingest('NormalizedTick', rows),
+        book: async (rows) => {
           flowStore ??= await OrderFlowStore.open(lake.engine);
-          wrote.book = await flowStore.ingestBook(q.book);
-        }
-        setPersisted((p) => ({ bars: p.bars + wrote.bars, ticks: p.ticks + wrote.ticks, book: p.book + wrote.book }));
-        if (wrote.bars > 0) savedRef.current?.();
-        if (persistent && performance.now() - lastCheckpoint > CHECKPOINT_MS) {
-          lastCheckpoint = performance.now();
-          await lake.checkpoint();
-        }
-      } catch (e) {
-        setError(`lake: ${message(e)}`);
-      } finally {
-        busy = false;
+          return flowStore.ingestBook(rows);
+        },
+      });
+      if (saved === null) return;
+      if (saved.errors.length > 0) setError(`lake: ${saved.errors.join('; ')}`);
+      if (saved.bars + saved.ticks + saved.book > 0) setPersisted((p) => ({ bars: p.bars + saved.bars, ticks: p.ticks + saved.ticks, book: p.book + saved.book }));
+      if (saved.bars > 0) savedRef.current?.();
+      if (persistent && performance.now() - lastCheckpoint > CHECKPOINT_MS) {
+        lastCheckpoint = performance.now();
+        await lake.checkpoint().catch((e: unknown) => setError(`lake: ${message(e)}`));
       }
     };
     const timer = window.setInterval(() => void flush(), PERSIST_MS);
@@ -336,7 +340,7 @@ export function useLiveFeed({ enabled, wants, tapeMarket, recordBook, lake, pers
       window.clearInterval(timer);
       void flush();
     };
-  }, [lake, persistent]);
+  }, [lake, persistent, saver]);
 
   const loadOlder = useCallback(
     (key: string) => {

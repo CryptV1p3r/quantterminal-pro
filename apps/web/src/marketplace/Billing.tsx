@@ -96,7 +96,7 @@ export function Billing({ ctx }: { ctx: MarketContext }) {
           const creator = d.creator_id === me.user_id;
           const buyer = d.buyer_id === me.user_id;
           return (
-            <div key={d.dispute_id} data-testid="market-dispute" data-dispute={d.dispute_id} data-status={d.status} className="rounded border border-panel-edge p-1.5">
+            <div key={d.dispute_id} data-testid="market-dispute" data-dispute={d.dispute_id} data-status={d.status} className="rounded-md bg-panel-raised p-1.5">
               <div className="flex flex-wrap gap-2">
                 <span className="font-semibold">{title(d.listing_id)}</span>
                 <span>{d.status}</span>

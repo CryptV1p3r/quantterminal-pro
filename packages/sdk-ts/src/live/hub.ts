@@ -11,7 +11,14 @@
  * - After a socket failure the hub fills the gap over REST from the newest closed bar of every
  *   series of that venue. Buckets that never got their closing kline (a close that fell between
  *   the backfill and the subscription, or a Hyperliquid bucket finalized on roll) are confirmed
- *   from REST too.
+ *   from REST too. A backfill or a fill that fails is asked for again with growing waits, from the
+ *   oldest bar still owed, so one lost request never leaves a hole in the chart or the lake.
+ * - Each trade comes out once: sockets that overlap during a rotation, and the recent trades
+ *   Hyperliquid replays on every subscription, would otherwise count twice in the CVD.
+ * - A market with a book on screen gets all of it: on Binance every depth change over a REST
+ *   snapshot of 5,000 levels a side, taken again when an update is missing, after a reconnect and
+ *   when the price nears the end of what the snapshot covered; on Hyperliquid the 20 levels of the
+ *   `l2` diff stream, subscribed again when a diff does not fit. `book()` reads it at any moment.
  * - `loadOlder` pages backward through REST history when the chart scrolls past its first bar.
  * - `stitch` fills a hole between bars the caller already holds and the first REST page (cached
  *   lake bars from an earlier session end hours before the newest 1,000 bars start).
@@ -20,12 +27,12 @@
  *   publishes no server clock, so it reports the ping round trip.
  */
 
-import { BinanceHistory, fillGap, HyperliquidHistory, mergeBars, RateLimitedError, type HistorySource } from './backfill.ts';
+import { BinanceHistory, fillGap, HttpError, HyperliquidHistory, mergeBars, RateLimitedError, type HistorySource } from './backfill.ts';
 import { binanceStreams, type BinanceTradeStream } from './binance.ts';
-import { BookState } from './book.ts';
-import { CandleBuilder, type BarUpdate } from './candles.ts';
-import { binanceProtocol, ConnectionPool, hyperliquidProtocol, systemTimers, type ConnectionState, type ConnectionStatus, type SocketFactory, type Timers, type VenueProtocol } from './connection.ts';
-import { hyperliquidStreams } from './hyperliquid.ts';
+import { BookState, type LiveBookView } from './book.ts';
+import { CandleBuilder, RecentIds, type BarUpdate } from './candles.ts';
+import { backoffDelay, binanceProtocol, ConnectionPool, hyperliquidProtocol, systemTimers, type ConnectionState, type ConnectionStatus, type SocketFactory, type Timers, type VenueProtocol } from './connection.ts';
+import { HYPERLIQUID_L2_LEVELS, hyperliquidStreams } from './hyperliquid.ts';
 import { nextBucketOpen } from './timeframes.ts';
 import { LIVE_VENUES, type BookLevel, type BookRow, type LiveEvent, type LiveTrade, type LiveVenue } from './types.ts';
 import type { NormalizedBar } from '../primitives.ts';
@@ -34,7 +41,7 @@ export interface LiveWant {
   venue: LiveVenue;
   symbol: string;
   timeframes: readonly string[];
-  /** Stream depth for a DOM ladder / footprint book. */
+  /** Stream the order book (without it, only the best bid and ask). */
   book?: boolean;
 }
 
@@ -89,6 +96,27 @@ export interface LiveHubOptions {
 
 /** How long the first connection waits for the server clock before it goes ahead without it. */
 const CLOCK_SYNC_WAIT_MS = 5_000;
+/** Waits before a failed backfill or gap fill is tried again: doubling, with jitter. */
+const RETRY_BASE_MS = 2_000;
+const RETRY_CAP_MS = 60_000;
+
+/** A new book waits this long for its first depth change before it asks for the snapshot. */
+const BOOK_FIRST_DIFF_MS = 1_500;
+/**
+ * A snapshot that did not meet the stream is asked for again after this, doubling: each costs 250 of
+ * the 6,000 request weight Binance grants a minute. A book that broke within `BOOK_SETTLED_MS` of
+ * loading waits the same way. A broken `l2` subscription is renewed at most every `BOOK_RENEW_MS`.
+ */
+const BOOK_RETRY_MS = 1_000;
+const BOOK_SETTLED_MS = 10_000;
+const BOOK_RENEW_MS = 5_000;
+/** A book running out of known levels takes a new snapshot at most this often. */
+const BOOK_EXTEND_MS = 30_000;
+
+/** The venue refuses the request itself (an unknown symbol): asking again cannot help. */
+function refused(error: unknown): boolean {
+  return error instanceof HttpError && error.status >= 400 && error.status < 500 && error.status !== 408;
+}
 
 /** Series key, the same `symbol@venue timeframe` the web workspace uses. */
 export function liveKey(venue: LiveVenue, symbol: string, timeframe: string): string {
@@ -110,7 +138,27 @@ interface Series {
   oldest: number | null;
   exhausted: boolean;
   initial: 'pending' | 'loading' | 'done';
-  confirming: boolean;
+  /** Bars to fetch again, from this open on: a gap after a reconnect or an unconfirmed close. */
+  owed: { from: number; reason: 'gap' | 'confirm' } | null;
+  filling: boolean;
+  /** Requests failed in a row, and the timer of the next one. */
+  failures: number;
+  retry: unknown;
+}
+
+/** The book of one market and, while it is on screen, what keeps its depth in sequence. */
+interface BookFeed {
+  venue: LiveVenue;
+  symbol: string;
+  state: BookState;
+  wanted: boolean;
+  loading: boolean;
+  /** When the depth was last loaded, and how often in a row that has failed since it last held. */
+  loadedMs: number;
+  failures: number;
+  timer: unknown;
+  /** The timer is a wait after a failure, which new messages must not cut short. */
+  waiting: boolean;
 }
 
 export class LiveHub {
@@ -122,9 +170,13 @@ export class LiveHub {
   private readonly initialBars: number;
   private readonly maxGapPages: number;
   private readonly confirmDelayMs: number;
+  private readonly random: () => number;
   private readonly series = new Map<string, Series>();
-  private readonly books = new Map<string, BookState>();
+  private readonly books = new Map<string, BookFeed>();
+  private readonly tradeIds = new Map<string, RecentIds>();
   private wants: LiveWant[] = [];
+  /** Hyperliquid's book stream: `l2`, or the fast `l2Book` once the venue refused `l2`. */
+  private hyperliquidBook: 'l2' | 'l2Book' = 'l2';
   private latency: Record<LiveVenue, number | null> = { binance: null, hyperliquid: null };
   private started = false;
   /** The first clock sync has finished (or timed out): REST windows and stream times use it. */
@@ -139,6 +191,7 @@ export class LiveHub {
     this.initialBars = options.initialBars ?? 1000;
     this.maxGapPages = options.maxGapPages ?? 20;
     this.confirmDelayMs = options.confirmDelayMs ?? 1_500;
+    this.random = options.random ?? Math.random;
     const binanceSource = options.history?.binance ?? new BinanceHistory();
     this.sources = { binance: binanceSource, hyperliquid: options.history?.hyperliquid ?? new HyperliquidHistory() };
     const protocols: Record<LiveVenue, VenueProtocol> = {
@@ -184,17 +237,31 @@ export class LiveHub {
             oldest: null,
             exhausted: false,
             initial: 'pending',
-            confirming: false,
+            owed: null,
+            filling: false,
+            failures: 0,
+            retry: null,
           });
         }
       }
       // Every market keeps a book: best bid/ask always streams, depth only where a ladder wants it.
       const mk = marketKey(w.venue, w.symbol);
       keepBooks.add(mk);
-      if (!this.books.has(mk)) this.books.set(mk, new BookState(w.venue, w.symbol));
+      if (!this.books.has(mk)) this.books.set(mk, { venue: w.venue, symbol: w.symbol, state: new BookState(w.venue, w.symbol), wanted: false, loading: false, loadedMs: -Infinity, failures: 0, timer: null, waiting: false });
+      if (!this.tradeIds.has(mk)) this.tradeIds.set(mk, new RecentIds());
     }
-    for (const key of [...this.series.keys()]) if (!keep.has(key)) this.series.delete(key);
-    for (const mk of [...this.books.keys()]) if (!keepBooks.has(mk)) this.books.delete(mk);
+    for (const [key, s] of [...this.series]) {
+      if (keep.has(key)) continue;
+      this.clearRetry(s);
+      this.series.delete(key);
+    }
+    for (const [mk, feed] of [...this.books]) {
+      const wanted = this.wants.some((w) => w.book === true && marketKey(w.venue, w.symbol) === mk);
+      if (wanted !== feed.wanted) this.wantBook(feed, wanted);
+      if (keepBooks.has(mk)) continue;
+      this.books.delete(mk);
+      this.tradeIds.delete(mk);
+    }
     for (const venue of LIVE_VENUES) this.pools[venue].setStreams(this.streamsOf(venue));
     if (!this.started) this.start();
     else this.loadInitial();
@@ -214,7 +281,7 @@ export class LiveHub {
       const list =
         venue === 'binance'
           ? binanceStreams(symbol, { trades: this.binanceTrades, timeframes: [...timeframes], bookTicker: true, depth: book })
-          : hyperliquidStreams(symbol, { timeframes: [...timeframes], bbo: true, book, fast: true });
+          : hyperliquidStreams(symbol, { timeframes: [...timeframes], bbo: true, book: book && this.hyperliquidBook });
       for (const s of list) streams.add(s);
     }
     return [...streams];
@@ -236,6 +303,7 @@ export class LiveHub {
       this.ready = true;
       for (const venue of LIVE_VENUES) this.pools[venue].start();
       this.loadInitial();
+      for (const feed of this.books.values()) if (feed.wanted) this.firstSnapshot(feed);
     };
     waited = this.timers.setTimeout(go, CLOCK_SYNC_WAIT_MS);
     void this.syncClocks().finally(go);
@@ -259,15 +327,20 @@ export class LiveHub {
     if (this.clockTimer !== null) this.timers.clearTimeout(this.clockTimer);
     this.clockTimer = null;
     for (const venue of LIVE_VENUES) this.pools[venue].stop();
+    for (const s of this.series.values()) this.clearRetry(s);
+    for (const feed of this.books.values()) this.wantBook(feed, false);
     this.series.clear();
     this.books.clear();
+    this.tradeIds.clear();
     this.wants = [];
   }
 
   setNetwork(online: boolean): void {
     this.online = online;
     for (const venue of LIVE_VENUES) this.pools[venue].setNetwork(online);
-    if (online && this.started) this.loadInitial();
+    if (!online || !this.started) return;
+    this.loadInitial();
+    for (const s of this.series.values()) void this.fill(s);
   }
 
   venueStatus(venue: LiveVenue): LiveVenueStatus {
@@ -325,6 +398,8 @@ export class LiveHub {
       const page = await this.withRetry(s.venue, () => this.sources[s.venue].latest(s.symbol, s.timeframe, this.initialBars));
       if (this.series.get(s.key) !== s) return;
       s.initial = 'done';
+      s.failures = 0;
+      this.clearRetry(s);
       s.oldest = page.bars[0]?.ts_open ?? null;
       s.exhausted = page.bars.length === 0;
       const updates = s.builder.applyHistory(page, page.window);
@@ -333,6 +408,7 @@ export class LiveHub {
     } catch (error) {
       s.initial = 'pending';
       this.events.error?.(`${s.key} history: ${error instanceof Error ? error.message : String(error)}`);
+      if (!refused(error)) this.retryLater(s, () => this.loadInitial());
     }
   }
 
@@ -382,39 +458,184 @@ export class LiveHub {
     return added.length;
   }
 
-  private onOpened(venue: LiveVenue, gapSinceMs: number | null): void {
-    this.loadInitial();
-    if (gapSinceMs === null) return;
-    for (const s of this.series.values()) {
-      if (s.venue === venue && s.initial === 'done') void this.fill(s, 'gap');
+  // -- order books -------------------------------------------------------------------------------
+
+  /** The book of a market on screen, to read at any moment (`null`: not on screen). */
+  book(venue: LiveVenue, symbol: string): LiveBookView | null {
+    return this.books.get(marketKey(venue, symbol))?.state ?? null;
+  }
+
+  private wantBook(feed: BookFeed, wanted: boolean): void {
+    feed.wanted = wanted;
+    feed.failures = 0;
+    feed.loadedMs = -Infinity;
+    if (feed.timer !== null) this.timers.clearTimeout(feed.timer);
+    feed.timer = null;
+    feed.waiting = false;
+    // Without its stream the depth would grow old under a live best bid and ask.
+    feed.state.clearDepth();
+    if (wanted && this.ready) this.firstSnapshot(feed);
+  }
+
+  /** Binance: the snapshot follows the first depth change, or a short wait in a quiet market. */
+  private firstSnapshot(feed: BookFeed): void {
+    if (feed.venue !== 'binance') return;
+    feed.state.expectSnapshot();
+    this.loadBookIn(feed, BOOK_FIRST_DIFF_MS);
+  }
+
+  private loadBookIn(feed: BookFeed, wait: number): void {
+    if (feed.timer !== null) this.timers.clearTimeout(feed.timer);
+    feed.timer = this.timers.setTimeout(() => {
+      feed.timer = null;
+      feed.waiting = false;
+      void this.loadBook(feed);
+    }, wait);
+  }
+
+  /** Loads the depth again after a wait that grows with the failures in a row. */
+  private retryBook(feed: BookFeed, baseMs: number): void {
+    this.loadBookIn(feed, backoffDelay(feed.failures, baseMs, RETRY_CAP_MS, this.random));
+    feed.waiting = true;
+    feed.failures += 1;
+  }
+
+  private async loadBook(feed: BookFeed): Promise<void> {
+    const source = this.sources[feed.venue];
+    if (!feed.wanted || feed.loading || source.depth === undefined) return;
+    if (feed.timer !== null) this.timers.clearTimeout(feed.timer);
+    feed.timer = null;
+    feed.waiting = false;
+    feed.loading = true;
+    feed.state.expectSnapshot();
+    try {
+      const { depth, limit } = await this.withRetry(feed.venue, () => (source.depth as NonNullable<HistorySource['depth']>)(feed.symbol));
+      feed.loading = false;
+      if (!feed.wanted) return;
+      const { rows, need } = feed.state.applyDepth(depth, limit);
+      if (need !== null) {
+        this.retryBook(feed, BOOK_RETRY_MS);
+        return;
+      }
+      feed.loadedMs = this.timers.now();
+      this.emitBook(feed, rows);
+    } catch (error) {
+      feed.loading = false;
+      if (!feed.wanted) return;
+      this.events.error?.(`${feed.symbol}@${feed.venue} order book: ${error instanceof Error ? error.message : String(error)}`);
+      if (!refused(error)) this.retryBook(feed, RETRY_BASE_MS);
     }
   }
 
-  private async fill(s: Series, reason: 'gap' | 'confirm'): Promise<void> {
-    if (s.confirming) return;
-    const fromOpen = reason === 'confirm' ? (s.builder.unconfirmed()[0] ?? s.builder.lastFinalOpen) : s.builder.lastFinalOpen;
-    if (fromOpen === null) return;
-    s.confirming = true;
+  /** The depth broke its sequence, or never had one: load it again the way the venue offers. */
+  private repairBook(feed: BookFeed): void {
+    if (!feed.wanted || feed.loading || feed.waiting) return;
+    const held = this.timers.now() - feed.loadedMs;
+    if (feed.venue === 'binance') {
+      if (held < BOOK_SETTLED_MS) {
+        this.retryBook(feed, BOOK_RETRY_MS);
+        return;
+      }
+      if (Number.isFinite(held)) feed.failures = 0;
+      void this.loadBook(feed);
+      return;
+    }
+    const all = this.streamsOf(feed.venue);
+    const own = new Set(hyperliquidStreams(feed.symbol, { timeframes: [], bbo: false, book: this.hyperliquidBook }).slice(1));
+    this.pools[feed.venue].setStreams(all.filter((s) => !own.has(s)));
+    this.pools[feed.venue].setStreams(all);
+    feed.waiting = true;
+    feed.timer = this.timers.setTimeout(() => {
+      feed.timer = null;
+      feed.waiting = false;
+    }, BOOK_RENEW_MS);
+  }
+
+  private emitBook(feed: BookFeed, rows: BookRow[]): void {
+    if (rows.length > 0) this.events.book?.(feed.venue, feed.symbol, rows, feed.state.top());
+  }
+
+  private onOpened(venue: LiveVenue, gapSinceMs: number | null): void {
+    this.loadInitial();
+    if (gapSinceMs === null) return;
+    // Changes were missed; a quiet market would not show it for a while.
+    for (const feed of this.books.values()) if (feed.venue === venue && feed.wanted) void this.loadBook(feed);
+    for (const s of this.series.values()) {
+      if (s.venue !== venue || s.initial !== 'done') continue;
+      this.owe(s, 'gap', s.builder.lastFinalOpen);
+      void this.fill(s);
+    }
+  }
+
+  /** Notes that the bars of a series from `from` on must be fetched again. */
+  private owe(s: Series, reason: 'gap' | 'confirm', from: number | null): void {
+    if (from === null) return;
+    if (s.owed === null) s.owed = { from, reason };
+    else s.owed = { from: Math.min(s.owed.from, from), reason: s.owed.reason === 'gap' ? 'gap' : reason };
+  }
+
+  /** Fetches what a series is owed; whatever becomes due meanwhile, or fails, is fetched after. */
+  private async fill(s: Series): Promise<void> {
+    if (s.filling || s.owed === null) return;
+    this.clearRetry(s);
+    const { from, reason } = s.owed;
+    s.owed = null;
+    s.filling = true;
+    let failed: unknown = null;
     try {
       const source = this.sources[s.venue];
       const now = this.timers.now() + source.clockOffsetMs;
-      const gap = await this.withRetry(s.venue, () => fillGap(source, s.symbol, s.timeframe, fromOpen, now, this.maxGapPages));
+      const gap = await this.withRetry(s.venue, () => fillGap(source, s.symbol, s.timeframe, from, now, this.maxGapPages));
       if (this.series.get(s.key) !== s) return;
+      s.failures = 0;
       const updates = s.builder.applyHistory({ bars: gap.bars, forming: gap.forming }, gap.window);
       if (gap.reset) s.oldest = gap.bars[0]?.ts_open ?? null;
       this.events.history?.(s.key, { reason: gap.reset ? 'reset' : reason, bars: gap.bars, forming: gap.forming });
       if (updates.length > 0) this.events.bars?.(s.key, updates);
     } catch (error) {
+      failed = error;
       this.events.error?.(`${s.key} ${reason}: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
-      s.confirming = false;
+      s.filling = false;
     }
+    if (this.series.get(s.key) !== s) return;
+    if (failed !== null) {
+      this.owe(s, reason, from);
+      if (!refused(failed)) this.retryLater(s, () => void this.fill(s));
+      return;
+    }
+    const due = s.owed as Series['owed'];
+    if (due?.reason === 'gap') void this.fill(s);
+    else if (due !== null) this.confirmLater(s);
   }
 
+  private clearRetry(s: Series): void {
+    if (s.retry !== null) this.timers.clearTimeout(s.retry);
+    s.retry = null;
+  }
+
+  /** Runs `again` after a wait that grows with the failures in a row; at once when back online. */
+  private retryLater(s: Series, again: () => void): void {
+    if (this.series.get(s.key) !== s) return;
+    this.clearRetry(s);
+    const wait = backoffDelay(s.failures, RETRY_BASE_MS, RETRY_CAP_MS, this.random);
+    s.failures += 1;
+    s.retry = this.timers.setTimeout(() => {
+      s.retry = null;
+      if (this.online) again();
+    }, wait);
+  }
+
+  /** Confirms the closes a venue never sent, once the venue had time to publish them. */
   private scheduleConfirm(s: Series): void {
-    if (s.confirming) return;
-    this.timers.setTimeout(() => {
-      if (this.series.get(s.key) === s) void this.fill(s, 'confirm');
+    this.owe(s, 'confirm', s.builder.unconfirmed()[0] ?? s.builder.lastFinalOpen);
+    if (!s.filling && s.retry === null) this.confirmLater(s);
+  }
+
+  private confirmLater(s: Series): void {
+    s.retry = this.timers.setTimeout(() => {
+      s.retry = null;
+      void this.fill(s);
     }, this.confirmDelayMs);
   }
 
@@ -422,6 +643,7 @@ export class LiveHub {
     switch (event.kind) {
       case 'trade': {
         const t = event.trade;
+        if (this.tradeIds.get(marketKey(venue, t.symbol))?.add(t.tradeId) !== true) return;
         if (venue === 'binance') {
           const age = event.recvMs + this.sources.binance.clockOffsetMs - t.eventMs;
           const prev = this.latency.binance;
@@ -445,15 +667,33 @@ export class LiveHub {
         if (rolled || s.builder.unconfirmed().length > 0) this.scheduleConfirm(s);
         return;
       }
-      case 'top':
-      case 'depth': {
-        const symbol = event.kind === 'top' ? event.top.symbol : event.depth.symbol;
-        const book = this.books.get(marketKey(venue, symbol));
-        if (book === undefined) return;
-        const rows = event.kind === 'top' ? book.applyTop(event.top) : book.applyDepth(event.depth);
-        if (rows.length > 0) this.events.book?.(venue, symbol, rows, book.top());
+      case 'top': {
+        const feed = this.books.get(marketKey(venue, event.top.symbol));
+        if (feed !== undefined) this.emitBook(feed, feed.state.applyTop(event.top));
         return;
       }
+      case 'depth': {
+        const feed = this.books.get(marketKey(venue, event.depth.symbol));
+        if (feed === undefined || !feed.wanted) return;
+        this.emitBook(feed, feed.state.applyDepth(event.depth, event.depth.base === true ? HYPERLIQUID_L2_LEVELS : null).rows);
+        return;
+      }
+      case 'diff': {
+        const feed = this.books.get(marketKey(venue, event.diff.symbol));
+        if (feed === undefined || !feed.wanted) return;
+        const { rows, need } = feed.state.applyDiff(event.diff);
+        this.emitBook(feed, rows);
+        if (need !== null) this.repairBook(feed);
+        else if (feed.state.thin && this.timers.now() - feed.loadedMs >= BOOK_EXTEND_MS) void this.loadBook(feed);
+        return;
+      }
+      case 'subscription':
+        // `l2` is newer than `l2Book`: a server without it still answers the older one.
+        if (venue === 'hyperliquid' && !event.ok && this.hyperliquidBook === 'l2' && /"l2\\?"/.test(event.detail)) {
+          this.hyperliquidBook = 'l2Book';
+          this.pools.hyperliquid.setStreams(this.streamsOf('hyperliquid'));
+        }
+        return;
       default:
         return;
     }

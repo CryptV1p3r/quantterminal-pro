@@ -6,6 +6,7 @@ import { eventMarkers, shortLabel, surprise } from './calendar.ts';
 import { changeColor, changeRange } from './colors.ts';
 import { statement, valuation } from './fundamentals.ts';
 import { DAY_MS, lakeSnapshot } from './snapshot.ts';
+import { PALETTE } from '../ui/palette.ts';
 
 const T0 = Date.UTC(2026, 11, 1);
 const HOUR = 3_600_000;
@@ -57,11 +58,11 @@ describe('lakeSnapshot', () => {
 
 describe('colors', () => {
   it('maps changes onto a diverging scale', () => {
-    expect(changeColor(0, 0.02)).toBe('rgb(54, 62, 74)');
-    expect(changeColor(0.05, 0.02)).toBe('rgb(38, 166, 154)');
-    expect(changeColor(-0.02, 0.02)).toBe('rgb(239, 83, 80)');
-    expect(changeColor(null, 0.02)).toBe('rgb(54, 62, 74)');
-    expect(changeColor(0.01, 0.02)).toBe('rgb(46, 114, 114)');
+    expect(changeColor(0, 0.02)).toBe('rgb(44, 47, 52)');
+    expect(changeColor(0.05, 0.02)).toBe('rgb(47, 185, 138)');
+    expect(changeColor(-0.02, 0.02)).toBe('rgb(238, 93, 108)');
+    expect(changeColor(null, 0.02)).toBe('rgb(44, 47, 52)');
+    expect(changeColor(0.01, 0.02)).toBe('rgb(46, 116, 95)');
   });
 
   it('scales to the 90th percentile of absolute changes', () => {
@@ -155,9 +156,9 @@ describe('calendar', () => {
   it('turns events into colored markers and measures surprises', () => {
     const events = [event('CPI', 3, 3.1, 3.0, 2.9), event('PMI', 2, 49, null, 50), event('Claims', 1, null, 220, 215)];
     expect(eventMarkers(events)).toEqual([
-      { time: T0 + 3 * HOUR, position: 'aboveBar', shape: 'square', color: '#ef5350', text: 'CPI' },
-      { time: T0 + 2 * HOUR, position: 'aboveBar', shape: 'square', color: '#f5a623', text: 'PMI' },
-      { time: T0 + HOUR, position: 'aboveBar', shape: 'square', color: '#8a8f9c', text: 'C' },
+      { time: T0 + 3 * HOUR, position: 'aboveBar', shape: 'square', color: PALETTE.down, text: 'CPI' },
+      { time: T0 + 2 * HOUR, position: 'aboveBar', shape: 'square', color: PALETTE.warn, text: 'PMI' },
+      { time: T0 + HOUR, position: 'aboveBar', shape: 'square', color: PALETTE.muted, text: 'C' },
     ]);
     expect(surprise(events[0]!)).toBeCloseTo(0.1, 12);
     expect(['CPI YoY', 'Nonfarm payrolls (k)', 'FOMC rate decision', 'BoE bank rate', 'Initial jobless claims (k)'].map(shortLabel)).toEqual([

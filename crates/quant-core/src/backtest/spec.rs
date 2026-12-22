@@ -24,8 +24,8 @@
 //! fields (`open`, `high`, `low`, `close`, `volume`) or indicator outputs (`fast_ema` for the
 //! first output, `bb.upper` for a named one), optionally lagged (`dc.upper[1]` is the value one
 //! bar earlier). Rules: `cross_above`, `cross_below`, `gt`, `ge`,
-//! `lt`, `le` (two operands), `all`, `any` (lists) and `not`. A rule is false wherever an
-//! operand is still warming up.
+//! `lt`, `le` (two operands), `all`, `any` (lists) and `not`. A comparison whose operand is
+//! still warming up is unknown, and so is its `not`; only a rule known to be true acts.
 //!
 //! Every rule reads only the bar that closed and the one before it, and indicators are causal,
 //! so a compiled strategy cannot see the future.
@@ -803,37 +803,53 @@ impl Rule {
         })
     }
 
-    fn eval(&self, i: usize) -> bool {
+    /// Three-valued: `None` where an operand is still warming up, so that `not` never turns a
+    /// missing indicator into a signal.
+    fn eval(&self, i: usize) -> Option<bool> {
         match self {
             Rule::Compare(cmp, a, b) => {
                 let (x, y) = (a.at(i), b.at(i));
                 if !(x.is_finite() && y.is_finite()) {
-                    return false;
+                    return None;
                 }
-                match cmp {
+                Some(match cmp {
                     Cmp::Gt => x > y,
                     Cmp::Ge => x >= y,
                     Cmp::Lt => x < y,
                     Cmp::Le => x <= y,
                     Cmp::CrossAbove | Cmp::CrossBelow => {
                         if i == 0 {
-                            return false;
+                            return None;
                         }
                         let (px, py) = (a.at(i - 1), b.at(i - 1));
                         if !(px.is_finite() && py.is_finite()) {
-                            return false;
+                            return None;
                         }
                         match cmp {
                             Cmp::CrossAbove => px <= py && x > y,
                             _ => px >= py && x < y,
                         }
                     }
-                }
+                })
             }
-            Rule::All(rules) => rules.iter().all(|r| r.eval(i)),
-            Rule::Any(rules) => rules.iter().any(|r| r.eval(i)),
-            Rule::Not(r) => !r.eval(i),
+            Rule::All(rules) => Self::decide(rules, i, false),
+            Rule::Any(rules) => Self::decide(rules, i, true),
+            Rule::Not(r) => r.eval(i).map(|known| !known),
         }
+    }
+
+    /// The value of a list of rules that a single `decisive` one settles (`false` for `all`,
+    /// `true` for `any`): unknown if none is decisive but one is unknown.
+    fn decide(rules: &[Rule], i: usize, decisive: bool) -> Option<bool> {
+        let mut out = Some(!decisive);
+        for rule in rules {
+            match rule.eval(i) {
+                Some(value) if value == decisive => return Some(decisive),
+                Some(_) => {}
+                None => out = None,
+            }
+        }
+        out
     }
 }
 
@@ -873,7 +889,7 @@ pub struct CompiledStrategy {
 
 impl CompiledStrategy {
     fn holds(rule: &Option<Rule>, i: usize) -> bool {
-        rule.as_ref().is_some_and(|r| r.eval(i))
+        rule.as_ref().is_some_and(|r| r.eval(i) == Some(true))
     }
 
     fn distances(&self, i: usize) -> (Option<f64>, Option<f64>) {
@@ -1058,6 +1074,56 @@ mod tests {
         }
         let result = crate::backtest::run_bars(&bars, &mut strategy, &Default::default()).unwrap();
         assert!(result.metrics.trade_count > 0);
+    }
+
+    #[test]
+    fn negated_rules_wait_for_the_warm_up_too() {
+        let (o, h, l, c, v) = trending(60);
+        let bars = BarInput {
+            open: &o,
+            high: &h,
+            low: &l,
+            close: &c,
+            volume: &v,
+            ts_open_ms: None,
+        };
+        let first_entry = |rule: &str| {
+            let json = format!(
+                r#"{{"name": "n", "indicators": {{"slow": {{"id": "sma", "params": {{"period": 20}}}}}},
+                    "entry_long": {rule}}}"#
+            );
+            let spec = StrategySpec::from_json(&json).unwrap();
+            let mut strategy = spec.compile(&spec.defaults(), &bars).unwrap();
+            (0..60).find(|&i| strategy.on_bar(i, PositionSide::Flat).is_some())
+        };
+        // The 20-bar average exists from bar 19. The rising closes stay above it.
+        assert_eq!(first_entry(r#"{"gt": ["close", "slow"]}"#), Some(19));
+        assert_eq!(
+            first_entry(r#"{"not": {"le": ["close", "slow"]}}"#),
+            Some(19)
+        );
+        // A cross needs the bar before as well, and there is none before bar 0.
+        assert_eq!(
+            first_entry(r#"{"not": {"cross_below": ["close", "slow"]}}"#),
+            Some(20)
+        );
+        assert_eq!(
+            first_entry(r#"{"not": {"cross_below": ["close", 0]}}"#),
+            Some(1)
+        );
+        // One rule that is known settles a list, whatever the others are waiting for.
+        assert_eq!(
+            first_entry(r#"{"any": [{"gt": ["close", 0]}, {"gt": ["close", "slow"]}]}"#),
+            Some(0)
+        );
+        assert_eq!(
+            first_entry(r#"{"not": {"all": [{"lt": ["close", 0]}, {"gt": ["close", "slow"]}]}}"#),
+            Some(0)
+        );
+        assert_eq!(
+            first_entry(r#"{"all": [{"gt": ["close", 0]}, {"not": {"le": ["close", "slow"]}}]}"#),
+            Some(19)
+        );
     }
 
     #[test]

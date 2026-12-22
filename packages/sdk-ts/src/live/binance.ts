@@ -10,8 +10,12 @@
  * - `<symbol>@kline_<interval>`: `{e,E,s,k:{t,T,s,i,f,L,o,c,h,l,v,n,x,q,V,Q,B}}`, pushed every
  *   1 s for `1s` and every 2 s otherwise; `x` marks the closed bar, `f`/`L` the raw trade ids.
  * - `<symbol>@bookTicker`: `{u,s,b,B,a,A}` on every best bid/ask change.
+ * - `<symbol>@depth@100ms`: `{e:"depthUpdate",E,s,U,u,b,a}`, the new size of every level that
+ *   changed in the last 100 ms, over the update ids `U..u`. With a REST snapshot
+ *   (`/api/v3/depth`, at most 5,000 levels a side) it gives the whole book (`book.ts`).
  * - `<symbol>@depth20@100ms`: `{lastUpdateId,bids,asks}`, top 20 levels every 100 ms (no symbol
- *   or time in the payload: the stream name gives the symbol, receive time the timestamp).
+ *   or time in the payload: the stream name gives the symbol, receive time the timestamp). Parsed,
+ *   not subscribed: it hides everything below the 20th level.
  * - `serverShutdown`: `{e:"serverShutdown",E,T}` before maintenance (`!serverShutdown` on
  *   combined connections).
  * Combined frames are `{"stream":"<name>","data":<payload>}`; control answers are
@@ -24,7 +28,7 @@
  */
 
 import type { NormalizedBar } from '../primitives.ts';
-import { finiteNumber, integer, LiveParseError, record, text, type BookLevel, type LiveEvent } from './types.ts';
+import { finiteNumber, integer, LiveParseError, record, text, type BookLevel, type LiveDepth, type LiveEvent } from './types.ts';
 import { supportsInterval } from './timeframes.ts';
 
 export const BINANCE_WS_BASE = 'wss://data-stream.binance.vision:443';
@@ -55,7 +59,7 @@ export interface BinanceStreamOptions {
   timeframes: readonly string[];
   /** Best bid/ask on every change (default true). */
   bookTicker?: boolean;
-  /** Top-20 depth every 100 ms for the DOM ladder (default false). */
+  /** Every depth change, each 100 ms, for the order book (default false). */
   depth?: boolean;
 }
 
@@ -71,7 +75,7 @@ export function binanceStreams(symbol: string, options: BinanceStreamOptions): s
   const s = symbol.toLowerCase();
   const streams = [`${s}@${options.trades ?? 'aggTrade'}`];
   if (options.bookTicker ?? true) streams.push(`${s}@bookTicker`);
-  if (options.depth ?? false) streams.push(`${s}@depth20@100ms`);
+  if (options.depth ?? false) streams.push(`${s}@depth@100ms`);
   for (const tf of options.timeframes) {
     if (!supportsInterval('binance', tf)) throw new RangeError(`Binance has no ${tf} klines`);
     streams.push(`${s}@kline_${tf}`);
@@ -205,8 +209,16 @@ function parsePayload(stream: string | null, payload: Record<string, unknown>, r
     ];
   }
   if (e === 'depthUpdate') {
-    // Diff depth needs a REST snapshot to be meaningful; this client streams partial depth.
-    throw new LiveParseError('diff depth (depthUpdate) is not subscribed by this client; use <symbol>@depth20@100ms');
+    const firstSeq = integer(payload.U, 'U');
+    const lastSeq = integer(payload.u, 'u');
+    if (lastSeq < firstSeq) throw new LiveParseError('depthUpdate u is before U');
+    return [
+      {
+        kind: 'diff',
+        recvMs,
+        diff: { venue: 'binance', symbol: text(payload.s, 's'), tsMs: integer(payload.E, 'E'), firstSeq, lastSeq, bids: levels(payload.b, 'b'), asks: levels(payload.a, 'a'), removed: null },
+      },
+    ];
   }
   throw new LiveParseError(`unknown Binance payload${stream === null ? '' : ` on ${stream}`}`);
 }
@@ -258,6 +270,21 @@ export function binanceKlinesUrl(query: KlinesQuery, base: string = BINANCE_REST
   if (query.startTime !== undefined) params.set('startTime', String(Math.trunc(query.startTime)));
   if (query.endTime !== undefined) params.set('endTime', String(Math.trunc(query.endTime)));
   return `${base}/api/v3/klines?${params.toString()}`;
+}
+
+/** Levels per side `/api/v3/depth` is asked for: request weight 250 of 6,000 a minute. */
+export const BINANCE_DEPTH_LIMIT = 5000;
+
+export function binanceDepthUrl(symbol: string, limit: number = BINANCE_DEPTH_LIMIT, base: string = BINANCE_REST_BASE): string {
+  if (!isBinanceSymbol(symbol)) throw new RangeError(`not a Binance symbol: ${JSON.stringify(symbol)}`);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 5000) throw new RangeError('limit must be 1..5000');
+  return `${base}/api/v3/depth?${new URLSearchParams({ symbol, limit: String(limit) }).toString()}`;
+}
+
+/** Parses a `/api/v3/depth` answer `{lastUpdateId,bids,asks}`; `tsMs` is when it was taken. */
+export function parseBinanceDepth(body: unknown, symbol: string, tsMs: number): LiveDepth {
+  const d = record(body, 'depth response');
+  return { venue: 'binance', symbol, tsMs, seq: integer(d.lastUpdateId, 'lastUpdateId'), bids: levels(d.bids, 'bids'), asks: levels(d.asks, 'asks') };
 }
 
 export function binanceTimeUrl(base: string = BINANCE_REST_BASE): string {

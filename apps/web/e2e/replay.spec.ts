@@ -4,6 +4,8 @@ import { SCREENSHOT_DIR, market } from './fixtures.ts';
 import { setIndicators } from './shell.ts';
 
 test('replays bars and ticks with paper orders, and steps back deterministically', async ({ page }) => {
+  // It steps back and forth over every bar played, one click each: about 280 clicks on a busy machine.
+  test.setTimeout(90_000);
   await page.setViewportSize({ width: 1600, height: 1000 });
   await page.goto('/');
   await page.getByTestId('file-input').setInputFiles({
@@ -64,7 +66,7 @@ test('replays bars and ticks with paper orders, and steps back deterministically
   // Play at 100x until the bracket closes or the data ends, then pause.
   await page.getByTestId('replay-speed').selectOption('100');
   await page.getByTestId('replay-play').click();
-  await expect.poll(async () => Number(await pane.getAttribute('data-bars')), { timeout: 10_000 }).toBeGreaterThan(450);
+  await expect.poll(async () => Number(await pane.getAttribute('data-bars')), { timeout: 10_000, intervals: [50] }).toBeGreaterThan(450);
   await page.getByTestId('replay-play').click();
   const played = Number(await pane.getAttribute('data-bars'));
   await page.waitForTimeout(300);
@@ -85,4 +87,61 @@ test('replays bars and ticks with paper orders, and steps back deterministically
   await page.getByTestId('replay-stop').click();
   await expect(pane).toHaveAttribute('data-bars', '600');
   await expect(pane).toHaveAttribute('data-series', 'BTCUSDT@binance 1m');
+});
+
+test('starts a replay from the bar clicked on the chart, a date, the first bar or a random one', async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1000 });
+  await page.goto('/');
+  const rows = market();
+  await page.getByTestId('file-input').setInputFiles({ name: 'market.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(rows)) });
+  await expect(page.getByTestId('status')).toHaveText('600 bars · BTCUSDT@binance 1m · market.json');
+  const pane = page.getByTestId('chart-pane');
+  const shown = async () => Number(await pane.getAttribute('data-bars'));
+
+  // The bars after the pointer are dimmed; a click keeps the bar under it as the last one.
+  await page.getByTestId('panel-replay').click();
+  const cut = page.getByTestId('replay-cut');
+  const box = await page.getByTestId('chart-surface').boundingBox();
+  if (box === null) throw new Error('the chart is not on screen');
+  const [x, y] = [box.x + box.width * 0.4, box.y + box.height * 0.5];
+  await page.mouse.move(x, y);
+  await expect(cut).toBeVisible();
+  await expect(cut).toContainText('Start after');
+  // A drag scrolls the chart and picks nothing.
+  await page.mouse.down();
+  await page.mouse.move(x + 200, y, { steps: 4 });
+  await page.mouse.up();
+  await expect(pane).toHaveAttribute('data-bars', '600');
+  await page.screenshot({ path: `${SCREENSHOT_DIR}/replay-pick.png` });
+  await page.mouse.click(x, y);
+  await expect(pane).toHaveAttribute('data-series', 'BTCUSDT@binance 1m replay');
+  await expect(cut).toBeHidden();
+  const picked = await shown();
+  expect(picked).toBeGreaterThan(300);
+  expect(picked).toBeLessThan(560);
+
+  // Shift and the arrows drive it.
+  await page.keyboard.press('Shift+ArrowRight');
+  await expect(pane).toHaveAttribute('data-bars', String(picked + 1));
+  await page.keyboard.press('Shift+ArrowLeft');
+  await expect(pane).toHaveAttribute('data-bars', String(picked));
+
+  // Another start: Escape gives the chart back, a date plays from the first bar that opens then.
+  await page.getByTestId('replay-elsewhere').click();
+  await expect(pane).toHaveAttribute('data-bars', '600');
+  await expect(page.getByTestId('replay-pick')).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('replay-pick')).toHaveAttribute('aria-pressed', 'false');
+  await page.getByTestId('replay-date').fill(new Date(rows[250]?.ts_open ?? 0).toISOString().slice(0, 16));
+  await page.getByTestId('replay-start').click();
+  await expect(pane).toHaveAttribute('data-bars', '250');
+
+  await page.getByTestId('replay-stop').click();
+  await expect(page.getByTestId('replay-pick')).toHaveAttribute('aria-pressed', 'false');
+  await page.getByTestId('replay-first').click();
+  await expect(pane).toHaveAttribute('data-bars', '1');
+  await page.getByTestId('replay-stop').click();
+  await page.getByTestId('replay-random').click();
+  await expect.poll(shown).toBeLessThan(600);
+  expect(await shown()).toBeGreaterThanOrEqual(100);
 });

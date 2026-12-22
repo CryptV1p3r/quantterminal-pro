@@ -19,6 +19,7 @@ engine's sink. Rules every adapter follows:
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Literal
@@ -194,6 +195,25 @@ def preview_from_book(
         fee=filled * avg * fee_rate,
         notes=tuple(notes),
     )
+
+
+class EarlyFills[T]:
+    """Fills reported before the venue's answer said which order id is ours. An account's stream
+    also carries orders placed elsewhere, so only the latest ``limit`` order ids are kept."""
+
+    def __init__(self, limit: int = 256) -> None:
+        self._limit = limit
+        self._fills: OrderedDict[str, list[T]] = OrderedDict()
+
+    def keep(self, venue_order_id: str, fill: T) -> None:
+        self._fills.setdefault(venue_order_id, []).append(fill)
+        self._fills.move_to_end(venue_order_id)
+        if len(self._fills) > self._limit:
+            self._fills.popitem(last=False)
+
+    def take(self, venue_order_id: str) -> list[T]:
+        """The fills kept for an order that turned out to be ours (once)."""
+        return self._fills.pop(venue_order_id, [])
 
 
 class Venue(ABC):

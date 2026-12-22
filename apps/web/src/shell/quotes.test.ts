@@ -1,9 +1,9 @@
-import type { NormalizedBar } from '@quantterminal/sdk';
+import { summarizeBars, type NormalizedBar } from '@quantterminal/sdk';
 import type { LiveMarketInfo } from '@quantterminal/sdk/live';
 import { describe, expect, it } from 'vitest';
 
 import type { LiveTap } from '../live/store.ts';
-import { DAY_MS, dayRange, formatChangePct, formatQuote, performance, quoteOf, referenceClose, spanRange, type QuoteSource } from './quotes.ts';
+import { DAY_MS, formatChangePct, formatQuote, formatSpread, performance, quoteOf, referenceClose, spanRange, type QuoteSource } from './quotes.ts';
 
 const HOUR = 3_600_000;
 const bar = (ts: number, close: number, high = close + 1, low = close - 1): NormalizedBar => ({
@@ -32,8 +32,7 @@ describe('quotes', () => {
     expect(referenceClose(daily)).toBe(10);
   });
 
-  it('takes the 24 hour range and the span the bars cover', () => {
-    expect(dayRange(hourly)).toEqual({ low: 124, high: 149 });
+  it('takes the range and the span the bars cover', () => {
     expect(spanRange(hourly, 365 * DAY_MS)).toEqual({ low: 99, high: 149, coveredMs: 48 * HOUR });
   });
 
@@ -45,14 +44,17 @@ describe('quotes', () => {
       tap,
       liveKeyOf: (i) => (i === 'BTCUSDT@binance' ? 'BTCUSDT@binance 1h' : null),
       barsOf: () => hourly,
+      summaryOf: () => summarizeBars(hourly),
       marketOf: (i) => (i === 'BTCUSDT@binance' ? market : null),
     };
     const q = quoteOf(source, 'BTCUSDT@binance');
     expect(q.price).toBe(160);
     expect(q.change).toBeCloseTo(60, 9);
     expect(q.changePct).toBeCloseTo(60, 9);
-    const lakeOnly = quoteOf({ tap: noTap, liveKeyOf: () => null, barsOf: () => hourly, marketOf: () => null }, 'X@y');
-    expect(lakeOnly).toEqual({ price: 148, change: 24, changePct: (24 / 124) * 100 });
+    const lakeOnly: QuoteSource = { tap: noTap, liveKeyOf: () => null, barsOf: () => hourly, summaryOf: () => summarizeBars(hourly), marketOf: () => null };
+    expect(quoteOf(lakeOnly, 'X@y')).toEqual({ price: 148, change: 24, changePct: (24 / 124) * 100 });
+    // The same quote while the bars are still in the lake.
+    expect(quoteOf({ ...lakeOnly, barsOf: () => null }, 'X@y')).toEqual(quoteOf(lakeOnly, 'X@y'));
   });
 
   it('formats prices and changes for the tabs', () => {
@@ -60,6 +62,7 @@ describe('quotes', () => {
     expect(formatQuote(1.23456)).toBe('1.2346');
     expect(formatQuote(0.000123456)).toBe('0.00012346');
     expect(formatQuote(null)).toBe('—');
+    expect([97_000.03 - 97_000.01, 0.00001, 2, 0.5].map(formatSpread)).toEqual(['0.02', '0.00001', '2', '0.5']);
     expect(formatChangePct(-0.4)).toBe('−0.40%');
     expect(formatChangePct(1.234)).toBe('+1.23%');
   });

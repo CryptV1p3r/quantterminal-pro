@@ -76,7 +76,7 @@ export interface LiveTopOfBook {
   ask: BookLevel | null;
 }
 
-/** A snapshot of the top levels (Binance `depth20@100ms`, Hyperliquid `l2Book`). */
+/** A snapshot of the book (Binance `/api/v3/depth` and `depth20`, Hyperliquid `l2` and `l2Book`). */
 export interface LiveDepth {
   venue: LiveVenue;
   symbol: string;
@@ -86,6 +86,26 @@ export interface LiveDepth {
   /** Best first. */
   bids: BookLevel[];
   asks: BookLevel[];
+  /** The first message of a diff stream (Hyperliquid `l2`): the diffs after it count from it. */
+  base?: true;
+}
+
+/** Changes of the book since the message before (Binance `depthUpdate`, Hyperliquid `l2`). */
+export interface LiveDepthDiff {
+  venue: LiveVenue;
+  symbol: string;
+  tsMs: number;
+  /** First and last order book update id covered (Binance `U`, `u`); `null` on Hyperliquid. */
+  firstSeq: number | null;
+  lastSeq: number | null;
+  /** The resting size now of every level that changed; 0 removes it. */
+  bids: BookLevel[];
+  asks: BookLevel[];
+  /**
+   * Hyperliquid: positions, best first, in the book before this message of the levels that are
+   * gone; they are removed before `bids` and `asks` are set. `null` on Binance.
+   */
+  removed: { bids: number[]; asks: number[] } | null;
 }
 
 export type LiveEvent =
@@ -93,6 +113,7 @@ export type LiveEvent =
   | { kind: 'kline'; kline: LiveKline; recvMs: number }
   | { kind: 'top'; top: LiveTopOfBook; recvMs: number }
   | { kind: 'depth'; depth: LiveDepth; recvMs: number }
+  | { kind: 'diff'; diff: LiveDepthDiff; recvMs: number }
   /** The venue will close the connection at `atMs` (Binance `serverShutdown`). */
   | { kind: 'shutdown'; atMs: number; recvMs: number }
   /** Answer to a control message (Binance `{"result":..,"id":..}` or an error). */

@@ -15,6 +15,8 @@ interface SeasonalsPanelProps {
   instrument: string | null;
   /** Its bars in a timeframe of one day or finer (`null` when it has none). */
   bars: readonly NormalizedBar[] | null;
+  /** Its bars are being read from the lake. */
+  loading: boolean;
   coreReady: boolean;
 }
 
@@ -38,7 +40,7 @@ function StatsRow({ label, stats, pick, testId }: { label: string; stats: readon
 }
 
 /** Seasonals: a year × month return matrix with per-month and per-weekday statistics, from the Rust core. */
-export function SeasonalsPanel({ instrument, bars, coreReady }: SeasonalsPanelProps) {
+export function SeasonalsPanel({ instrument, bars, loading, coreReady }: SeasonalsPanelProps) {
   const computed = useMemo((): Computed | null => {
     if (!coreReady || bars === null || bars.length < 2) return null;
     try {
@@ -48,6 +50,7 @@ export function SeasonalsPanel({ instrument, bars, coreReady }: SeasonalsPanelPr
     }
   }, [bars, coreReady]);
 
+  if (bars === null && loading) return <div data-testid="seasonals-panel" className="p-3 text-xs text-ink-muted">Loading bars…</div>;
   const days = bars === null || bars.length < 2 ? 0 : ((bars.at(-1)?.ts_open ?? 0) - (bars[0]?.ts_open ?? 0)) / 86_400_000;
   if (instrument === null || bars === null || days < MIN_DAYS) {
     const span = days < 1 ? 'less than a day' : days < 2 ? '1 day' : `${Math.floor(days)} days`;

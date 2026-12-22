@@ -2,7 +2,9 @@ import { coinGeckoMarketsUrl, parseCoinGeckoMarkets, type MarketStore, type Snap
 import { LayoutGrid } from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
-import type { BarSeries } from '../data/loadBars.ts';
+import { pairIcon } from '../coins/pair.ts';
+import { PairMark } from '../coins/PairMark.tsx';
+import type { CatalogSeries } from '../data/lakeSeries.ts';
 import { cn } from '../ui/cn.ts';
 import { EMPTY_ACTION, EmptyState } from '../ui/EmptyState.tsx';
 import { formatCompact, formatNumber, formatPercent, formatTime } from '../ui/format.ts';
@@ -13,8 +15,8 @@ import { groupedTreemap } from './treemap.ts';
 
 interface HeatmapPanelProps {
   store: MarketStore | null;
-  /** Loaded series, for the heatmap of the lake's own instruments. */
-  series: readonly BarSeries[];
+  /** Every series, for the heatmap of the lake's own instruments. */
+  series: readonly CatalogSeries[];
   /** Instruments that can be charted (`symbol@venue`). */
   instruments: readonly string[];
   /** Shows an instrument in the active pane. */
@@ -32,7 +34,7 @@ export function baseOf(instrument: string): string {
 }
 
 const UNIVERSE_LABELS: Record<string, string> = { lake: 'Lake instruments (24h)', sp500: 'S&P 500', crypto: 'Crypto' };
-const button = 'rounded border border-panel-edge px-2 py-0.5 hover:bg-panel-edge disabled:opacity-40';
+const button = 'rounded-md bg-panel-raised px-2 py-0.5 hover:bg-panel-hover disabled:opacity-40';
 
 function useSize<T extends HTMLElement>() {
   const ref = useRef<T | null>(null);
@@ -126,7 +128,7 @@ export function HeatmapPanel({ store, series, instruments, onSelect, version, on
   return (
     <div data-testid="heatmap-panel" className="flex h-full flex-col gap-2 p-3 text-xs">
       <div className="flex flex-wrap items-center gap-2">
-        <select data-testid="heatmap-universe" className="rounded border border-panel-edge bg-panel px-2 py-0.5" value={universe} onChange={(e) => setUniverse(e.target.value)}>
+        <select data-testid="heatmap-universe" className="rounded-md bg-panel-raised px-2 py-0.5" value={universe} onChange={(e) => setUniverse(e.target.value)}>
           {options.map((u) => (
             <option key={u} value={u}>
               {UNIVERSE_LABELS[u] ?? u}
@@ -211,10 +213,11 @@ export function HeatmapPanel({ store, series, instruments, onSelect, version, on
         )}
         {!sparse && groups.map((g) => (
           <div key={g.label} data-testid="heatmap-group" data-sector={g.label} className="absolute border border-panel" style={{ left: g.rect.x, top: g.rect.y, width: g.rect.w, height: g.rect.h }}>
-            {g.rect.h > 48 && g.rect.w > 40 && <div className="truncate px-1 text-[10px] uppercase leading-4 tracking-wide text-ink-muted">{g.label}</div>}
+            {g.rect.h > 48 && g.rect.w > 40 && <div className="truncate px-1 text-[10px] leading-4 text-ink-muted">{g.label}</div>}
             {g.tiles.map(({ item, rect }) => {
               const target = chartable(item);
               const big = rect.w > 56 && rect.h > 30;
+              const assetClass = universe === 'crypto' ? 'CRYPTO' : undefined;
               return (
                 <button
                   key={`${item.symbol}`}
@@ -223,11 +226,14 @@ export function HeatmapPanel({ store, series, instruments, onSelect, version, on
                   data-symbol={item.symbol}
                   data-change={item.change_pct ?? ''}
                   data-chartable={target !== null}
-                  title={`${item.name}\n${item.symbol} · ${formatPercent(item.change_pct, 2, true)}\nPrice ${formatNumber(item.price, 2)} · weight ${formatCompact(item.weight)}`}
+                  title={`${item.name}\n${item.symbol}, ${formatPercent(item.change_pct, 2, true)}\nPrice ${formatNumber(item.price, 2)}, weight ${formatCompact(item.weight)}`}
                   className={`absolute flex flex-col items-center justify-center overflow-hidden border border-panel text-ink ${target === null ? 'cursor-default' : 'hover:brightness-125'}`}
                   style={{ left: rect.x - g.rect.x, top: rect.y - g.rect.y, width: rect.w, height: rect.h, background: changeColor(item.change_pct, range) }}
                   onClick={() => target !== null && onSelect(target)}
                 >
+                  {rect.w > 64 && rect.h > 66 && universe !== 'sp500' && pairIcon(item.symbol, assetClass).base !== null && (
+                    <PairMark instrument={item.symbol} assetClass={assetClass} single size={Math.round(Math.min(44, Math.max(22, Math.min(rect.w, rect.h) * 0.24)))} className="mb-1.5" />
+                  )}
                   {rect.w > 24 && rect.h > 14 && (
                     <span className={`max-w-full truncate px-0.5 font-semibold ${big ? 'text-xs' : 'text-[9px]'}`}>{item.symbol.split('@')[0]}</span>
                   )}

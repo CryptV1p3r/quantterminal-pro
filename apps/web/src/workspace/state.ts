@@ -5,30 +5,26 @@
  * the same synchronization rules.
  */
 
+import { DEFAULT_CHART_SETTINGS, type ChartSettings } from '../chart/settings.ts';
+import { DEFAULT_SYNTHETIC, type SyntheticOptions } from '../chart/synthetic.ts';
+import { CHART_TYPES, CHART_TYPE_LABELS, NORMAL_SCALE, type ChartType, type PriceScale } from '../chart/types.ts';
 import type { ChartTool, Drawing } from '../drawings/model.ts';
+import { newInstance, type IndicatorChange, type IndicatorInstance } from '../indicators/instance.ts';
 import { MAX_PANES, evenTracks, layoutById, resizeTracks, type Layout } from './layouts.ts';
 
-/** How a pane draws its bars. */
-export const CHART_TYPES = ['candles', 'hollow', 'heikin_ashi', 'bars', 'line', 'area'] as const;
-export type ChartType = (typeof CHART_TYPES)[number];
-
-export const CHART_TYPE_LABELS: Record<ChartType, string> = {
-  candles: 'Candles',
-  hollow: 'Hollow candles',
-  heikin_ashi: 'Heikin Ashi',
-  bars: 'Bars',
-  line: 'Line',
-  area: 'Area',
-};
+export { CHART_TYPES, CHART_TYPE_LABELS, type ChartType };
 
 /** What one pane charts. `instrument` is `symbol@venue`. */
 export interface PaneState {
   id: string;
   instrument: string | null;
   timeframe: string | null;
-  /** Catalog indicator ids, drawn in this order. */
-  indicators: string[];
+  /** Indicators on the chart, drawn in this order. */
+  indicators: IndicatorInstance[];
   chartType: ChartType;
+  /** Brick, range and box sizes of price-driven chart types. */
+  synthetic: SyntheticOptions;
+  scale: PriceScale;
   /** Instruments drawn over this pane's own as percentage lines (the price scale turns to %). */
   compare: string[];
 }
@@ -45,8 +41,12 @@ export interface DrawingPrefs {
   hidden: boolean;
 }
 
-/** One local drawing change, kept so it can be undone and redone. */
-export type DrawingOp =
+/** What an undo can restore on a pane. */
+export type PaneChange = Partial<Pick<PaneState, 'indicators' | 'chartType' | 'synthetic' | 'scale' | 'compare'>>;
+
+/** One local change, kept so it can be undone and redone. */
+export type HistoryOp =
+  | { kind: 'pane'; pane: string; before: PaneChange; after: PaneChange }
   | { kind: 'add'; drawing: Drawing }
   | { kind: 'update'; before: Drawing; after: Drawing }
   | { kind: 'delete'; drawing: Drawing }
@@ -87,8 +87,12 @@ export interface WorkspaceState {
   tool: ChartTool | null;
   selectedDrawing: string | null;
   drawingPrefs: DrawingPrefs;
-  /** Local drawing changes to undo (newest last) and undone changes to redo. */
-  history: { past: DrawingOp[]; future: DrawingOp[] };
+  /** Local changes to undo (newest last) and undone changes to redo. */
+  history: { past: HistoryOp[]; future: HistoryOp[] };
+  /** Colours, labels and margins of every chart. */
+  settings: ChartSettings;
+  /** Numbers the indicators added in this workspace. */
+  nextKey: number;
 }
 
 /** An instrument and timeframe the data holds. */
@@ -107,7 +111,14 @@ export type WorkspaceAction =
   | { type: 'resize'; axis: 'cols' | 'rows'; index: number; delta: number }
   | { type: 'indicators'; pane: number; ids: string[] }
   | { type: 'add-indicator'; pane: number; id: string }
-  | { type: 'remove-indicator'; pane: number; id: string }
+  | { type: 'remove-indicator'; pane: number; key: string }
+  | { type: 'update-indicator'; pane: number; key: string; change: IndicatorChange }
+  /** A second copy with the same settings, right after the first and in the next free colour. */
+  | { type: 'duplicate-indicator'; pane: number; key: string }
+  /** Draws an indicator before or after its neighbour (its pane moves with it). */
+  | { type: 'move-indicator'; pane: number; key: string; by: 1 | -1 }
+  /** Puts saved indicators (a template) on a pane, with keys of their own. */
+  | { type: 'apply-indicators'; pane: number; indicators: readonly IndicatorInstance[] }
   | { type: 'tool'; tool: ChartTool | null }
   | { type: 'draw'; drawing: Drawing }
   | { type: 'update-drawing'; drawing: Drawing }
@@ -117,12 +128,31 @@ export type WorkspaceAction =
   /** Drawings changed elsewhere (a room, another device): replace or add by id, remove by id. */
   | { type: 'merge-drawings'; upsert: readonly Drawing[]; remove: readonly string[] }
   | { type: 'chart-type'; pane: number; chartType: ChartType }
+  | { type: 'synthetic'; pane: number; change: Partial<SyntheticOptions> }
+  | { type: 'scale'; pane: number; change: Partial<PriceScale> }
+  | { type: 'settings'; settings: ChartSettings }
+  /** Replaces what the workspace shows (a saved layout); drawings, tools and history stay. */
+  | { type: 'restore'; saved: SavedWorkspace }
   | { type: 'compare'; pane: number; instrument: string; on: boolean }
   | { type: 'drawing-pref'; key: keyof DrawingPrefs; on: boolean }
   | { type: 'undo' }
   | { type: 'redo' };
 
-const emptyPane = (i: number): PaneState => ({ id: `p${i}`, instrument: null, timeframe: null, indicators: [], chartType: 'candles', compare: [] });
+/** The part of the workspace a reload or a named layout brings back. */
+export type SavedWorkspace = Pick<WorkspaceState, 'layoutId' | 'panes' | 'active' | 'sync' | 'cols' | 'rows' | 'settings' | 'nextKey'> & {
+  drawingPrefs: Pick<DrawingPrefs, 'keep' | 'magnet'>;
+};
+
+export const emptyPane = (i: number): PaneState => ({
+  id: `p${i}`,
+  instrument: null,
+  timeframe: null,
+  indicators: [],
+  chartType: 'candles',
+  synthetic: DEFAULT_SYNTHETIC,
+  scale: NORMAL_SCALE,
+  compare: [],
+});
 
 export function initialWorkspace(layoutId = '1'): WorkspaceState {
   const layout = layoutById(layoutId);
@@ -138,6 +168,8 @@ export function initialWorkspace(layoutId = '1'): WorkspaceState {
     selectedDrawing: null,
     drawingPrefs: { keep: false, magnet: false, locked: false, hidden: false },
     history: { past: [], future: [] },
+    settings: DEFAULT_CHART_SETTINGS,
+    nextKey: 1,
   };
 }
 
@@ -167,13 +199,35 @@ function withPane(state: WorkspaceState, pane: number, change: (p: PaneState) =>
   return { ...state, panes: state.panes.map((p, i) => (i === pane ? change(p) : p)) };
 }
 
+/** `pane` on `instrument`. A brick or box size is a price of its instrument: one chosen by hand does not move to another. */
+function showing(pane: PaneState, instrument: string | null): PaneState {
+  if (pane.instrument === instrument) return pane;
+  return { ...pane, instrument, synthetic: pane.synthetic.step === null ? pane.synthetic : { ...pane.synthetic, step: null } };
+}
+
+/** The first colour no other indicator of the pane starts with. */
+function freeTint(indicators: readonly IndicatorInstance[]): number {
+  const taken = new Set(indicators.map((x) => x.tint));
+  let tint = 0;
+  while (taken.has(tint)) tint += 1;
+  return tint;
+}
+
+/** Changes one pane so that undo brings back what it was. */
+function changePane(state: WorkspaceState, pane: number, change: PaneChange): WorkspaceState {
+  const p = state.panes[pane];
+  if (p === undefined) return state;
+  const before = Object.fromEntries(Object.keys(change).map((k) => [k, p[k as keyof PaneChange]])) as PaneChange;
+  return { ...withPane(state, pane, (x) => ({ ...x, ...change })), history: recorded(state, { kind: 'pane', pane: p.id, before, after: change }) };
+}
+
 /** Adds a local change to the undo history (and forgets what was undone). */
-function recorded(state: WorkspaceState, op: DrawingOp): WorkspaceState['history'] {
+function recorded(state: WorkspaceState, op: HistoryOp): WorkspaceState['history'] {
   return { past: [...state.history.past, op].slice(-HISTORY_LIMIT), future: [] };
 }
 
 /** The drawings after applying `op` forward (`redo`) or backward (`undo`). */
-function applyOp(drawings: readonly Drawing[], op: DrawingOp, direction: 'undo' | 'redo'): Drawing[] {
+function applyOp(drawings: readonly Drawing[], op: Exclude<HistoryOp, { kind: 'pane' }>, direction: 'undo' | 'redo'): Drawing[] {
   const without = (ids: Set<string>) => drawings.filter((d) => !ids.has(d.id));
   switch (op.kind) {
     case 'add':
@@ -218,7 +272,7 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       let panes = state.panes;
       const { instrument, timeframe } = action;
       if (instrument !== undefined) {
-        panes = updatePanes({ ...state, panes }, action.pane, state.sync.symbol, (p) => ({ ...p, instrument }));
+        panes = updatePanes({ ...state, panes }, action.pane, state.sync.symbol, (p) => showing(p, instrument));
       }
       if (timeframe !== undefined) {
         panes = updatePanes({ ...state, panes }, action.pane, state.sync.timeframe, (p) => ({ ...p, timeframe }));
@@ -239,7 +293,7 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
           return { ...p, timeframe };
         }
         changed = true;
-        return { ...p, instrument: first.instrument, timeframe: first.timeframe };
+        return { ...showing(p, first.instrument), timeframe: first.timeframe };
       });
       // Live data refreshes the catalog every second: an unchanged workspace stays the same object.
       if (!changed) return state;
@@ -258,7 +312,7 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
           panes: state.panes.map((p, i) =>
             i < shown
               ? action.key === 'symbol'
-                ? { ...p, instrument: source.instrument }
+                ? showing(p, source.instrument)
                 : { ...p, timeframe: source.timeframe }
               : p,
           ),
@@ -268,15 +322,47 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
     }
     case 'resize':
       return { ...state, [action.axis]: resizeTracks(state[action.axis], action.index, action.delta) };
-    case 'indicators':
-      return withPane(state, action.pane, (p) => ({ ...p, indicators: [...action.ids] }));
-    case 'add-indicator':
-      return withPane(state, action.pane, (p) => ({ ...p, indicators: [...p.indicators, action.id] }));
-    case 'remove-indicator':
-      return withPane(state, action.pane, (p) => {
-        const at = p.indicators.lastIndexOf(action.id);
-        return at < 0 ? p : { ...p, indicators: p.indicators.filter((_, i) => i !== at) };
-      });
+    case 'indicators': {
+      const indicators = action.ids.map((id, i) => newInstance(id, `i${state.nextKey + i}`, i));
+      return { ...changePane(state, action.pane, { indicators }), nextKey: state.nextKey + indicators.length };
+    }
+    case 'apply-indicators': {
+      const indicators = action.indicators.map((x, i) => ({ ...x, key: `i${state.nextKey + i}` }));
+      return { ...changePane(state, action.pane, { indicators }), nextKey: state.nextKey + indicators.length };
+    }
+    case 'add-indicator': {
+      const p = state.panes[action.pane];
+      if (p === undefined) return state;
+      return { ...changePane(state, action.pane, { indicators: [...p.indicators, newInstance(action.id, `i${state.nextKey}`, freeTint(p.indicators))] }), nextKey: state.nextKey + 1 };
+    }
+    case 'duplicate-indicator': {
+      const list = state.panes[action.pane]?.indicators ?? [];
+      const at = list.findIndex((x) => x.key === action.key);
+      const source = list[at];
+      if (source === undefined) return state;
+      const copy = { ...source, key: `i${state.nextKey}`, tint: freeTint(list), hidden: false };
+      return { ...changePane(state, action.pane, { indicators: [...list.slice(0, at + 1), copy, ...list.slice(at + 1)] }), nextKey: state.nextKey + 1 };
+    }
+    case 'remove-indicator': {
+      const list = state.panes[action.pane]?.indicators ?? [];
+      const rest = list.filter((x) => x.key !== action.key);
+      return rest.length === list.length ? state : changePane(state, action.pane, { indicators: rest });
+    }
+    case 'update-indicator': {
+      const list = state.panes[action.pane]?.indicators ?? [];
+      if (!list.some((x) => x.key === action.key)) return state;
+      return changePane(state, action.pane, { indicators: list.map((x) => (x.key === action.key ? { ...x, ...action.change } : x)) });
+    }
+    case 'move-indicator': {
+      const list = [...(state.panes[action.pane]?.indicators ?? [])];
+      const at = list.findIndex((x) => x.key === action.key);
+      const moved = list[at];
+      const other = list[at + action.by];
+      if (moved === undefined || other === undefined) return state;
+      list[at] = other;
+      list[at + action.by] = moved;
+      return changePane(state, action.pane, { indicators: list });
+    }
     case 'tool': {
       // Drawing while drawings are hidden would place one nobody sees: picking a drawing tool shows them.
       const draws = action.tool !== null && action.tool !== 'zoom' && action.tool !== 'ruler';
@@ -311,13 +397,26 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       };
     }
     case 'chart-type':
-      return withPane(state, action.pane, (p) => ({ ...p, chartType: action.chartType }));
-    case 'compare':
-      return withPane(state, action.pane, (p) => {
-        const has = p.compare.includes(action.instrument);
-        if (has === action.on || action.instrument === p.instrument) return p;
-        return { ...p, compare: action.on ? [...p.compare, action.instrument] : p.compare.filter((c) => c !== action.instrument) };
-      });
+      return state.panes[action.pane]?.chartType === action.chartType ? state : changePane(state, action.pane, { chartType: action.chartType });
+    case 'synthetic': {
+      const p = state.panes[action.pane];
+      return p === undefined ? state : changePane(state, action.pane, { synthetic: { ...p.synthetic, ...action.change } });
+    }
+    case 'scale': {
+      const p = state.panes[action.pane];
+      return p === undefined ? state : changePane(state, action.pane, { scale: { ...p.scale, ...action.change } });
+    }
+    case 'settings':
+      return { ...state, settings: action.settings };
+    case 'restore': {
+      const { drawingPrefs, ...saved } = action.saved;
+      return { ...state, ...saved, drawingPrefs: { ...state.drawingPrefs, ...drawingPrefs }, selectedDrawing: null, tool: null, history: { past: [], future: [] } };
+    }
+    case 'compare': {
+      const p = state.panes[action.pane];
+      if (p === undefined || p.compare.includes(action.instrument) === action.on || action.instrument === p.instrument) return state;
+      return changePane(state, action.pane, { compare: action.on ? [...p.compare, action.instrument] : p.compare.filter((c) => c !== action.instrument) });
+    }
     case 'drawing-pref':
       return {
         ...state,
@@ -330,16 +429,19 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       const op = from.at(-1);
       if (op === undefined) return state;
       const rest = from.slice(0, -1);
+      const history =
+        action.type === 'undo' ? { past: rest, future: [...state.history.future, op] } : { past: [...state.history.past, op], future: rest };
+      if (op.kind === 'pane') {
+        const change = action.type === 'undo' ? op.before : op.after;
+        return { ...state, panes: state.panes.map((p) => (p.id === op.pane ? { ...p, ...change } : p)), history };
+      }
       const drawings = applyOp(state.drawings, op, action.type);
       const present = new Set(drawings.map((d) => d.id));
       return {
         ...state,
         drawings,
         selectedDrawing: state.selectedDrawing !== null && present.has(state.selectedDrawing) ? state.selectedDrawing : null,
-        history:
-          action.type === 'undo'
-            ? { past: rest, future: [...state.history.future, op] }
-            : { past: [...state.history.past, op], future: rest },
+        history,
       };
     }
     case 'select-drawing':

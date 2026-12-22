@@ -1,22 +1,18 @@
-import {
-  absorption,
-  bookSnapshots,
-  classifyTrades,
-  deltaBars,
-  footprint,
-  icebergs,
-  prevailingQuotes,
-  tradeProfile,
-  type FootprintConfig,
-} from '@quantterminal/quant-wasm';
+import type { FootprintConfig } from '@quantterminal/quant-wasm';
 import { OrderFlowStore, type BookColumns, type DataLake, type TradeColumns } from '@quantterminal/sdk';
-import { Upload } from 'lucide-react';
+import { ChartColumnStacked, SlidersHorizontal, Upload } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState, type ChangeEvent } from 'react';
 
+import { venueLabel } from '../live/markets.ts';
 import type { LiveTapeSource } from '../live/useLiveFeed.ts';
+import { EmptyState } from '../ui/EmptyState.tsx';
+import { Tip } from '../ui/primitives.tsx';
+import { useFlow, useFlowClient } from './client.ts';
 import { DomLadder } from './DomLadder.tsx';
+import type { FlowTape } from './flow.ts';
 import { FootprintChart } from './FootprintChart.tsx';
-import { inferTickSize, parseBookFile, parseTicksJson, snapshotTimes } from './model.ts';
+import { LiveLadder } from './LiveLadder.tsx';
+import { inferTickSize, parseBookFile, parseTicksJson, rowTicksFor } from './model.ts';
 
 interface Props {
   lake: DataLake | null;
@@ -25,6 +21,8 @@ interface Props {
   onWritten: () => void;
   /** The live market's rolling tape (trades and book), when Live is on. */
   live?: LiveTapeSource | null;
+  /** The live venue's connection is up. */
+  connected?: boolean;
 }
 
 interface Market {
@@ -35,7 +33,8 @@ interface Market {
 }
 
 interface Tape {
-  key: string;
+  /** The market picker's value it belongs to. */
+  market: string;
   trades: TradeColumns;
   book: BookColumns;
 }
@@ -50,20 +49,18 @@ const TIMEFRAMES = [
 const TICK_IMPORT = '.csv,.csv.gz,.parquet,.arrow,.arrows,.ipc,.feather,.json';
 /** Market value of the live tape in the market picker. */
 const LIVE_PREFIX = 'live:';
-/** How often the live footprint, CVD and ladder are recomputed. */
+/** How often the live footprint, CVD, icebergs and absorption are recomputed (the ladder is painted every frame). */
 const LIVE_REFRESH_MS = 1_000;
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-const CONTROL = 'h-7 rounded border border-panel-edge bg-panel px-1.5';
-const NUMBER = 'h-6 rounded border border-panel-edge bg-panel px-1 text-ink tnum';
-
 /**
  * The order flow workspace: footprint candles with imbalances and stacked zones, CVD, the
- * composite profile and the DOM ladder, computed by the Rust core over ticks and level-2 book
- * updates stored in the browser lake. Aggressor sides come from the feed, or from the Lee-Ready
- * rule against the replayed book.
+ * composite profile and the DOM ladder, over the live tape or the ticks and level-2 book updates
+ * stored in the browser lake. The Rust core works them out in a worker; the live ladder reads the
+ * order book itself. Aggressor sides come from the feed, or from the Lee-Ready rule against the book.
  */
-export function OrderFlowPanel({ lake, coreReady, onWritten, live = null }: Props) {
+export function OrderFlowPanel({ lake, coreReady, onWritten, live = null, connected = false }: Props) {
+  const client = useFlowClient();
   const [store, setStore] = useState<OrderFlowStore | null>(null);
   const [markets, setMarkets] = useState<Market[]>([]);
   const [market, setMarket] = useState<string>('');
@@ -71,7 +68,8 @@ export function OrderFlowPanel({ lake, coreReady, onWritten, live = null }: Prop
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [timeframeMs, setTimeframeMs] = useState(60_000);
-  const [rowTicks, setRowTicks] = useState(1);
+  /** Ticks per footprint row; `null` suits them to a live market's bars. */
+  const [ownRowTicks, setRowTicks] = useState<number | null>(null);
   const [imbalance, setImbalance] = useState<FootprintConfig['imbalance']>('diagonal');
   const [ratio, setRatio] = useState(3);
   const [minVolume, setMinVolume] = useState(0);
@@ -81,7 +79,9 @@ export function OrderFlowPanel({ lake, coreReady, onWritten, live = null }: Prop
   const [showProfile, setShowProfile] = useState(true);
   const [timeMs, setTimeMs] = useState(0);
   const [version, setVersion] = useState(0);
-  const [follow, setFollow] = useState(true);
+  /** The live tape as it was when the ladder went back in time (`null`: it shows the present). */
+  const [paused, setPaused] = useState<Tape | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const liveValue = live === null ? null : `${LIVE_PREFIX}${live.market}`;
   const showingLive = liveValue !== null && market === liveValue;
 
@@ -89,11 +89,11 @@ export function OrderFlowPanel({ lake, coreReady, onWritten, live = null }: Prop
   useEffect(() => {
     if (liveValue !== null) {
       setMarket(liveValue);
-      setFollow(true);
     } else {
       setMarket((current) => (current.startsWith(LIVE_PREFIX) ? '' : current));
     }
   }, [liveValue]);
+  useEffect(() => setPaused(null), [market]);
 
   useEffect(() => {
     if (!showingLive || live === null) return undefined;
@@ -102,14 +102,12 @@ export function OrderFlowPanel({ lake, coreReady, onWritten, live = null }: Prop
       const changes = live.changes();
       if (changes === seen) return;
       seen = changes;
-      const trades = live.trades();
-      setTape({ key: `${LIVE_PREFIX}${live.market}#${changes}`, trades, book: live.book() });
-      if (follow) setTimeMs(trades.tsMs[trades.tsMs.length - 1] ?? 0);
+      setTape({ market: `${LIVE_PREFIX}${live.market}`, trades: live.trades(), book: live.book() });
     };
     refresh();
     const timer = window.setInterval(refresh, LIVE_REFRESH_MS);
     return () => window.clearInterval(timer);
-  }, [showingLive, live, follow]);
+  }, [showingLive, live]);
 
   useEffect(() => {
     if (lake === null) return undefined;
@@ -153,7 +151,7 @@ export function OrderFlowPanel({ lake, coreReady, onWritten, live = null }: Prop
     Promise.all([store.trades(symbol, venue), store.book(symbol, venue)])
       .then(([trades, book]) => {
         if (!live) return;
-        setTape({ key: `${market}#${version}`, trades, book });
+        setTape({ market, trades, book });
         setTimeMs(trades.tsMs[trades.tsMs.length - 1] ?? 0);
       })
       .catch((e: unknown) => live && setError(message(e)));
@@ -162,60 +160,50 @@ export function OrderFlowPanel({ lake, coreReady, onWritten, live = null }: Prop
     };
   }, [store, market, version]);
 
-  const tickSize = useMemo(() => {
-    if (tape === null) return null;
+  // Inferred from the prices of a stored tape; a live book has learned it from every quote.
+  const inferred = useMemo(() => {
+    if (tape === null || tape.market.startsWith(LIVE_PREFIX)) return null;
     const sample = new Float64Array(Math.min(tape.trades.price.length, 20_000) + Math.min(tape.book.price.length, 20_000));
     sample.set(tape.trades.price.subarray(0, 20_000));
     sample.set(tape.book.price.subarray(0, 20_000), Math.min(tape.trades.price.length, 20_000));
     return inferTickSize(sample);
   }, [tape]);
+  const tickSize = tape === null || tape.market !== market ? null : showingLive ? (live?.depth()?.tick ?? null) : inferred;
 
-  /** Trades with the chosen aggressor sides, and how often Lee-Ready agrees with the feed. */
-  const classified = useMemo(() => {
-    if (tape === null || tickSize === null || !coreReady) return null;
-    if (sides === 'feed' || tape.book.tsMs.length === 0) return { trades: tape.trades, agreement: null };
-    const quotes = prevailingQuotes(tape.book, tickSize, tape.trades.tsMs);
-    const result = classifyTrades(tape.trades.price, {
-      bid: quotes.bid.map((b) => b ?? Number.NaN),
-      ask: quotes.ask.map((a) => a ?? Number.NaN),
-    });
-    const side = Float64Array.from(result.side);
-    let agree = 0;
-    for (let i = 0; i < side.length; i++) if (side[i] === tape.trades.side[i]) agree++;
-    return { trades: { ...tape.trades, side }, agreement: side.length > 0 ? agree / side.length : null };
-  }, [tape, tickSize, sides, coreReady]);
+  // Suited once per market, bar length and tick, so the rows keep their height while bars grow.
+  const suited = useMemo(
+    () => (!showingLive || tape === null || tickSize === null ? 1 : rowTicksFor(tape.trades, tickSize, timeframeMs)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [showingLive, market, tickSize, timeframeMs, (tape?.trades.tsMs.length ?? 0) > 200],
+  );
+  const rowTicks = ownRowTicks ?? suited;
 
-  const analysis = useMemo(() => {
-    if (classified === null || tickSize === null || tape === null || tape.trades.tsMs.length === 0) return null;
-    const trades = classified.trades;
-    const started = performance.now();
-    try {
-      const fp = footprint(trades, tickSize, {
-        timeframe_ms: timeframeMs,
-        row_ticks: rowTicks,
-        imbalance,
-        imbalance_ratio: ratio,
-        min_imbalance_volume: minVolume,
-        stacked_rows: stacked,
-      });
-      const delta = deltaBars(trades, timeframeMs);
-      const profile = tradeProfile(trades, tickSize, rowTicks, 0.7);
-      const start = trades.tsMs[0] ?? 0;
-      const end = trades.tsMs[trades.tsMs.length - 1] ?? start;
-      const hasBook = tape.book.tsMs.length > 0;
-      const snapshots = hasBook ? bookSnapshots(tape.book, tickSize, snapshotTimes(Math.min(start, tape.book.tsMs[0] ?? start), end, 250), 40) : [];
-      const ice = hasBook ? icebergs(tape.book, trades, tickSize) : [];
-      const absorbed = absorption(trades, tickSize);
-      return { fp, delta, profile, snapshots, ice, absorbed, start, end, ms: performance.now() - started, error: null };
-    } catch (e) {
-      return { error: message(e) };
-    }
-  }, [classified, tickSize, tape, timeframeMs, rowTicks, imbalance, ratio, minVolume, stacked]);
+  const analysis = useFlow(
+    client,
+    'analyse',
+    useMemo(
+      () =>
+        tape === null || tickSize === null || !coreReady || tape.trades.tsMs.length === 0
+          ? null
+          : { tape: { ...tape, tickSize }, config: { timeframeMs, rowTicks, imbalance, ratio, minVolume, stacked, sides } },
+      [tape, tickSize, coreReady, timeframeMs, rowTicks, imbalance, ratio, minVolume, stacked, sides],
+    ),
+  );
+  // A stored tape plays back as a whole, a live one from where the ladder left the present.
+  const played = showingLive ? paused : tape;
+  const playedArgs = useMemo<{ tape: FlowTape } | null>(
+    () => (played === null || tickSize === null || !coreReady || played.trades.tsMs.length === 0 ? null : { tape: { ...played, tickSize } }),
+    [played, tickSize, coreReady],
+  );
+  const book = useFlow(client, 'snapshots', playedArgs);
 
-  const onTime = useCallback((ms: number) => {
-    setTimeMs(ms);
-    setFollow(false);
-  }, []);
+  const onTime = useCallback(
+    (ms: number) => {
+      setTimeMs(ms);
+      if (showingLive) setPaused((p) => p ?? tape);
+    },
+    [showingLive, tape],
+  );
 
   async function importTicks(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
@@ -250,20 +238,24 @@ export function OrderFlowPanel({ lake, coreReady, onWritten, live = null }: Prop
   }
 
   const selected = markets.find((m) => `${m.symbol}@${m.venue}` === market);
-  const ok = analysis !== null && analysis.error === null ? analysis : null;
+  const shown = analysis.result !== null && analysis.args?.tape.market === market ? { ...analysis.result, tape: analysis.args.tape } : null;
+  const playing = book.result !== null && book.args?.tape.market === market ? { snapshots: book.result, tape: book.args.tape } : null;
+  const span = (t: FlowTape) => ({ start: t.trades.tsMs[0] ?? 0, end: t.trades.tsMs[t.trades.tsMs.length - 1] ?? 0 });
+  const problem = error ?? analysis.error ?? book.error;
+  const hasBook = showingLive || (tape?.book.tsMs.length ?? 0) > 0;
   return (
-    <div data-testid="orderflow-panel" className="flex h-full min-h-0 flex-col gap-2 p-3 text-xs">
-      <div className="flex flex-wrap items-center gap-2">
-        <select data-testid="orderflow-market" aria-label="Market" className={`${CONTROL} max-w-[16rem] font-medium`} value={market} onChange={(e) => setMarket(e.target.value)}>
-          {liveValue !== null && <option value={liveValue}>● LIVE {live?.market}</option>}
+    <div data-testid="orderflow-panel" className="flex h-full min-h-0 flex-col gap-2 px-3 pb-3 text-[12px]">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <select data-testid="orderflow-market" aria-label="Market" className="field max-w-[16rem] font-medium" value={market} onChange={(e) => setMarket(e.target.value)}>
+          {liveValue !== null && <option value={liveValue}>{live?.market.split('@')[0]} on {venueLabel(live?.market.split('@')[1] ?? '')}, live</option>}
           {markets.length === 0 && liveValue === null && <option value="">No ticks in the lake</option>}
           {markets.map((m) => (
             <option key={`${m.symbol}@${m.venue}`} value={`${m.symbol}@${m.venue}`}>
-              {m.symbol}@{m.venue} ({m.trades} trades, {m.book} book rows)
+              {m.symbol} on {venueLabel(m.venue)}, {m.trades.toLocaleString('en-US')} trades
             </option>
           ))}
         </select>
-        <select data-testid="orderflow-timeframe" aria-label="Footprint timeframe" className={CONTROL} value={timeframeMs} onChange={(e) => setTimeframeMs(Number(e.target.value))}>
+        <select data-testid="orderflow-timeframe" aria-label="Footprint timeframe" className="field" value={timeframeMs} onChange={(e) => setTimeframeMs(Number(e.target.value))}>
           {TIMEFRAMES.map(([label, ms]) => (
             <option key={ms} value={ms}>
               {label}
@@ -271,74 +263,125 @@ export function OrderFlowPanel({ lake, coreReady, onWritten, live = null }: Prop
           ))}
         </select>
         {showingLive && (
-          <span data-testid="orderflow-live" className="flex items-center gap-1.5 text-up">
-            <span className="size-1.5 rounded-full bg-up" />
-            Live tape, last 5 minutes
-            {!follow && (
-              <button type="button" data-testid="orderflow-follow" className="rounded border border-panel-edge px-1.5 text-ink hover:bg-panel-edge" onClick={() => setFollow(true)}>
-                Follow live
+          <span data-testid="orderflow-live" className="ml-1 flex items-center gap-2 text-ink-muted">
+            {paused === null ? 'Last 5 minutes' : 'The ladder is in the past'}
+            {paused !== null && (
+              <button type="button" data-testid="orderflow-follow" className="rounded-md bg-panel-raised px-2 py-1 text-ink hover:bg-panel-hover" onClick={() => setPaused(null)}>
+                Back to live
               </button>
             )}
           </span>
         )}
-        <span className="ml-auto flex items-center gap-1.5">
-          <label className={`${CONTROL} flex items-center gap-1.5 ${lake === null ? 'opacity-50' : 'cursor-pointer hover:bg-panel-edge'}`}>
-            <Upload className="size-3.5 text-ink-muted" />
+        <span className="ml-auto flex items-center">
+          <label className={`flex h-7 items-center gap-1.5 rounded-md px-2 text-ink-muted ${lake === null ? 'opacity-40' : 'cursor-pointer hover:bg-panel-hover hover:text-ink'}`} title="Import ticks (CSV, Parquet, Arrow or JSON)">
+            <Upload className="size-3.5" />
             Ticks
             <input data-testid="orderflow-ticks-input" type="file" accept={TICK_IMPORT} className="hidden" disabled={lake === null} onChange={importTicks} />
           </label>
-          <label className={`${CONTROL} flex items-center gap-1.5 ${store === null ? 'opacity-50' : 'cursor-pointer hover:bg-panel-edge'}`}>
-            <Upload className="size-3.5 text-ink-muted" />
-            Book updates
+          <label className={`flex h-7 items-center gap-1.5 rounded-md px-2 text-ink-muted ${store === null ? 'opacity-40' : 'cursor-pointer hover:bg-panel-hover hover:text-ink'}`} title="Import level-2 book updates (CSV or JSON)">
+            <Upload className="size-3.5" />
+            Book
             <input data-testid="orderflow-book-input" type="file" accept=".csv,.json" className="hidden" disabled={store === null} onChange={importBook} />
           </label>
+          <Tip label="Footprint settings">
+            <button
+              type="button"
+              data-testid="orderflow-settings"
+              aria-label="Footprint settings"
+              aria-expanded={settingsOpen}
+              className="grid size-7 place-items-center rounded-md text-ink-muted hover:bg-panel-hover hover:text-ink aria-expanded:bg-panel-raised aria-expanded:text-ink"
+              onClick={() => setSettingsOpen((o) => !o)}
+            >
+              <SlidersHorizontal className="size-4" strokeWidth={1.6} />
+            </button>
+          </Tip>
         </span>
       </div>
-      <div className="-mx-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 border-y border-panel-edge bg-panel-raised/40 px-3 py-1.5 whitespace-nowrap text-ink-muted">
-        <label className="flex shrink-0 items-center gap-1">
-          Rows of
-          <input data-testid="orderflow-row-ticks" type="number" min={1} max={1000} className={`${NUMBER} w-12`} value={rowTicks} onChange={(e) => setRowTicks(Math.max(1, Math.round(Number(e.target.value) || 1)))} />
-          ticks{tickSize !== null && ` (${tickSize})`}
-        </label>
-        <span className="h-4 w-px shrink-0 bg-panel-edge" />
-        <select data-testid="orderflow-imbalance" aria-label="Imbalance" className={`${CONTROL} shrink-0 text-ink`} value={imbalance} onChange={(e) => setImbalance(e.target.value as FootprintConfig['imbalance'])}>
-          <option value="diagonal">Diagonal imbalances</option>
-          <option value="horizontal">Horizontal imbalances</option>
-        </select>
-        <label className="flex shrink-0 items-center gap-1">
-          Ratio
-          <input data-testid="orderflow-ratio" type="number" min={1} step={0.5} className={`${NUMBER} w-12`} value={ratio} onChange={(e) => setRatio(Math.max(1, Number(e.target.value) || 1))} />
-        </label>
-        <label className="flex shrink-0 items-center gap-1">
-          Min vol
-          <input data-testid="orderflow-min-volume" type="number" min={0} className={`${NUMBER} w-14`} value={minVolume} onChange={(e) => setMinVolume(Math.max(0, Number(e.target.value) || 0))} />
-        </label>
-        <label className="flex shrink-0 items-center gap-1">
-          Stacked
-          <input data-testid="orderflow-stacked" type="number" min={2} max={20} className={`${NUMBER} w-12`} value={stacked} onChange={(e) => setStacked(Math.max(2, Math.round(Number(e.target.value) || 2)))} />
-        </label>
-        <span className="h-4 w-px shrink-0 bg-panel-edge" />
-        <select data-testid="orderflow-sides" aria-label="Aggressor sides" className={`${CONTROL} shrink-0 text-ink`} value={sides} onChange={(e) => setSides(e.target.value as 'feed' | 'lee-ready')}>
-          <option value="feed">Sides from the feed</option>
-          <option value="lee-ready" disabled={showingLive ? (tape?.book.tsMs.length ?? 0) === 0 : selected === undefined || selected.book === 0}>
-            Sides by Lee-Ready (book)
-          </option>
-        </select>
-        <span className="h-4 w-px shrink-0 bg-panel-edge" />
-        <label className="flex shrink-0 items-center gap-1">
-          <input type="checkbox" checked={showZones} onChange={(e) => setShowZones(e.target.checked)} /> Zones
-        </label>
-        <label className="flex shrink-0 items-center gap-1">
-          <input type="checkbox" checked={showProfile} onChange={(e) => setShowProfile(e.target.checked)} /> Profile
-        </label>
+      {settingsOpen && (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg bg-panel-raised/60 px-3 py-2.5 whitespace-nowrap text-ink-muted">
+          <label className="flex items-center gap-1.5">
+            Rows of
+            <input data-testid="orderflow-row-ticks" type="number" min={1} max={100000} className="field w-16" value={rowTicks} onChange={(e) => setRowTicks(Math.max(1, Math.round(Number(e.target.value) || 1)))} />
+            ticks{tickSize !== null && ` of ${tickSize}`}
+          </label>
+          <select data-testid="orderflow-imbalance" aria-label="Imbalance" className="field" value={imbalance} onChange={(e) => setImbalance(e.target.value as FootprintConfig['imbalance'])}>
+            <option value="diagonal">Diagonal imbalances</option>
+            <option value="horizontal">Horizontal imbalances</option>
+          </select>
+          <label className="flex items-center gap-1.5">
+            Ratio
+            <input data-testid="orderflow-ratio" type="number" min={1} step={0.5} className="field w-14" value={ratio} onChange={(e) => setRatio(Math.max(1, Number(e.target.value) || 1))} />
+          </label>
+          <label className="flex items-center gap-1.5">
+            Least volume
+            <input data-testid="orderflow-min-volume" type="number" min={0} className="field w-14" value={minVolume} onChange={(e) => setMinVolume(Math.max(0, Number(e.target.value) || 0))} />
+          </label>
+          <label className="flex items-center gap-1.5">
+            Rows in a zone
+            <input data-testid="orderflow-stacked" type="number" min={2} max={20} className="field w-14" value={stacked} onChange={(e) => setStacked(Math.max(2, Math.round(Number(e.target.value) || 2)))} />
+          </label>
+          <select data-testid="orderflow-sides" aria-label="Aggressor sides" className="field" value={sides} onChange={(e) => setSides(e.target.value as 'feed' | 'lee-ready')}>
+            <option value="feed">Sides from the feed</option>
+            <option value="lee-ready" disabled={showingLive ? (tape?.book.tsMs.length ?? 0) === 0 : selected === undefined || selected.book === 0}>
+              Sides by Lee-Ready (book)
+            </option>
+          </select>
+          <label className="flex items-center gap-1.5">
+            <input type="checkbox" className="accent-ink" checked={showZones} onChange={(e) => setShowZones(e.target.checked)} /> Zones
+          </label>
+          <label className="flex items-center gap-1.5">
+            <input type="checkbox" className="accent-ink" checked={showProfile} onChange={(e) => setShowProfile(e.target.checked)} /> Profile
+          </label>
+        </div>
+      )}
+      <div className="flex min-h-0 flex-1 gap-3">
+        <div className="min-w-0 flex-1">
+          {shown === null ? (
+            <EmptyState icon={ChartColumnStacked} testId="orderflow-empty" title={tape === null || tape.trades.tsMs.length === 0 ? 'No trades yet' : 'Working out the footprint'} className="h-full">
+              Turn on Live for a crypto market, or import ticks and, for the ladder, level-2 book updates.
+            </EmptyState>
+          ) : (
+            <FootprintChart tape={`${market} ${timeframeMs}`} footprint={shown.fp} delta={shown.delta} profile={shown.profile} showZones={showZones} showProfile={showProfile} onPickTime={onTime} cursorMs={showingLive && paused === null ? null : timeMs} />
+          )}
+        </div>
+        {(shown !== null || showingLive) && (
+          <div data-testid="dom-panel" className="w-[372px] shrink-0">
+            {showingLive && live !== null && paused === null ? (
+              <LiveLadder
+                source={live}
+                connected={connected}
+                icebergs={shown?.ice ?? []}
+                absorptions={shown?.absorbed ?? []}
+                onRewind={() => onTime(tape?.trades.tsMs[tape.trades.tsMs.length - 1] ?? 0)}
+              />
+            ) : !hasBook ? (
+              <div className="flex h-full items-center justify-center px-6 text-center text-ink-muted">Import book updates for this market to see the DOM ladder.</div>
+            ) : (
+              playing !== null &&
+              shown !== null &&
+              tickSize !== null && (
+                <DomLadder
+                  snapshots={playing.snapshots}
+                  trades={shown.side === null || shown.side.length !== playing.tape.trades.side.length ? playing.tape.trades : { ...playing.tape.trades, side: shown.side }}
+                  icebergs={shown.ice}
+                  absorptions={shown.absorbed}
+                  tickSize={tickSize}
+                  timeMs={Math.min(Math.max(timeMs, span(playing.tape).start), span(playing.tape).end)}
+                  startMs={span(playing.tape).start}
+                  endMs={span(playing.tape).end}
+                  onTime={onTime}
+                />
+              )
+            )}
+          </div>
+        )}
       </div>
-      {(ok !== null || note !== null || (error ?? analysis?.error ?? null) !== null) && (
-        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
-          {ok !== null && (
-            <span data-testid="orderflow-summary" className="tnum text-ink-muted">
-              {classified?.trades.tsMs.length} trades → {ok.fp.bars.length} bars, {ok.fp.zones.length} stacked zones, {ok.ice.length} icebergs, {ok.absorbed.length} absorptions in{' '}
-              {ok.ms.toFixed(1)} ms
-              {classified?.agreement != null && ` · Lee-Ready agrees with the feed on ${(classified.agreement * 100).toFixed(1)}%`}
+      {(shown !== null || note !== null || problem !== null) && (
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px]">
+          {shown !== null && (
+            <span data-testid="orderflow-summary" className="tnum text-ink-faint">
+              {shown.tape.trades.tsMs.length} trades → {shown.fp.bars.length} bars, {shown.fp.zones.length} stacked zones, {shown.ice.length} icebergs, {shown.absorbed.length} absorptions in {shown.ms.toFixed(1)} ms
+              {shown.agreement !== null && `. Lee-Ready agrees with the feed on ${(shown.agreement * 100).toFixed(1)}%`}
             </span>
           )}
           {note !== null && (
@@ -346,44 +389,13 @@ export function OrderFlowPanel({ lake, coreReady, onWritten, live = null }: Prop
               {note}
             </span>
           )}
-          {(error ?? analysis?.error ?? null) !== null && (
+          {problem !== null && (
             <span data-testid="orderflow-error" className="text-down">
-              {error ?? analysis?.error}
+              {problem}
             </span>
           )}
         </div>
       )}
-      <div className="flex min-h-0 flex-1 gap-2">
-        <div className="min-w-0 flex-1">
-          {ok === null ? (
-            <div className="flex h-full flex-col items-center justify-center gap-1 text-center text-ink-muted">
-              <span className="text-[13px] font-medium text-ink">No trades to build a footprint from</span>
-              <span>Turn on Live for a crypto market, or import ticks (CSV, Parquet, Arrow or JSON) and, for the DOM ladder, level-2 book updates.</span>
-            </div>
-          ) : (
-            <FootprintChart footprint={ok.fp} delta={ok.delta} profile={ok.profile} showZones={showZones} showProfile={showProfile} onPickTime={onTime} cursorMs={timeMs} />
-          )}
-        </div>
-        {ok !== null && tickSize !== null && classified !== null && (
-          <div data-testid="dom-panel" className="w-[360px] shrink-0">
-            {ok.snapshots.length === 0 ? (
-              <div className="flex h-full items-center justify-center text-center text-ink-muted">Import book updates for this market to see the DOM ladder.</div>
-            ) : (
-              <DomLadder
-                snapshots={ok.snapshots}
-                trades={classified.trades}
-                icebergs={ok.ice}
-                absorptions={ok.absorbed}
-                tickSize={tickSize}
-                timeMs={Math.min(Math.max(timeMs, ok.start), ok.end)}
-                startMs={ok.start}
-                endMs={ok.end}
-                onTime={onTime}
-              />
-            )}
-          </div>
-        )}
-      </div>
     </div>
   );
 }

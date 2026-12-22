@@ -12,6 +12,10 @@ start the engine asks each venue about every order that was still working (by cl
 what happened in the meantime back through the state machine, and re-sends whatever never
 arrived. A send that fails (timeout, disconnect) is treated the same way after a backoff, so
 the engine keeps a bracket protected through venue outages without ever double-placing.
+
+A cancel can cross a fill. A fill reported for a bracket that has ended brings the bracket back,
+and every cancelled entry or take-profit is looked up once more a few seconds later, in case the
+venue's stream never reported the fill.
 """
 
 from __future__ import annotations
@@ -20,7 +24,7 @@ import asyncio
 import logging
 import time
 from collections import defaultdict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Coroutine, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -39,6 +43,7 @@ from .domain import (
     OrderFilled,
     Place,
     PriceUpdate,
+    RetryDue,
     SendFailed,
     StopMoveRequested,
     TargetMoveRequested,
@@ -61,6 +66,11 @@ log = logging.getLogger("quantterminal_oms.engine")
 
 UserRequest = CancelRequested | FlattenRequested | StopMoveRequested | TargetMoveRequested
 Listener = Callable[[ManagedBracket], None]
+
+LATE_FILL_MS = 15 * 60_000
+"""A fill this old for a bracket that has ended is not acted on: the position may have been
+closed by hand since (streams replay past fills when they connect)."""
+CONFIRM_ATTEMPTS = 5
 
 
 def now_ms() -> int:
@@ -93,6 +103,7 @@ class Engine:
         retry: RetryPolicy | None = None,
         quiet_save_ms: int = 1000,
         audit_s: float | None = 30.0,
+        confirm_s: float | None = 5.0,
         graduation: GraduationLock | None = None,
     ) -> None:
         self.store = store
@@ -102,6 +113,8 @@ class Engine:
         self.retry = retry or RetryPolicy()
         self.quiet_save_ms = quiet_save_ms
         self.audit_s = audit_s
+        self.confirm_s = confirm_s
+        """How long after an order is cancelled it is looked up once more for missed fills."""
         self._audit: asyncio.Task[None] | None = None
         self.atr = AtrFeed()
         self._brackets: dict[str, ManagedBracket] = {}
@@ -111,6 +124,8 @@ class Engine:
         self._workers: dict[str, asyncio.Task[None]] = {}
         self._retries: dict[str, asyncio.Task[None]] = {}
         self._attempts: defaultdict[str, int] = defaultdict(int)
+        self._wakes: dict[str, asyncio.Task[None]] = {}
+        self._background: set[asyncio.Task[None]] = set()
         self._quiet_saved: dict[str, int] = {}
         self._dirty: set[str] = set()
         self._listeners: list[Listener] = []
@@ -129,6 +144,7 @@ class Engine:
         self._started = True
         for b in list(self._brackets.values()):
             await self._watch_market(b)
+            self._wake_for_retry(b)
             for order in b.working_orders():
                 self._schedule_resync(b.order_id, order.client_id, delay=0.0)
         if self.audit_s:
@@ -148,7 +164,12 @@ class Engine:
         """Flushes bookkeeping, stops retries and outboxes, disconnects venues. Resting orders
         (and the server-side logic's durable state) stay as they are."""
         self._flush_quiet()
-        tasks = [*self._retries.values(), *self._workers.values()]
+        tasks = [
+            *self._retries.values(),
+            *self._workers.values(),
+            *self._wakes.values(),
+            *self._background,
+        ]
         if self._audit is not None:
             tasks.append(self._audit)
             self._audit = None
@@ -158,6 +179,7 @@ class Engine:
         self._retries.clear()
         self._workers.clear()
         self._outboxes.clear()
+        self._wakes.clear()
         for venue in self.venues.values():
             await venue.stop()
         self._started = False
@@ -223,6 +245,10 @@ class Engine:
     def get(self, order_id: str) -> ManagedBracket:
         return self._brackets.get(order_id) or self.store.load(order_id)
 
+    def is_active(self, order_id: str) -> bool:
+        """Whether the bracket is being managed now (not ended, or unknown)."""
+        return order_id in self._brackets
+
     def active(self) -> list[ManagedBracket]:
         return list(self._brackets.values())
 
@@ -247,7 +273,9 @@ class Engine:
             log.warning("%s sent an event the engine does not route: %s", venue, event.kind)
             return
         order_id = self._by_client.get(client_id) or self.store.bracket_of(client_id)
-        if order_id is None or order_id not in self._brackets:
+        if order_id is None or (
+            order_id not in self._brackets and not self._is_late_fill(venue, event)
+        ):
             log.info(
                 "%s reported %s for order %s, not a working bracket", venue, event.kind, client_id
             )
@@ -255,19 +283,39 @@ class Engine:
         self._attempts.pop(client_id, None)
         await self._apply(order_id, event)
 
+    def _is_late_fill(self, venue: str, event: Event) -> bool:
+        """Whether ``event`` is a new fill of a bracket that has only just ended."""
+        if not isinstance(event, OrderFilled) or self.store.has_fill(venue, event.trade_id):
+            return False
+        if self.clock() - event.ts <= LATE_FILL_MS:
+            return True
+        log.error(
+            "%s reported a fill of %s for %s, whose bracket had ended, too late to act on:"
+            " check the position",
+            venue,
+            event.qty,
+            event.client_id,
+        )
+        return False
+
     async def _on_price(self, event: PriceUpdate) -> None:
         updates: list[AtrUpdate] = self.atr.on_price(event)
         for b in [b for b in self._brackets.values() if _on(b, event.venue, event.symbol)]:
-            await self._apply(b.order_id, event)
-            for update in updates:
-                if _wants_atr(b, update):
-                    await self._apply(b.order_id, update)
+            try:
+                await self._apply(b.order_id, event)
+                for update in updates:
+                    if _wants_atr(b, update):
+                        await self._apply(b.order_id, update)
+            except Exception:  # the other brackets on this instrument still need the price
+                log.exception("bracket %s: price %s was not applied", b.order_id, event.price)
 
     async def _apply(self, order_id: str, event: Event, *, raise_invalid: bool = False) -> None:
         async with self._locks[order_id]:
             current = self._brackets.get(order_id)
             if current is None:
-                return
+                if not isinstance(event, OrderFilled):
+                    return
+                current = self.store.load(order_id)
             if isinstance(event, OrderFilled) and self.store.has_fill(
                 current.order.venue, event.trade_id
             ):
@@ -298,6 +346,9 @@ class Engine:
             self._remember(nxt)
             self._notify(nxt)
             self._send(order_id, commands)
+            self._wake_for_retry(nxt)
+            if isinstance(event, OrderCancelled):
+                self._confirm_later(current, nxt, event.client_id)
 
     # -- sending ----------------------------------------------------------------------------------
 
@@ -319,7 +370,14 @@ class Engine:
             commands = await queue.get()
             try:
                 for command in commands:
-                    await self._dispatch(order_id, command)
+                    try:
+                        await self._dispatch(order_id, command)
+                    except Exception:
+                        # The answer could not be stored. The worker must survive: every later
+                        # stop and cancel of this bracket goes through it.
+                        client_id = command.order.client_id
+                        log.exception("bracket %s: %s was not recorded", order_id, client_id)
+                        self._schedule_resync(order_id, client_id, delay=self.retry.delay(1))
             finally:
                 self._batches -= 1
                 queue.task_done()
@@ -381,17 +439,8 @@ class Engine:
     async def _resync(self, order_id: str, client_id: str, delay: float) -> None:
         if delay:
             await asyncio.sleep(delay)
-        b = self._brackets.get(order_id)
-        order = b.orders.get(client_id) if b else None
-        if order is None or not order.working:
-            return
-        venue = self.venues.get(order.venue)
-        if venue is None:
-            return
         try:
-            snapshot = await venue.lookup(order)
-        except asyncio.CancelledError:
-            raise
+            await self._reconcile_order(order_id, client_id)
         except Exception as error:
             self._attempts[client_id] += 1
             attempt = self._attempts[client_id]
@@ -400,7 +449,17 @@ class Engine:
             )
             self._retries.pop(client_id, None)
             self._schedule_resync(order_id, client_id, delay=self.retry.delay(attempt))
+
+    async def _reconcile_order(self, order_id: str, client_id: str) -> None:
+        """Brings one working order up to date with the venue's view of it."""
+        b = self._brackets.get(order_id)
+        order = b.orders.get(client_id) if b else None
+        if order is None or not order.working:
             return
+        venue = self.venues.get(order.venue)
+        if venue is None:
+            return
+        snapshot = await venue.lookup(order)
         now = self.clock()
         if snapshot is None:
             if order.status == "INTENT":
@@ -425,7 +484,56 @@ class Engine:
                 order_id, SendFailed(ts=now, client_id=client_id, error="not applied")
             )
 
+    def _confirm_later(self, before: ManagedBracket, after: ManagedBracket, client_id: str) -> None:
+        """Looks an entry or take-profit that was just cancelled up once more after
+        ``confirm_s``."""
+        order = after.orders.get(client_id)
+        if (
+            self.confirm_s is not None
+            and order is not None
+            and order.status == "CANCELLED"
+            and before.orders[client_id].status != "CANCELLED"
+            and order.venue_order_id is not None
+            and order.role in ("ENTRY", "TAKE_PROFIT")
+        ):
+            self._spawn(self._confirm(order, self.confirm_s), f"confirm-{client_id}")
+
+    async def _confirm(self, order: VenueOrder, delay: float) -> None:
+        venue = self.venues[order.venue]
+        for attempt in range(1, CONFIRM_ATTEMPTS + 1):
+            await asyncio.sleep(delay)
+            try:
+                snapshot = await venue.lookup(order)
+                for fill in snapshot.fills if snapshot is not None else ():
+                    await self._on_venue_event(order.venue, fill)
+                return
+            except Exception as error:
+                log.warning("confirming %s failed: %s", order.client_id, _describe(error))
+                delay = self.retry.delay(attempt)
+
+    def _wake_for_retry(self, b: ManagedBracket) -> None:
+        """Sees to it that a closing order the venue keeps rejecting is sent again on time, also
+        when no price arrives in the meantime."""
+        if b.terminal or not b.progress.retry_at or b.order_id in self._wakes:
+            return
+        due = min(b.progress.retry_at.values())
+
+        async def wake() -> None:
+            await asyncio.sleep(max(due - self.clock(), 0) / 1000)
+            self._wakes.pop(b.order_id, None)
+            event = RetryDue(ts=max(self.clock(), due), order_id=b.order_id)
+            await self._apply(b.order_id, event)
+
+        self._wakes[b.order_id] = asyncio.get_running_loop().create_task(
+            wake(), name=f"retry-{b.order_id}"
+        )
+
     # -- helpers ----------------------------------------------------------------------------------
+
+    def _spawn(self, work: Coroutine[Any, Any, None], name: str) -> None:
+        task = asyncio.get_running_loop().create_task(work, name=name)
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
 
     def _venue(self, name: str) -> Venue:
         try:
@@ -447,6 +555,30 @@ class Engine:
             self._brackets[b.order_id] = b
 
     async def _watch_market(self, b: ManagedBracket) -> None:
+        """Subscribes to the bracket's prices (and seeds its ATR). A venue that cannot be reached
+        does not fail the caller: the bracket is already working, so it is tried again until it
+        succeeds."""
+        try:
+            await self._watch(b)
+        except Exception as error:
+            log.warning("no prices for bracket %s yet: %s", b.order_id, _describe(error))
+            self._spawn(self._watch_later(b.order_id), f"watch-{b.order_id}")
+
+    async def _watch_later(self, order_id: str) -> None:
+        attempt = 0
+        while True:
+            attempt += 1
+            await asyncio.sleep(self.retry.delay(attempt))
+            b = self._brackets.get(order_id)
+            if b is None:
+                return
+            try:
+                await self._watch(b)
+                return
+            except Exception as error:
+                log.warning("no prices for bracket %s yet: %s", order_id, _describe(error))
+
+    async def _watch(self, b: ManagedBracket) -> None:
         venue = self.venues.get(b.order.venue)
         if venue is None or b.terminal:
             return

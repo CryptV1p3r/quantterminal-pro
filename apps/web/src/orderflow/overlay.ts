@@ -11,6 +11,7 @@ import type { ImbalanceZone, PriceProfile } from '@quantterminal/quant-wasm';
 import type { IPrimitivePaneRenderer, IPrimitivePaneView, ISeriesPrimitiveAxisView, PrimitivePaneViewZOrder, Time, UTCTimestamp } from 'lightweight-charts';
 
 import { priceFormatter } from '../chart/priceFormat.ts';
+import { alpha, PALETTE } from '../ui/palette.ts';
 
 type Target = Parameters<IPrimitivePaneRenderer['draw']>[0];
 
@@ -23,8 +24,8 @@ export interface OverlayScene {
   showProfile: boolean;
 }
 
-const POC_COLOUR = '#ffd54f';
-const VALUE_AREA_COLOUR = '#90caf9';
+const POC_COLOUR = PALETTE.warn;
+const VALUE_AREA_COLOUR = PALETTE.muted;
 
 interface Level {
   price: number;
@@ -39,7 +40,7 @@ export function profileLevels(p: PriceProfile | null): Level[] {
   const names = ['POC'];
   if (p.value_area_high === p.poc) names.push('VAH');
   if (p.value_area_low === p.poc) names.push('VAL');
-  const levels: Level[] = [{ price: p.poc, name: names.join(' · '), colour: POC_COLOUR, dash: [] }];
+  const levels: Level[] = [{ price: p.poc, name: names.join(' '), colour: POC_COLOUR, dash: [] }];
   if (p.value_area_high !== null && p.value_area_high !== p.poc) levels.push({ price: p.value_area_high, name: 'VAH', colour: VALUE_AREA_COLOUR, dash: [4, 3] });
   if (p.value_area_low !== null && p.value_area_low !== p.poc) levels.push({ price: p.value_area_low, name: 'VAL', colour: VALUE_AREA_COLOUR, dash: [4, 3] });
   return levels;
@@ -75,7 +76,7 @@ export class OrderflowOverlay extends PluginBase {
     this.axisViews = levels.map((level) => ({
       coordinate: () => this.series.priceToCoordinate(level.price) ?? -1000,
       text: () => `${level.name} ${format(level.price)}`,
-      textColor: () => '#0b1218',
+      textColor: () => PALETTE.canvas,
       backColor: () => level.colour,
       visible: () => this.series.priceToCoordinate(level.price) !== null,
       tickVisible: () => true,
@@ -110,9 +111,9 @@ export class OrderflowOverlay extends PluginBase {
         if (to === null || top === null || bottom === null) continue;
         const left = from - spacing / 2;
         const buy = zone.side === 'buy';
-        ctx.fillStyle = buy ? 'rgba(0, 230, 118, 0.13)' : 'rgba(255, 82, 82, 0.13)';
+        ctx.fillStyle = buy ? alpha(PALETTE.up, 0.12) : alpha(PALETTE.down, 0.12);
         ctx.fillRect(left, top, Math.max(2, to - left), bottom - top);
-        ctx.fillStyle = buy ? 'rgba(0, 230, 118, 0.8)' : 'rgba(255, 82, 82, 0.8)';
+        ctx.fillStyle = buy ? alpha(PALETTE.up, 0.8) : alpha(PALETTE.down, 0.8);
         ctx.fillRect(left, buy ? bottom - 1 : top, Math.max(2, to - left), 1);
       }
     });
@@ -136,12 +137,12 @@ export class OrderflowOverlay extends PluginBase {
         const ask = p.ask[j] ?? 0;
         const total = ((bid + ask) / maxRow) * widthMax;
         const inValue = p.value_area_low !== null && p.value_area_high !== null && price >= p.value_area_low - 1e-9 && price <= p.value_area_high + 1e-9;
-        const alpha = inValue ? 0.55 : 0.28;
+        const strength = inValue ? 0.55 : 0.28;
         const h = Math.max(1, bottom - top - 0.5);
         const sellWidth = (bid / maxRow) * widthMax;
-        ctx.fillStyle = `rgba(239, 83, 80, ${alpha})`;
+        ctx.fillStyle = alpha(PALETTE.down, strength);
         ctx.fillRect(right - total, top, sellWidth, h);
-        ctx.fillStyle = `rgba(38, 166, 154, ${alpha})`;
+        ctx.fillStyle = alpha(PALETTE.up, strength);
         ctx.fillRect(right - total + sellWidth, top, total - sellWidth, h);
       }
       // The levels run across the chart as thin lines; their names are badges on the price axis.

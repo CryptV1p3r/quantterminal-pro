@@ -1,10 +1,12 @@
 import { ArrowDownUp, LayoutList, Plus, X } from 'lucide-react';
 import { useContext, useMemo, useState } from 'react';
 
+import { PairMark } from '../coins/PairMark.tsx';
+import { venueLabel } from '../live/markets.ts';
 import { marketTitle } from '../live/browse.ts';
 import { cn } from '../ui/cn.ts';
 import { Menu, MenuContent, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuTrigger, Tip } from '../ui/primitives.tsx';
-import { QuoteContext, type QuoteSource, formatChange, formatChangePct, formatQuote, quoteOf, toneOf, useQuote } from './quotes.ts';
+import { QuoteContext, type QuoteSource, formatChangePct, formatQuote, quoteOf, toneOf, useQuote } from './quotes.ts';
 
 export type WatchSort = 'manual' | 'symbol' | 'change' | 'price';
 const SORT_LABELS: Record<WatchSort, string> = { manual: 'As added', symbol: 'Symbol', change: 'Change %', price: 'Last price' };
@@ -25,31 +27,15 @@ export function describe(source: QuoteSource, instrument: string): string {
     if (alias !== null) return alias.title;
     return market.venue === 'hyperliquid' ? `${market.base} perpetual${market.dex === null ? '' : `, ${market.dex} dex`}` : `${market.base} / ${market.quote}`;
   }
-  const bar = source.barsOf(instrument)?.[0];
-  if (bar !== undefined) return `${ASSET_LABELS[bar.asset_class] ?? bar.asset_class}, ${venue}`;
+  const assetClass = source.summaryOf(instrument)?.assetClass;
+  if (assetClass !== undefined) return `${ASSET_LABELS[assetClass] ?? assetClass}, ${venueLabel(venue)}`;
   if (venue === 'hyperliquid') return `${symbol} perpetual`;
-  return venue;
-}
-
-/** A small round mark with the instrument's first letter, its hue fixed by the symbol. */
-export function SymbolMark({ symbol, size = 'size-5' }: { symbol: string; size?: string }) {
-  let hash = 0;
-  for (const ch of symbol) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
-  const base = symbol.replace(/^[a-z]+:/, '').replace(/^k(?=[A-Z])/, '');
-  return (
-    <span
-      aria-hidden="true"
-      className={cn('grid shrink-0 place-items-center rounded-full text-[10px] font-semibold text-[#0f0f0f]', size)}
-      style={{ backgroundColor: `hsl(${hash % 360} 38% 62%)` }}
-    >
-      {base.charAt(0).toUpperCase()}
-    </span>
-  );
+  return venueLabel(venue);
 }
 
 interface WatchlistProps {
   favorites: readonly string[];
-  /** Loaded instruments that are not in the watchlist. */
+  /** Instruments of the lake that are not in the watchlist. */
   lake: readonly string[];
   active: string | null;
   onPick: (instrument: string) => void;
@@ -108,10 +94,6 @@ export function Watchlist({ favorites, lake, active, onPick, onAdd, onRemove, on
           </MenuContent>
         </Menu>
       </header>
-      <div className="flex shrink-0 items-center justify-between border-y border-panel-edge px-3 py-1 text-[11px] text-ink-faint">
-        <span>Symbol</span>
-        <span>Last</span>
-      </div>
       <div role="list" className="min-h-0 flex-1 overflow-y-auto pb-2">
         {watched.length === 0 && <p className="px-3 py-3 text-[12px] text-ink-muted">Star a market, or use + to add the chart's symbol.</p>}
         {watched.map((i) => (
@@ -138,23 +120,22 @@ function Row({ instrument, active, onPick, onRemove }: { instrument: string; act
       aria-current={active}
       tabIndex={0}
       className={cn(
-        'group relative flex h-10 cursor-pointer items-center gap-2.5 px-3 outline-none hover:bg-panel-hover focus-visible:bg-panel-hover',
-        active && 'bg-accent/8 shadow-[inset_2px_0_0_var(--color-accent)]',
+        'group relative mx-1.5 flex h-11 cursor-pointer items-center gap-2.5 rounded-lg px-2 outline-none hover:bg-panel-hover focus-visible:bg-panel-hover',
+        active && 'bg-panel-raised',
       )}
       onClick={() => onPick(instrument)}
       onKeyDown={(e) => {
         if (e.key === 'Enter') onPick(instrument);
       }}
     >
-      <SymbolMark symbol={symbol} />
+      <PairMark instrument={instrument} size={24} />
       <div className="min-w-0 flex-1 leading-tight">
-        <div className="truncate text-[12.5px] font-semibold text-ink">{symbol}</div>
+        <div className="truncate text-[13px] font-medium text-ink">{symbol}</div>
         <div className="truncate text-[11px] text-ink-faint">{description}</div>
       </div>
       <div className={cn('tnum text-right leading-tight', onRemove !== undefined && 'group-hover:opacity-0')}>
-        <div className="text-[12.5px] text-ink">{formatQuote(quote.price)}</div>
+        <div className="text-[13px] text-ink">{formatQuote(quote.price)}</div>
         <div className={cn('text-[11px]', toneOf(quote.changePct))}>
-          {quote.change === null ? '' : `${formatChange(quote.change, quote.price)} `}
           {formatChangePct(quote.changePct)}
         </div>
       </div>
@@ -163,7 +144,7 @@ function Row({ instrument, active, onPick, onRemove }: { instrument: string; act
           type="button"
           data-testid="watchlist-remove"
           aria-label={`Remove ${symbol} from the watchlist`}
-          className="absolute right-3 hidden size-6 place-items-center rounded text-ink-muted group-hover:grid hover:bg-panel-raised hover:text-ink"
+          className="absolute right-2 hidden size-6 place-items-center rounded text-ink-muted group-hover:grid hover:bg-edge-strong hover:text-ink"
           onClick={(e) => {
             e.stopPropagation();
             onRemove(instrument);

@@ -7,9 +7,13 @@
  * - `{type:"trades",coin}` → channel `trades`, `WsTrade[]` `{coin,side,px,sz,hash,time,tid,users}`;
  *   `side` is the aggressor: `"B"` bought, `"A"` sold.
  * - `{type:"bbo",coin}` → channel `bbo`, `{coin,time,bbo:[bid|null, ask|null]}`.
+ * - `{type:"l2",c}` → channel `l2`, 20 levels a side about every 0.54 s: first `{s:WsBook}`, the
+ *   whole book, then diffs `{u:{c,t,l:[bids,asks],r:[bids,asks]}}` or the same JSON as
+ *   `{c:"<base64 of raw DEFLATE>"}`. `r` holds the positions, in the book before, of levels that are
+ *   gone; `l` the levels `{p,s}` added or changed.
  * - `{type:"l2Book",coin,fast?}` → channel `l2Book`, `{coin,time,levels:[bids,asks]}` with levels
- *   `{px,sz,n}`; `fast: true` pushes the top 5 levels every 0.5 s instead of 20 levels every few
- *   seconds.
+ *   `{px,sz,n}`: 20 levels every several seconds, or with `fast: true` 5 levels every 0.5 s. Used
+ *   only where the venue refuses `l2`.
  * - `{type:"candle",coin,interval}` → channel `candle`, `{t,T,s,i,o,c,h,l,v,n}`.
  * The server closes a connection it has sent nothing to for 60 s; `{"method":"ping"}` is answered
  * with `{"channel":"pong"}`. Per IP: 10 connections, 30 new connections a minute, 1,000
@@ -23,10 +27,12 @@
  * price × size exactly.
  */
 
+import { inflateSync, strFromU8 } from 'fflate';
+
 import type { NormalizedBar } from '../primitives.ts';
 import type { HistoryPage } from './binance.ts';
 import { supportsInterval } from './timeframes.ts';
-import { finiteNumber, integer, LiveParseError, record, text, type BookLevel, type LiveEvent, type LiveKline } from './types.ts';
+import { finiteNumber, integer, LiveParseError, record, text, type BookLevel, type LiveDepth, type LiveDepthDiff, type LiveEvent, type LiveKline } from './types.ts';
 
 export const HYPERLIQUID_WS_URL = 'wss://api.hyperliquid.xyz/ws';
 export const HYPERLIQUID_INFO_URL = 'https://api.hyperliquid.xyz/info';
@@ -49,6 +55,7 @@ export const HYPERLIQUID_CANDLES_AVAILABLE = 5000;
 export type HyperliquidSubscription =
   | { type: 'trades'; coin: string }
   | { type: 'bbo'; coin: string }
+  | { type: 'l2'; c: string }
   | { type: 'l2Book'; coin: string; fast?: boolean }
   | { type: 'candle'; coin: string; interval: string };
 
@@ -56,11 +63,12 @@ export interface HyperliquidStreamOptions {
   timeframes: readonly string[];
   /** Best bid/ask (default true). */
   bbo?: boolean;
-  /** Level-2 book for the DOM ladder (default false). */
-  book?: boolean;
-  /** `fast: true` on `l2Book` (default true). */
-  fast?: boolean;
+  /** Level-2 book (default false): the `l2` diff stream, or the fast `l2Book` snapshots. */
+  book?: false | 'l2' | 'l2Book';
 }
+
+/** Levels per side of the `l2` stream. */
+export const HYPERLIQUID_L2_LEVELS = 20;
 
 /**
  * A perp as Hyperliquid names it: `BTC` or `kPEPE` on the first perp dex, `dex:COIN` on a
@@ -78,7 +86,8 @@ export function hyperliquidStreams(coin: string, options: HyperliquidStreamOptio
   if (!isHyperliquidCoin(coin)) throw new RangeError(`not a Hyperliquid coin: ${JSON.stringify(coin)}`);
   const subs: HyperliquidSubscription[] = [{ type: 'trades', coin }];
   if (options.bbo ?? true) subs.push({ type: 'bbo', coin });
-  if (options.book ?? false) subs.push(options.fast ?? true ? { type: 'l2Book', coin, fast: true } : { type: 'l2Book', coin });
+  if (options.book === 'l2') subs.push({ type: 'l2', c: coin });
+  if (options.book === 'l2Book') subs.push({ type: 'l2Book', coin, fast: true });
   for (const interval of options.timeframes) {
     if (!supportsInterval('hyperliquid', interval)) throw new RangeError(`Hyperliquid has no ${interval} candles`);
     subs.push({ type: 'candle', coin, interval });
@@ -98,6 +107,64 @@ function level(value: unknown, field: string): BookLevel {
 function levels(value: unknown, field: string): BookLevel[] {
   if (!Array.isArray(value)) throw new LiveParseError(`${field} is not an array`);
   return value.map((l, i) => level(l, `${field}[${i}]`));
+}
+
+function positions(value: unknown, field: string): number[] {
+  if (!Array.isArray(value)) throw new LiveParseError(`${field} is not an array`);
+  return value.map((n, i) => integer(n, `${field}[${i}]`));
+}
+
+function sides(value: unknown, field: string): [unknown, unknown] {
+  if (!Array.isArray(value) || value.length !== 2) throw new LiveParseError(`${field} is not [bids, asks]`);
+  return [value[0], value[1]];
+}
+
+/** The most a compressed `l2` diff may expand to: 40 levels are a few kilobytes. */
+const MAX_DIFF_BYTES = 256 * 1024;
+/** Where diffs are expanded; one byte over the limit tells a payload cut to it. */
+let expanded: Uint8Array<ArrayBuffer> | null = null;
+
+/** Decodes the compressed form of an `l2` diff: base64, then raw DEFLATE, then JSON. */
+export function inflateHyperliquid(encoded: string): unknown {
+  try {
+    const binary = atob(encoded);
+    const packed = Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
+    expanded ??= new Uint8Array(MAX_DIFF_BYTES + 1);
+    const out = inflateSync(packed, { out: expanded });
+    if (out.length > MAX_DIFF_BYTES) throw new Error('too large');
+    return JSON.parse(strFromU8(out));
+  } catch (error) {
+    throw new LiveParseError(`compressed l2 diff cannot be read: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+function hyperliquidDiff(value: unknown): LiveDepthDiff {
+  const d = record(value, 'l2 diff');
+  const side = (raw: unknown, field: string): BookLevel[] => {
+    if (!Array.isArray(raw)) throw new LiveParseError(`${field} is not an array`);
+    return raw.map((l, i) => {
+      const r = record(l, `${field}[${i}]`);
+      return { price: finiteNumber(r.p, `${field}[${i}].p`), size: finiteNumber(r.s, `${field}[${i}].s`) };
+    });
+  };
+  const [bids, asks] = sides(d.l, 'l2.l');
+  const [goneBids, goneAsks] = sides(d.r, 'l2.r');
+  return {
+    venue: 'hyperliquid',
+    symbol: text(d.c, 'l2.c'),
+    tsMs: integer(d.t, 'l2.t'),
+    firstSeq: null,
+    lastSeq: null,
+    bids: side(bids, 'l2.l[0]'),
+    asks: side(asks, 'l2.l[1]'),
+    removed: { bids: positions(goneBids, 'l2.r[0]'), asks: positions(goneAsks, 'l2.r[1]') },
+  };
+}
+
+function hyperliquidBook(value: unknown, field: string): LiveDepth {
+  const d = record(value, field);
+  const [bids, asks] = sides(d.levels, `${field}.levels`);
+  return { venue: 'hyperliquid', symbol: text(d.coin, `${field}.coin`), tsMs: integer(d.time, `${field}.time`), seq: null, bids: levels(bids, 'bids'), asks: levels(asks, 'asks') };
 }
 
 /** Parses one candle object (WebSocket push or `candleSnapshot` row). */
@@ -187,17 +254,13 @@ export function parseHyperliquidFrame(frame: string, recvMs: number): LiveEvent[
         },
       ];
     }
-    case 'l2Book': {
-      const d = record(data, 'l2Book data');
-      const sides = d.levels;
-      if (!Array.isArray(sides) || sides.length !== 2) throw new LiveParseError('l2Book levels is not [bids, asks]');
-      return [
-        {
-          kind: 'depth',
-          recvMs,
-          depth: { venue: 'hyperliquid', symbol: text(d.coin, 'l2Book.coin'), tsMs: integer(d.time, 'l2Book.time'), seq: null, bids: levels(sides[0], 'bids'), asks: levels(sides[1], 'asks') },
-        },
-      ];
+    case 'l2Book':
+      return [{ kind: 'depth', recvMs, depth: hyperliquidBook(data, 'l2Book') }];
+    case 'l2': {
+      const d = record(data, 'l2 data');
+      if (d.s !== undefined) return [{ kind: 'depth', recvMs, depth: { ...hyperliquidBook(d.s, 'l2.s'), base: true } }];
+      if (d.u !== undefined) return [{ kind: 'diff', recvMs, diff: hyperliquidDiff(d.u) }];
+      return [{ kind: 'diff', recvMs, diff: hyperliquidDiff(inflateHyperliquid(text(d.c, 'l2.c'))) }];
     }
     case 'candle': {
       const rows = Array.isArray(data) ? data : [data];

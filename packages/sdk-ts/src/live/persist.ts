@@ -53,7 +53,7 @@ class Ring {
       this.data[(this.start + this.length) % this.data.length] = value;
       this.length += 1;
     } else {
-      this.data[this.start] = value;
+      this.data[(this.start + this.length) % this.data.length] = value;
       this.start = (this.start + 1) % this.data.length;
     }
   }
@@ -68,9 +68,16 @@ class Ring {
     return this.data[(this.start + i) % this.data.length] as number;
   }
 
+  /** Writes every value, oldest first, into `out` from `offset` on. */
+  copyTo(out: Float64Array, offset: number): void {
+    const first = Math.min(this.length, this.data.length - this.start);
+    out.set(this.data.subarray(this.start, this.start + first), offset);
+    out.set(this.data.subarray(0, this.length - first), offset + first);
+  }
+
   toArray(): Float64Array {
     const out = new Float64Array(this.length);
-    for (let i = 0; i < this.length; i += 1) out[i] = this.at(i);
+    this.copyTo(out, 0);
     return out;
   }
 }
@@ -187,6 +194,12 @@ export class LiveTape {
     }
   }
 
+  /** Visits the trades after `sinceMs`, newest first (`side`: 1 bought, -1 sold), until `visit` returns false. */
+  recentTrades(sinceMs: number, visit: (tsMs: number, price: number, size: number, side: number) => boolean | void): void {
+    const t = this.trades;
+    for (let i = t.tsMs.length - 1; i >= 0 && t.tsMs.at(i) > sinceMs; i -= 1) if (visit(t.tsMs.at(i), t.price.at(i), t.size.at(i), t.side.at(i)) === false) return;
+  }
+
   tradeColumns(): TradeColumns {
     return { tsMs: this.trades.tsMs.toArray(), price: this.trades.price.toArray(), size: this.trades.size.toArray(), side: this.trades.side.toArray() };
   }
@@ -213,15 +226,7 @@ export class LiveTape {
         }
       }
     }
-    const b = this.book;
-    for (let j = 0; j < b.tsMs.length; j += 1) {
-      out.tsMs[i] = b.tsMs.at(j);
-      out.side[i] = b.side.at(j);
-      out.price[i] = b.price.at(j);
-      out.size[i] = b.size.at(j);
-      out.snapshot[i] = b.snapshot.at(j);
-      i += 1;
-    }
+    for (const key of ['tsMs', 'side', 'price', 'size', 'snapshot'] as const) this.book[key].copyTo(out[key] as Float64Array, i);
     return out;
   }
 

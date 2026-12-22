@@ -1,35 +1,62 @@
-import { Copy, Lock, LockOpen, PencilLine, Trash2 } from 'lucide-react';
+import { Copy, Lock, LockOpen, PencilLine, Settings2, Trash2 } from 'lucide-react';
 
-import { DRAWING_LABELS, type Drawing } from '../drawings/model.ts';
+import { DRAWING_LABELS, FILLED, NEEDS_TEXT, styleOf, type Drawing, type DrawingStyle } from '../drawings/model.ts';
 import { Tip } from '../ui/primitives.tsx';
+import { ColorField, LineField } from '../ui/style.tsx';
 
 interface DrawingQuickBarProps {
   drawing: Drawing;
+  /** The workspace-wide lock of every drawing. */
   locked: boolean;
   onEdit?: (() => void) | undefined;
+  /** The drawing with a new look or its own lock changed. */
+  onChange?: ((drawing: Drawing) => void) | undefined;
+  onSettings?: (() => void) | undefined;
   onClone?: (() => void) | undefined;
-  onToggleLock?: (() => void) | undefined;
   onDelete?: (() => void) | undefined;
 }
 
-const BUTTON = 'grid size-7 place-items-center rounded text-ink-muted hover:bg-panel-hover hover:text-ink disabled:opacity-40';
+const BUTTON = 'grid size-7 place-items-center rounded-md text-ink-muted hover:bg-panel-hover hover:text-ink disabled:opacity-40 aria-pressed:text-ink';
 
-/** The floating toolbar of the selected drawing: edit a note, clone, lock and delete. */
-export function DrawingQuickBar({ drawing, locked, onEdit, onClone, onToggleLock, onDelete }: DrawingQuickBarProps) {
+/** The floating toolbar of the selected drawing: colour, line, text, settings, clone, lock and delete. */
+export function DrawingQuickBar({ drawing, locked, onEdit, onChange, onSettings, onClone, onDelete }: DrawingQuickBarProps) {
+  const style = styleOf(drawing);
+  const fixed = locked || drawing.locked === true;
+  const restyle = (change: Partial<DrawingStyle>) => onChange?.({ ...drawing, style: { ...drawing.style, ...change } });
   return (
     <div
       data-testid="drawing-quickbar"
       data-drawing={drawing.id}
+      data-kind={drawing.kind}
       role="toolbar"
       aria-label={`${DRAWING_LABELS[drawing.kind]} tools`}
-      className="absolute top-2 left-1/2 z-[3] flex -translate-x-1/2 items-center gap-0.5 rounded-md border border-edge-strong bg-panel-raised/95 p-0.5 shadow-lg shadow-black/40 backdrop-blur-sm"
+      className="absolute top-9 right-20 z-[3] flex items-center gap-0.5 rounded-lg bg-panel-raised p-0.5 shadow-lg shadow-black/40 @[860px]:top-2"
       onPointerDown={(e) => e.stopPropagation()}
     >
-      <span className="px-2 text-[12px] text-ink-muted">{DRAWING_LABELS[drawing.kind]}</span>
-      {drawing.kind === 'note' && onEdit !== undefined && (
+      <span className="hidden px-2 text-[12px] text-ink-muted @[620px]:block">{DRAWING_LABELS[drawing.kind]}</span>
+      {onChange !== undefined && (
+        <>
+          <ColorField
+            label="Color"
+            testId="drawing-color"
+            value={style.color}
+            onChange={(color) => restyle({ color })}
+            opacity={FILLED.has(drawing.kind) ? { value: style.fill, max: 0.6, onChange: (fill) => restyle({ fill }) } : undefined}
+          />
+          <LineField label="Line" testId="drawing-line" width={style.width} dash={style.dash} onChange={restyle} />
+        </>
+      )}
+      {NEEDS_TEXT.includes(drawing.kind) && onEdit !== undefined && (
         <Tip label="Edit text">
-          <button type="button" data-testid="drawing-edit" aria-label="Edit text" className={BUTTON} disabled={locked} onClick={onEdit}>
+          <button type="button" data-testid="drawing-edit" aria-label="Edit text" className={BUTTON} disabled={fixed} onClick={onEdit}>
             <PencilLine className="size-4" strokeWidth={1.6} />
+          </button>
+        </Tip>
+      )}
+      {onSettings !== undefined && (
+        <Tip label="Settings">
+          <button type="button" data-testid="drawing-settings" aria-label="Drawing settings" className={BUTTON} onClick={onSettings}>
+            <Settings2 className="size-4" strokeWidth={1.6} />
           </button>
         </Tip>
       )}
@@ -40,17 +67,17 @@ export function DrawingQuickBar({ drawing, locked, onEdit, onClone, onToggleLock
           </button>
         </Tip>
       )}
-      {onToggleLock !== undefined && (
-        <Tip label={locked ? 'Unlock all drawings' : 'Lock all drawings'}>
+      {onChange !== undefined && (
+        <Tip label={drawing.locked === true ? 'Unlock' : 'Lock'}>
           <button
             type="button"
             data-testid="drawing-lock"
-            aria-label={locked ? 'Unlock all drawings' : 'Lock all drawings'}
-            aria-pressed={locked}
+            aria-label={drawing.locked === true ? 'Unlock drawing' : 'Lock drawing'}
+            aria-pressed={drawing.locked === true}
             className={BUTTON}
-            onClick={onToggleLock}
+            onClick={() => onChange({ ...drawing, locked: drawing.locked !== true })}
           >
-            {locked ? <Lock className="size-4 text-accent" strokeWidth={1.6} /> : <LockOpen className="size-4" strokeWidth={1.6} />}
+            {drawing.locked === true ? <Lock className="size-4" strokeWidth={1.6} /> : <LockOpen className="size-4" strokeWidth={1.6} />}
           </button>
         </Tip>
       )}

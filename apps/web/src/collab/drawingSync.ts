@@ -13,7 +13,8 @@
 
 import type * as Y from 'yjs';
 
-import { DRAWING_KINDS, MAX_BRUSH_POINTS, type Anchor, type Drawing, type DrawingKind } from '../drawings/model.ts';
+import { DRAWING_KINDS, anchorBounds, type Anchor, type Drawing, type DrawingKind, type DrawingStyle, type PropValue } from '../drawings/model.ts';
+import { readProps, readStyle } from '../drawings/stored.ts';
 
 /** A drawing as it is stored in a shared document. */
 export interface SharedDrawing {
@@ -25,6 +26,10 @@ export interface SharedDrawing {
   text?: string;
   /** The pane it was drawn on (workspace documents only: a room has one chart). */
   pane?: string;
+  style?: Partial<DrawingStyle>;
+  props?: Record<string, PropValue>;
+  locked?: boolean;
+  hidden?: boolean;
 }
 
 export interface DrawingChange {
@@ -55,8 +60,8 @@ export function parseShared(id: string, value: unknown): SharedDrawing | null {
   if (typeof value !== 'object' || value === null) return null;
   const v = value as Record<string, unknown>;
   if (v.id !== id || typeof v.kind !== 'string' || !KINDS.has(v.kind) || typeof v.chart !== 'string' || v.chart === '') return null;
-  const most = v.kind === 'brush' ? MAX_BRUSH_POINTS : 2;
-  if (!Array.isArray(v.anchors) || v.anchors.length < 1 || v.anchors.length > most) return null;
+  const [fewest, most] = anchorBounds(v.kind as DrawingKind);
+  if (!Array.isArray(v.anchors) || v.anchors.length < fewest || v.anchors.length > most) return null;
   const anchors: Anchor[] = [];
   for (const a of v.anchors as unknown[]) {
     if (typeof a !== 'object' || a === null) return null;
@@ -67,8 +72,23 @@ export function parseShared(id: string, value: unknown): SharedDrawing | null {
   const out: SharedDrawing = { id, kind: v.kind as DrawingKind, anchors, chart: v.chart };
   if (typeof v.text === 'string') out.text = v.text.slice(0, MAX_TEXT);
   if (typeof v.pane === 'string') out.pane = v.pane;
+  const style = readStyle(v.style);
+  if (style !== undefined) out.style = style;
+  const props = readProps(out.kind, v.props);
+  if (props !== undefined) out.props = props;
+  if (v.locked === true) out.locked = true;
+  if (v.hidden === true) out.hidden = true;
   return out;
 }
+
+/** The parts of a drawing beyond its place, as `materialize` hands them back. */
+export const extrasOf = ({ text, style, props, locked, hidden }: Pick<Drawing, 'text' | 'style' | 'props' | 'locked' | 'hidden'>): Pick<Drawing, 'text' | 'style' | 'props' | 'locked' | 'hidden'> => ({
+  ...(text === undefined ? {} : { text }),
+  ...(style === undefined ? {} : { style }),
+  ...(props === undefined ? {} : { props }),
+  ...(locked === true ? { locked } : {}),
+  ...(hidden === true ? { hidden } : {}),
+});
 
 /** The stored form of a local drawing. */
 export function shareOf(drawing: Drawing, keepPane: boolean): SharedDrawing {
@@ -78,9 +98,11 @@ export function shareOf(drawing: Drawing, keepPane: boolean): SharedDrawing {
     anchors: drawing.anchors.map((a) => ({ time: a.time, price: a.price })),
     chart: drawing.instrument,
   };
-  if (drawing.text !== undefined) out.text = drawing.text;
+  // The same key order as `parseShared`, so an unchanged drawing compares equal.
+  const { text, ...rest } = extrasOf(drawing);
+  if (text !== undefined) out.text = text;
   if (keepPane) out.pane = drawing.paneId;
-  return out;
+  return Object.assign(out, rest);
 }
 
 /**

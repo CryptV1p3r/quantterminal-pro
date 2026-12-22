@@ -2,7 +2,8 @@
  * The touch-first workstation for phones and small tablets. It runs the same Rust/WASM core
  * and browser lake as the desktop layout:
  *
- * * **Charts**: a swipeable deck of full-width charts (one per loaded series, scroll-snapped),
+ * * **Charts**: a swipeable deck of full-width charts (one per series, scroll-snapped; the card
+ *   on screen and its neighbours read their bars from the lake),
  *   with Rust/WASM indicators toggled by chips and the workspace's drawings. A swipe on a card's
  *   title strip (or a tap on the dots) changes card; on the chart itself a drag pans and a
  *   pinch zooms, as on any chart;
@@ -14,13 +15,17 @@
 import type { IndicatorSpec } from '@quantterminal/quant-wasm';
 import type { StrategyBacktest, StrategySample, StrategySpec } from '@quantterminal/quant-wasm/strategy';
 import type { NormalizedBar } from '@quantterminal/sdk';
+import { Bell, ChartCandlestick, FlaskConical } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 
 import { pushSupported, subscribeToPush } from '../alerts/smartAlerts.ts';
-import { ChartPane, type ChartIndicator } from '../chart/ChartPane.tsx';
-import type { BarSeries } from '../data/loadBars.ts';
+import { ChartPane } from '../chart/ChartPane.tsx';
+import { PairMark } from '../coins/PairMark.tsx';
+import { isStored, type CatalogSeries } from '../data/lakeSeries.ts';
 import type { Drawing } from '../drawings/model.ts';
+import type { ChartIndicator } from '../indicators/instance.ts';
 import { toBarArrays } from '../indicators/series.ts';
+import { venueLabel } from '../live/markets.ts';
 import { OmsSignInForm } from '../oms/SignInForm.tsx';
 import { useOms } from '../oms/session.tsx';
 import { TesterClient } from '../tester/client.ts';
@@ -31,10 +36,13 @@ import { LineChart } from '../ui/charts.tsx';
 import { formatNumber, formatPercent } from '../ui/format.ts';
 import { input } from '../ui/panelStyles.ts';
 import { BrandMark } from '../shell/icons.tsx';
+import { instrumentOf, summaryOf } from '../workspace/catalog.ts';
 import { CodeEditor } from './CodeEditor.tsx';
 
 interface MobileWorkstationProps {
-  series: readonly BarSeries[];
+  series: readonly CatalogSeries[];
+  /** Tells the app which series' bars the deck shows, so it reads them from the lake. */
+  onNeed: (keys: readonly string[]) => void;
   catalog: readonly IndicatorSpec[] | null;
   indicatorsFor: (bars: readonly NormalizedBar[], ids: readonly string[]) => ChartIndicator[];
   drawings: readonly Drawing[];
@@ -46,19 +54,26 @@ interface MobileWorkstationProps {
 type Tab = 'charts' | 'strategy' | 'alerts';
 
 /** Indicators offered as one-tap chips (any catalog id works; these are the common ones). */
-const CHIPS = ['ema', 'sma', 'bbands', 'rsi', 'macd', 'vwap', 'atr'];
+const CHIPS: Record<string, string> = { ema: 'EMA', sma: 'SMA', bbands: 'Bollinger', rsi: 'RSI', macd: 'MACD', vwap: 'VWAP', atr: 'ATR' };
 const MAX_CARDS = 16;
-const big = 'min-h-10 rounded-lg border border-panel-edge px-3 text-sm active:bg-panel-edge disabled:opacity-40';
+const big = 'min-h-10 rounded-lg px-3 text-sm font-medium disabled:opacity-40';
+const quiet = `${big} bg-panel-raised text-ink-muted active:bg-panel-hover`;
+const chosen = `${big} bg-edge-strong text-ink`;
+const primary = `${big} bg-ink text-canvas active:bg-ink/85`;
 
-export function MobileWorkstation({ series, catalog, indicatorsFor, drawings, onFile, status, offline }: MobileWorkstationProps) {
+export function MobileWorkstation({ series, onNeed, catalog, indicatorsFor, drawings, onFile, status, offline }: MobileWorkstationProps) {
   const [tab, setTab] = useState<Tab>('charts');
   const [card, setCard] = useState(0);
   const [chips, setChips] = useState<string[]>(['ema']);
   const deck = useRef<HTMLDivElement>(null);
   const cards = series.slice(0, MAX_CARDS);
+  const isNear = (i: number) => Math.abs(i - card) <= 1; // only nearby cards keep a live chart
+  const near = cards.filter((_, i) => isNear(i)).map((s) => s.key);
+  const nearKey = JSON.stringify(near);
+  useEffect(() => onNeed(JSON.parse(nearKey) as string[]), [onNeed, nearKey]);
   const current = cards[Math.min(card, cards.length - 1)];
   const known = useMemo(() => new Set((catalog ?? []).map((s) => s.id)), [catalog]);
-  const chipIds = CHIPS.filter((id) => known.has(id));
+  const chipIds = Object.keys(CHIPS).filter((id) => known.has(id));
 
   function onScroll() {
     const el = deck.current;
@@ -73,9 +88,9 @@ export function MobileWorkstation({ series, catalog, indicatorsFor, drawings, on
   }
 
   return (
-    <div data-testid="mobile-workstation" className="flex h-full flex-col bg-panel text-ink" style={{ paddingTop: 'env(safe-area-inset-top)' }}>
-      <header className="flex items-center gap-2 border-b border-panel-edge px-3 py-2 text-sm">
-        <BrandMark className="size-[18px] shrink-0 text-accent" />
+    <div data-testid="mobile-workstation" className="flex h-full flex-col bg-canvas text-ink" style={{ paddingTop: 'env(safe-area-inset-top)' }}>
+      <header className="flex items-center gap-2 px-3 py-2 text-sm">
+        <BrandMark className="size-[18px] shrink-0 text-ink" />
         <span className="font-semibold">QuantTerminal</span>
         <span data-testid="mobile-status" className="min-w-0 flex-1 truncate text-xs text-ink-muted">
           {status}
@@ -85,7 +100,7 @@ export function MobileWorkstation({ series, catalog, indicatorsFor, drawings, on
             offline
           </span>
         )}
-        <label className={`${big} flex cursor-pointer items-center`}>
+        <label className={`${quiet} flex cursor-pointer items-center`}>
           Open
           <input data-testid="file-input" type="file" accept="application/json,.json" className="hidden" onChange={onFile} />
         </label>
@@ -106,20 +121,29 @@ export function MobileWorkstation({ series, catalog, indicatorsFor, drawings, on
                 style={{ scrollbarWidth: 'none', overscrollBehaviorX: 'contain' }}
               >
                 {cards.map((s, i) => {
-                  const first = s.bars[0];
-                  const last = s.bars.at(-1);
-                  const instrument = first === undefined ? null : `${first.symbol}@${first.venue}`;
-                  const change = first !== undefined && last !== undefined && first.open !== 0 ? last.close / first.open - 1 : null;
-                  const near = Math.abs(i - card) <= 1; // only nearby cards keep a live chart
+                  const summary = summaryOf(s);
+                  const instrument = summary === null ? null : instrumentOf(summary);
+                  const change = summary !== null && summary.firstOpen !== 0 ? summary.lastClose / summary.firstOpen - 1 : null;
                   return (
                     <section key={s.key} data-testid="mobile-card" data-key={s.key} className="flex h-full w-full shrink-0 snap-center snap-always flex-col">
-                      <div data-testid="mobile-card-header" className="flex min-h-11 items-center gap-2 px-3">
-                        <span className="font-semibold">{s.key}</span>
-                        <span className="tabular-nums">{formatNumber(last?.close, 2)}</span>
-                        <span className={`text-xs ${change !== null && change < 0 ? 'text-down' : 'text-up'}`}>{formatPercent(change, 2, true)}</span>
+                      <div data-testid="mobile-card-header" className="flex min-h-13 items-center gap-3 px-3">
+                        {instrument !== null && <PairMark instrument={instrument} size={30} />}
+                        <span className="flex min-w-0 flex-1 flex-col">
+                          <span className="truncate text-[15px] leading-tight font-semibold">{summary?.symbol ?? s.key}</span>
+                          <span className="truncate text-xs text-ink-muted">{summary === null ? '' : `${venueLabel(summary.venue)}, ${summary.timeframe}`}</span>
+                        </span>
+                        <span className="flex flex-col items-end tabular-nums">
+                          <span className="text-[15px] leading-tight font-medium">{formatNumber(summary?.lastClose, 2)}</span>
+                          <span className={`text-xs ${change !== null && change < 0 ? 'text-down' : 'text-up'}`}>{formatPercent(change, 2, true)}</span>
+                        </span>
                       </div>
                       <div className="min-h-0 flex-1">
-                        {near && (
+                        {isNear(i) && s.bars === null && (
+                          <div data-testid="mobile-loading" className="flex h-full items-center justify-center p-6 text-center text-sm text-ink-muted">
+                            {isStored(s) && s.error !== null ? `The saved bars could not be read: ${s.error}` : 'Loading bars…'}
+                          </div>
+                        )}
+                        {isNear(i) && s.bars !== null && (
                           <ChartPane
                             paneId={`m${i}`}
                             instrument={instrument}
@@ -141,7 +165,7 @@ export function MobileWorkstation({ series, catalog, indicatorsFor, drawings, on
                   key={s.key}
                   type="button"
                   aria-label={`Chart ${i + 1}: ${s.key}`}
-                  className={`h-2.5 rounded-full ${i === card ? 'w-5 bg-accent' : 'w-2.5 bg-panel-edge'}`}
+                  className={`h-1.5 rounded-full ${i === card ? 'w-5 bg-ink' : 'w-1.5 bg-edge-strong'}`}
                   onClick={() => goTo(i)}
                 />
               ))}
@@ -155,10 +179,10 @@ export function MobileWorkstation({ series, catalog, indicatorsFor, drawings, on
                     type="button"
                     data-testid={`chip-${id}`}
                     aria-pressed={on}
-                    className={`${big} shrink-0 uppercase ${on ? 'border-accent text-accent' : ''}`}
+                    className={`${on ? chosen : quiet} shrink-0`}
                     onClick={() => setChips(on ? chips.filter((c) => c !== id) : [...chips, id])}
                   >
-                    {id}
+                    {CHIPS[id]}
                   </button>
                 );
               })}
@@ -169,22 +193,23 @@ export function MobileWorkstation({ series, catalog, indicatorsFor, drawings, on
         {tab === 'alerts' && <MobileAlerts />}
       </main>
 
-      <nav className="grid grid-cols-3 border-t border-panel-edge" style={{ paddingBottom: 'env(safe-area-inset-bottom)' }} aria-label="Workstation">
+      <nav className="grid grid-cols-3 bg-panel" style={{ paddingBottom: 'env(safe-area-inset-bottom)' }} aria-label="Workstation">
         {(
           [
-            ['charts', 'Charts'],
-            ['strategy', 'Strategy'],
-            ['alerts', 'Alerts'],
+            ['charts', 'Charts', ChartCandlestick],
+            ['strategy', 'Strategy', FlaskConical],
+            ['alerts', 'Alerts', Bell],
           ] as const
-        ).map(([id, label]) => (
+        ).map(([id, label, Icon]) => (
           <button
             key={id}
             type="button"
             data-testid={`mobile-tab-${id}`}
             aria-pressed={tab === id}
-            className={`min-h-12 text-sm ${tab === id ? 'text-accent' : 'text-ink-muted'}`}
+            className={`flex min-h-14 flex-col items-center justify-center gap-1 text-xs ${tab === id ? 'text-ink' : 'text-ink-faint'}`}
             onClick={() => setTab(id)}
           >
+            <Icon className="size-5" />
             {label}
           </button>
         ))}
@@ -283,7 +308,7 @@ function MobileStrategy({ bars, label }: { bars: readonly NormalizedBar[] | null
           ))}
         </select>
         {(['json', 'typescript', 'python'] as const).map((l) => (
-          <button key={l} type="button" data-testid={`mobile-lang-${l}`} aria-pressed={language === l} className={`${big} ${language === l ? 'border-accent text-accent' : ''}`} onClick={() => setLanguage(l)}>
+          <button key={l} type="button" data-testid={`mobile-lang-${l}`} aria-pressed={language === l} className={language === l ? chosen : quiet} onClick={() => setLanguage(l)}>
             {l === 'json' ? 'JSON' : l === 'typescript' ? 'TS' : 'Py'}
           </button>
         ))}
@@ -299,7 +324,7 @@ function MobileStrategy({ bars, label }: { bars: readonly NormalizedBar[] | null
       {compiled !== null && (
         <div className="flex flex-col gap-1" data-testid="mobile-params">
           <span className="text-xs text-ink-muted">
-            {compiled.spec.name} · {compiled.info.strategy_hash.slice(0, 12)}
+            {compiled.spec.name} <span className="font-mono text-ink-faint">{compiled.info.strategy_hash.slice(0, 12)}</span>
           </span>
           {Object.entries(compiled.spec.params ?? {}).map(([name, def]) => (
             <label key={name} className="flex items-center gap-2">
@@ -307,7 +332,7 @@ function MobileStrategy({ bars, label }: { bars: readonly NormalizedBar[] | null
               <input
                 type="range"
                 data-testid={`param-${name}`}
-                className="h-8 flex-1 accent-[#4fc3f7]"
+                className="h-8 flex-1 accent-ink"
                 min={def.min}
                 max={def.max}
                 step={def.step}
@@ -319,7 +344,7 @@ function MobileStrategy({ bars, label }: { bars: readonly NormalizedBar[] | null
           ))}
         </div>
       )}
-      <button type="button" data-testid="mobile-run" className={`${big} border-accent text-accent`} disabled={compiled === null || bars === null || busy} onClick={() => void run()}>
+      <button type="button" data-testid="mobile-run" className={primary} disabled={compiled === null || bars === null || busy} onClick={() => void run()}>
         {busy ? 'Backtesting on this device…' : `Backtest ${label ?? ''}`}
       </button>
       {result !== null && m !== undefined && (
@@ -336,7 +361,7 @@ function MobileStrategy({ bars, label }: { bars: readonly NormalizedBar[] | null
                 ['Fees', formatNumber(m.fees, 0)],
               ] as const
             ).map(([k, v]) => (
-              <div key={k} className="rounded border border-panel-edge p-1.5">
+              <div key={k} className="rounded-md bg-panel-raised p-1.5">
                 <dt className="text-ink-muted">{k}</dt>
                 <dd className="tabular-nums">{v}</dd>
               </div>
@@ -369,12 +394,12 @@ function MobileAlerts() {
           </button>
         </div>
       ) : (
-        <OmsSignInForm className="rounded-md border border-panel-edge p-3" />
+        <OmsSignInForm className="rounded-md bg-panel-raised p-3" />
       )}
       <button
         type="button"
         data-testid="mobile-push"
-        className={`${big} border-accent text-accent`}
+        className={primary}
         disabled={!supported || !signedIn}
         onClick={() => {
           setNote('Subscribing…');

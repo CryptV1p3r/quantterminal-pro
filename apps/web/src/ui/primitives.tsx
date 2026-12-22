@@ -8,7 +8,7 @@ import type { ComponentProps, ReactNode } from 'react';
 
 import { cn } from './cn.ts';
 
-const SURFACE = 'rounded-md border border-edge-strong bg-panel-raised text-ink shadow-[0_8px_24px_rgba(0,0,0,0.5)]';
+const SURFACE = 'rounded-xl border border-edge-strong/70 bg-panel-raised text-ink shadow-[0_12px_32px_rgba(0,0,0,0.55)]';
 
 export function TooltipProvider({ delayDuration = 350, ...props }: ComponentProps<typeof TooltipPrimitive.Provider>) {
   return <TooltipPrimitive.Provider delayDuration={delayDuration} skipDelayDuration={150} {...props} />;
@@ -33,7 +33,7 @@ export function Tip({
         <TooltipPrimitive.Content
           side={side}
           sideOffset={6}
-          className="z-[70] flex items-center gap-2 rounded bg-[#2a2e39] px-2 py-1 text-xs text-ink shadow-lg data-[state=delayed-open]:animate-pop-in"
+          className="z-[70] flex items-center gap-2 rounded-md bg-edge-strong px-2 py-1 text-xs text-ink shadow-lg data-[state=delayed-open]:animate-pop-in"
         >
           {label}
           {shortcut !== undefined && <kbd className="font-sans text-[11px] text-ink-muted">{shortcut}</kbd>}
@@ -71,11 +71,12 @@ export function DialogContent({
   children,
   title,
   description,
+  dim = true,
   ...props
-}: ComponentProps<typeof DialogPrimitive.Content> & { title: string; description?: string }) {
+}: ComponentProps<typeof DialogPrimitive.Content> & { title: string; description?: string; /** `false` keeps the page visible behind it: settings that show on the chart as they change. */ dim?: boolean }) {
   return (
     <DialogPrimitive.Portal>
-      <DialogPrimitive.Overlay className="fixed inset-0 z-[60] bg-black/55" />
+      <DialogPrimitive.Overlay className={cn('fixed inset-0 z-[60]', dim ? 'bg-black/55' : 'bg-transparent')} />
       <DialogPrimitive.Content
         className={cn(
           SURFACE,
@@ -84,7 +85,7 @@ export function DialogContent({
         )}
         {...props}
       >
-        <div className="flex h-11 shrink-0 items-center gap-2 border-b border-panel-edge pr-2 pl-4">
+        <div className="flex h-12 shrink-0 items-center gap-2 pr-2.5 pl-4">
           <DialogPrimitive.Title className="text-sm font-semibold text-ink">{title}</DialogPrimitive.Title>
           {description === undefined ? (
             <DialogPrimitive.Description className="sr-only">{title}</DialogPrimitive.Description>
@@ -110,6 +111,28 @@ export const MenuGroup = MenuPrimitive.Group;
 export const MenuSub = MenuPrimitive.Sub;
 export const MenuRadioGroup = MenuPrimitive.RadioGroup;
 
+/** A menu opened at the pointer: a right click, or a button on the chart. `at` is the window position, `null` when closed. */
+export function PointerMenu({ at, onClose, children, ...props }: { at: { x: number; y: number } | null; onClose: () => void } & Omit<ComponentProps<typeof MenuContent>, 'align' | 'sideOffset'>) {
+  return (
+    <Menu open={at !== null} onOpenChange={(open) => !open && onClose()} modal={false}>
+      <MenuTrigger asChild>
+        <span aria-hidden="true" className="pointer-events-none fixed size-0" style={at === null ? { display: 'none' } : { left: at.x, top: at.y }} />
+      </MenuTrigger>
+      {at !== null && (
+        // A new position is a new menu, so a second right click moves it.
+        <MenuContent key={`${at.x},${at.y}`} align="start" sideOffset={2} onCloseAutoFocus={(e) => e.preventDefault()} onContextMenu={(e) => e.preventDefault()} {...props}>
+          {children}
+        </MenuContent>
+      )}
+    </Menu>
+  );
+}
+
+/** The keys of a menu item, at its right edge. */
+export function MenuShortcut({ children }: { children: ReactNode }) {
+  return <span className="ml-auto pl-6 text-[11px] text-ink-faint">{children}</span>;
+}
+
 export function MenuContent({ className, sideOffset = 6, align = 'start', ...props }: ComponentProps<typeof MenuPrimitive.Content>) {
   return (
     <MenuPrimitive.Portal>
@@ -129,7 +152,7 @@ export function MenuContent({ className, sideOffset = 6, align = 'start', ...pro
 }
 
 const ITEM =
-  'relative flex h-8 cursor-default items-center gap-2.5 rounded px-2 text-[13px] text-ink outline-none select-none data-[disabled]:pointer-events-none data-[disabled]:opacity-40 data-[highlighted]:bg-panel-hover [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-ink-muted';
+  'relative flex h-8 cursor-default items-center gap-2.5 rounded-lg px-2 text-[13px] text-ink outline-none select-none data-[disabled]:pointer-events-none data-[disabled]:opacity-40 data-[highlighted]:bg-panel-hover [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-ink-muted';
 
 export function MenuItem({ className, ...props }: ComponentProps<typeof MenuPrimitive.Item>) {
   return <MenuPrimitive.Item className={cn(ITEM, className)} {...props} />;

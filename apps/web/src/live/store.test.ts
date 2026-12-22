@@ -74,4 +74,12 @@ describe('LiveSeriesStore', () => {
     expect(store.bars(KEY).map((b) => b.ts_open - T0)).toEqual([8, 9, 10, 11].map((i) => i * 60_000));
     expect(store.forming(KEY)).toBe(T0 + 11 * 60_000);
   });
+
+  it('starts over from the newest page after a gap too long to fill', () => {
+    const store = new LiveSeriesStore();
+    store.history(KEY, { reason: 'initial', bars: [bar(0, 1), bar(1, 2)], forming: T0 + 60_000 });
+    store.history(KEY, { reason: 'reset', bars: [bar(900, 3), bar(901, 4)], forming: T0 + 901 * 60_000 });
+    expect(store.bars(KEY).map((b) => b.close)).toEqual([3, 4]);
+    expect(store.forming(KEY)).toBe(T0 + 901 * 60_000);
+  });
 });

@@ -5,9 +5,16 @@
  * streaming Binance chart under a yellow badge for Hyperliquid, which had nothing to stream.
  */
 
-import { supportsInterval, type LiveVenue, type LiveVenueStatus } from '@quantterminal/sdk/live';
+import { liveIntervals, supportsInterval, type LiveVenue, type LiveVenueStatus } from '@quantterminal/sdk/live';
 
+import { canResample } from '../workspace/resample.ts';
 import type { LiveSettings } from './markets.ts';
+
+/** The interval to stream for a chart in `timeframe`: its own, or the coarsest the venue has that adds up to it (`15m` for `45m`). */
+export function streamInterval(venue: LiveVenue, timeframe: string): string | null {
+  if (supportsInterval(venue, timeframe)) return timeframe;
+  return liveIntervals(venue).findLast((tf) => canResample(tf, timeframe)) ?? null;
+}
 
 /** The active chart's market when it is on a live venue: `BTCUSDT@binance` in `1m`. */
 export interface LiveChart {
@@ -27,13 +34,13 @@ export interface LiveControls {
 
 /**
  * The pickers follow the active chart when it is on a live venue, and fall back to the last
- * market picked otherwise. The timeframe picker only offers the venue's stream intervals, so a
- * chart timeframe without a stream shows the saved one (and the chart is not streaming).
+ * market picked otherwise. A chart timeframe that no stream of the venue adds up to shows the
+ * saved one (and the chart is not streaming).
  */
 export function controlsOf(settings: LiveSettings, chart: LiveChart | null): LiveControls {
   const venue = chart?.venue ?? settings.venue;
   const symbol = chart?.symbol ?? settings.symbol;
-  const chartStreams = chart !== null && supportsInterval(chart.venue, chart.timeframe);
+  const chartStreams = chart !== null && streamInterval(chart.venue, chart.timeframe) !== null;
   const timeframe = chartStreams ? chart.timeframe : supportsInterval(venue, settings.timeframe) ? settings.timeframe : '1m';
   return { venue, symbol, timeframe, streaming: settings.enabled && chartStreams };
 }

@@ -1,10 +1,11 @@
 /**
  * Quotes for the tab strip, the watchlist and the symbol inspector, from what the workstation
  * already has: live ticks for a streaming series, the venue's 24 h market list for a live
- * market, and the lake's bars for everything else. Nothing here fetches.
+ * market, and the lake for everything else: a series' bars when they are in memory, or what the
+ * lake reported about it. Nothing here fetches.
  */
 
-import type { NormalizedBar } from '@quantterminal/sdk';
+import type { BarSeriesSummary, NormalizedBar } from '@quantterminal/sdk';
 import type { LiveMarketInfo } from '@quantterminal/sdk/live';
 import { createContext, useContext, useEffect, useState } from 'react';
 
@@ -28,12 +29,14 @@ export interface QuoteSource {
   liveKeyOf(instrument: string): string | null;
   /** The finest loaded bars of `symbol@venue`. */
   barsOf(instrument: string): readonly NormalizedBar[] | null;
+  /** What the finest series of `symbol@venue` covers, its bars loaded or not. */
+  summaryOf(instrument: string): BarSeriesSummary | null;
   /** The venue's 24 h market row of a live market. */
   marketOf(instrument: string): LiveMarketInfo | null;
 }
 
 const EMPTY_TAP: LiveTap = { latest: () => null, subscribe: () => () => undefined };
-export const QuoteContext = createContext<QuoteSource>({ tap: EMPTY_TAP, liveKeyOf: () => null, barsOf: () => null, marketOf: () => null });
+export const QuoteContext = createContext<QuoteSource>({ tap: EMPTY_TAP, liveKeyOf: () => null, barsOf: () => null, summaryOf: () => null, marketOf: () => null });
 
 /** Index of the last bar opening at or before `time` (bars sorted by `ts_open`), or -1. */
 function lastAtOrBefore(bars: readonly NormalizedBar[], time: number): number {
@@ -64,21 +67,6 @@ export function referenceClose(bars: readonly NormalizedBar[], newest: Normalize
   return bar === undefined || bar.ts_open === newest.ts_open ? null : bar.close;
 }
 
-/** High and low of the bars in the 24 hours up to the newest one. */
-export function dayRange(bars: readonly NormalizedBar[], newest: NormalizedBar | null = bars.at(-1) ?? null): { low: number; high: number } | null {
-  if (newest === null) return null;
-  let low = newest.low;
-  let high = newest.high;
-  for (let i = bars.length - 1; i >= 0; i -= 1) {
-    const bar = bars[i];
-    if (bar === undefined || bar.ts_open <= newest.ts_open - DAY_MS) break;
-    if (bar.ts_open > newest.ts_open) continue;
-    low = Math.min(low, bar.low);
-    high = Math.max(high, bar.high);
-  }
-  return { low, high };
-}
-
 /** Low and high over `spanMs` up to the newest bar, and the span the bars actually cover. */
 export function spanRange(bars: readonly NormalizedBar[], spanMs: number): { low: number; high: number; coveredMs: number } | null {
   const newest = bars.at(-1);
@@ -96,7 +84,6 @@ export function spanRange(bars: readonly NormalizedBar[], spanMs: number): { low
   return { low, high, coveredMs: newest.ts_open - first };
 }
 
-/** The quote of `instrument` from the newest tick, the market list and the bars. */
 export const PERFORMANCE_PERIODS = ['1W', '1M', '3M', '6M', 'YTD', '1Y'] as const;
 export type PerformancePeriod = (typeof PERFORMANCE_PERIODS)[number];
 
@@ -133,18 +120,22 @@ export function performance(bars: readonly NormalizedBar[], price: number | null
   return out;
 }
 
+/** The quote of `instrument` from the newest tick, the market list and the lake. */
 export function quoteOf(source: QuoteSource, instrument: string): Quote {
   const key = source.liveKeyOf(instrument);
   const tick = key === null ? null : source.tap.latest(key);
   const market = source.marketOf(instrument);
   const bars = source.barsOf(instrument);
-  const price = tick?.close ?? bars?.at(-1)?.close ?? market?.price ?? null;
-  // The 24 h reference: the market list's when the venue gave one, else the bars a day back.
+  const summary = bars === null ? source.summaryOf(instrument) : null;
+  const price = tick?.close ?? bars?.at(-1)?.close ?? summary?.lastClose ?? market?.price ?? null;
+  // The 24 h reference: the market list's when the venue gave one, else the lake's close a day back.
   let reference: number | null = null;
   if (market !== null && market.price !== null && market.changePct !== null && market.changePct > -100) {
     reference = market.price / (1 + market.changePct / 100);
   } else if (bars !== null) {
     reference = referenceClose(bars, tick !== null && (bars.at(-1)?.ts_open ?? 0) <= tick.ts_open ? tick : (bars.at(-1) ?? null));
+  } else {
+    reference = summary?.day.referenceClose ?? null;
   }
   if (price === null || reference === null || reference === 0) return { price, change: null, changePct: null };
   return { price, change: price - reference, changePct: ((price - reference) / Math.abs(reference)) * 100 };
@@ -186,6 +177,11 @@ export function formatQuote(price: number | null, decimals?: number): string {
   if (price === null || !Number.isFinite(price)) return '—';
   const d = decimals ?? quoteDecimals(price);
   return price.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+}
+
+/** The distance between bid and ask, `0.01` or `0.00001`, without the zeros a price is padded with. */
+export function formatSpread(spread: number): string {
+  return formatQuote(spread).replace(/(\.\d*?[1-9])0+$|\.0+$/, '$1');
 }
 
 /** Decimals {@link formatQuote} writes `price` with. */

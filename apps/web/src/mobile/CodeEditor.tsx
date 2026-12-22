@@ -15,6 +15,7 @@ import { basicSetup, EditorView } from 'codemirror';
 import { useEffect, useRef } from 'react';
 
 import type { StrategyLanguage } from '../tester/protocol.ts';
+import { PALETTE } from '../ui/palette.ts';
 
 const highlight = HighlightStyle.define([
   { tag: [tags.keyword, tags.controlKeyword, tags.definitionKeyword, tags.moduleKeyword], color: '#c792ea' },
@@ -22,19 +23,19 @@ const highlight = HighlightStyle.define([
   { tag: [tags.number, tags.bool, tags.null], color: '#f78c6c' },
   { tag: [tags.propertyName, tags.attributeName], color: '#82aaff' },
   { tag: [tags.function(tags.variableName), tags.function(tags.propertyName)], color: '#ffcb6b' },
-  { tag: [tags.comment, tags.lineComment, tags.blockComment], color: '#5d606b', fontStyle: 'italic' },
-  { tag: [tags.typeName, tags.className], color: '#4fc3f7' },
-  { tag: [tags.operator, tags.punctuation, tags.bracket], color: '#8a8f9c' },
-  { tag: tags.variableName, color: '#e3e5ea' },
+  { tag: [tags.comment, tags.lineComment, tags.blockComment], color: PALETTE.faint, fontStyle: 'italic' },
+  { tag: [tags.typeName, tags.className], color: PALETTE.mark },
+  { tag: [tags.operator, tags.punctuation, tags.bracket], color: PALETTE.muted },
+  { tag: tags.variableName, color: PALETTE.ink },
 ]);
 
 const theme = EditorView.theme(
   {
-    '&': { backgroundColor: '#0f0f0f', color: '#e3e5ea', fontSize: '13px', height: '100%' },
-    '.cm-content': { caretColor: '#4fc3f7', fontFamily: '"IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace' },
-    '.cm-gutters': { backgroundColor: '#0f0f0f', color: '#5d606b', border: 'none' },
-    '.cm-activeLine, .cm-activeLineGutter': { backgroundColor: '#16202a' },
-    '&.cm-focused .cm-selectionBackground, .cm-selectionBackground': { backgroundColor: '#264f78' },
+    '&': { backgroundColor: PALETTE.panel, color: PALETTE.ink, fontSize: '13px', height: '100%' },
+    '.cm-content': { caretColor: PALETTE.mark, fontFamily: '"IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace' },
+    '.cm-gutters': { backgroundColor: PALETTE.panel, color: PALETTE.faint, border: 'none' },
+    '.cm-activeLine, .cm-activeLineGutter': { backgroundColor: PALETTE.raised },
+    '&.cm-focused .cm-selectionBackground, .cm-selectionBackground': { backgroundColor: PALETTE.edge },
     '.cm-scroller': { overflow: 'auto' },
   },
   { dark: true },
@@ -100,5 +101,5 @@ export function CodeEditor({ value, language, onChange, testId }: CodeEditorProp
     if (current !== value) editor.dispatch({ changes: { from: 0, to: current.length, insert: value } });
   }, [value]);
 
-  return <div ref={host} data-testid={testId} className="h-full min-h-0 overflow-hidden rounded border border-panel-edge" />;
+  return <div ref={host} data-testid={testId} className="h-full min-h-0 overflow-hidden rounded-md bg-panel-raised" />;
 }

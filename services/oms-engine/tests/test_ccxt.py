@@ -13,7 +13,7 @@ from urllib.parse import parse_qsl, urlsplit
 import ccxt
 import ccxt.pro
 import pytest
-from fake_ccxt import TAKER, FakeExchange
+from fake_ccxt import MAKER, TAKER, FakeExchange
 from helpers import bracket_order
 
 from quantterminal_oms.domain import (
@@ -296,6 +296,69 @@ async def test_streams_deliver_events_and_reconnect(
     assert fake.closed
 
 
+@pytest.mark.parametrize(
+    ("side", "fees", "expected"),
+    [
+        ("buy", [{"cost": 5.0, "currency": "USDT"}], (5.0, 0.0)),
+        ("buy", [{"cost": 0.0001, "currency": "BTC"}], (10.0, 0.0001)),
+        # A sell pays out of the proceeds; a fee in coins could only be an extra charge.
+        ("sell", [{"cost": 0.0001, "currency": "BTC"}], (10.0, 0.0)),
+        # Paid in the exchange's token: valued at the listed taker rate.
+        ("buy", [{"cost": 0.008, "currency": "BNB"}], (0.1 * 100_000 * TAKER, 0.0)),
+        ("buy", [{"cost": 0.0001, "currency": "BTC"}, {"cost": 1, "currency": "USDT"}], (11, 1e-4)),
+        ("buy", [{"cost": 3.0, "currency": None}], (3.0, 0.0)),
+        ("buy", [], (0.0, 0.0)),
+    ],
+)
+async def test_fees_are_read_in_the_currency_they_were_charged_in(
+    side: str, fees: list[dict[str, Any]], expected: tuple[float, float]
+) -> None:
+    trade = {
+        "id": "T1",
+        "order": "7",
+        "symbol": "BTC/USDT",
+        "side": side,
+        "amount": 0.1,
+        "price": 100_000.0,
+        "timestamp": 1,
+        "takerOrMaker": "taker",
+        "fee": fees[0] if fees else None,
+        "fees": fees,
+    }
+    spot = venue_for(FakeExchange(market_type="spot"))
+    spot._track("b1.ENTRY.1", "7")
+    fill = spot._fill_event(trade)
+    assert fill is not None
+    assert (fill.fee, fill.base_fee) == pytest.approx(expected)
+    # A contract position does not shrink, whatever currency the fee is in.
+    swap = venue_for(FakeExchange())
+    swap._track("b1.ENTRY.1", "7")
+    fill = swap._fill_event({**trade, "symbol": "BTC/USDT:USDT"})
+    assert fill is not None
+    assert (fill.fee, fill.base_fee) == pytest.approx((expected[0], 0.0))
+
+
+async def test_a_fill_that_beats_the_answer_to_its_order_is_not_lost() -> None:
+    fake = FakeExchange()
+    fake.has["watchOrders"] = False
+    fake.watch_orders = asyncio.Event().wait  # type: ignore[method-assign,assignment]
+    fake.hold_answers = asyncio.Event()
+    venue = venue_for(fake, streams=True)
+    sink = Sink()
+    await venue.start(sink)
+    placing = asyncio.create_task(venue.place(order(type="MARKET", price=None)))
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert fake.position == pytest.approx(0.02)
+    assert sink.events == []  # whose fill this is, nobody knows yet
+    fake.hold_answers.set()
+    accepted, filled = await placing
+    assert isinstance(accepted, OrderAccepted)
+    assert isinstance(filled, OrderFilled)
+    assert (filled.client_id, filled.qty) == ("b1.ENTRY.1", 0.02)
+    await venue.stop()
+
+
 async def test_preview_positions_and_history() -> None:
     fake = FakeExchange(contract_size=0.01)
     venue = venue_for(fake)
@@ -388,6 +451,73 @@ async def test_bracket_runs_end_to_end_on_a_cex(tmp_path: Path) -> None:
     assert fake.position == pytest.approx(0.0)
     assert not [o for o in fake.orders.values() if o["status"] == "open"]
     assert b.progress.realized_pnl == pytest.approx(0.01 * 3_000 - 0.01 * 100 - b.progress.fees)
+    await engine.stop()
+
+
+async def spot_bracket(tmp_path: Path, fake: FakeExchange) -> Engine:
+    """An engine with a filled 0.02 BTC spot bracket: stop 97,000, targets 103,000 and 106,000."""
+    fake.markets[fake.symbol]["precision"]["amount"] = 0.00001
+    fake.markets[fake.symbol]["limits"]["amount"]["min"] = 0.00001
+    clock = Clock()
+    venue = CcxtVenue(
+        fake, name="cex", account_id="main", market_type="spot", clock=clock, streams=True
+    )
+    engine = Engine(
+        Store(tmp_path / "oms.sqlite"),
+        {"cex": venue},
+        clock=clock,
+        retry=RetryPolicy(base_s=0.001, max_s=0.01),
+    )
+    await engine.start()
+    bracket = bracket_order(
+        venue="cex",
+        account_id="main",
+        entry_price=100_000.0,
+        qty=0.02,
+        take_profit_legs=[
+            {"leg_id": "tp1", "target_price": 103_000.0, "qty_fraction": 0.5, "status": "PENDING"},
+            {"leg_id": "tp2", "target_price": 106_000.0, "qty_fraction": 0.5, "status": "PENDING"},
+        ],
+        stop_loss_leg={"stop_price": 97_000.0, "trigger_type": "MARKET", "status": "PENDING"},
+    )
+    fake.trade(100_500.0)
+    await engine.submit(bracket, BracketPolicy())
+    await drain(fake, engine)
+    fake.trade(99_990.0)
+    await drain(fake, engine)
+    assert engine.get("b1").state == "BRACKETS_ACTIVE"
+    return engine
+
+
+async def test_spot_exits_sell_the_coins_left_after_the_fee(tmp_path: Path) -> None:
+    fake = FakeExchange(market_type="spot")
+    fake.coin_fees = True
+    engine = await spot_bracket(tmp_path, fake)
+    held = 0.02 * (1 - MAKER)
+    assert fake.balance["BTC"] == pytest.approx(held)
+    targets = [o["amount"] for o in fake.orders.values() if o["status"] == "open"]
+    assert sum(targets) == pytest.approx(0.01999)
+    fake.trade(96_900.0)
+    await drain(fake, engine)
+    b = engine.get("b1")
+    assert b.state == "CLOSED"
+    assert b.progress.close_reason == "stopped out"
+    assert not [a for a in b.progress.alerts if "rejected" in a]
+    assert fake.balance["BTC"] == pytest.approx(held - 0.01999)
+    # What the account made: the bracket's figure, less the 0.000006 BTC it still holds.
+    spent = 100_000.0 - fake.balance["USDT"]
+    assert -spent == pytest.approx(b.progress.realized_pnl - fake.balance["BTC"] * 100_000.0)
+    await engine.stop()
+
+
+async def test_a_stop_kept_here_sees_every_trade_of_a_batch(tmp_path: Path) -> None:
+    fake = FakeExchange(market_type="spot")
+    engine = await spot_bracket(tmp_path, fake)
+    fake.trade(99_000.0, 96_900.0, 98_500.0)  # through the stop and back in one message
+    await drain(fake, engine)
+    b = engine.get("b1")
+    assert b.state == "CLOSED"
+    assert b.progress.close_reason == "stopped out"
     await engine.stop()
 
 

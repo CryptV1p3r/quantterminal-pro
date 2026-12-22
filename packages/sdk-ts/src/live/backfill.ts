@@ -11,11 +11,22 @@
  */
 
 import type { NormalizedBar } from '../primitives.ts';
-import { BINANCE_KLINES_LIMIT, BINANCE_REST_BASE, binanceKlinesUrl, binanceTimeUrl, parseBinanceKlines, parseBinanceTime, type HistoryPage } from './binance.ts';
+import {
+  BINANCE_DEPTH_LIMIT,
+  BINANCE_KLINES_LIMIT,
+  BINANCE_REST_BASE,
+  binanceDepthUrl,
+  binanceKlinesUrl,
+  binanceTimeUrl,
+  parseBinanceDepth,
+  parseBinanceKlines,
+  parseBinanceTime,
+  type HistoryPage,
+} from './binance.ts';
 import type { SnapshotWindow } from './candles.ts';
 import { HYPERLIQUID_CANDLES_PAGE, HYPERLIQUID_INFO_URL, hyperliquidCandleRequest, parseHyperliquidCandles } from './hyperliquid.ts';
 import { bucketMs, bucketsBetween, nextBucketOpen } from './timeframes.ts';
-import type { LiveVenue } from './types.ts';
+import type { LiveDepth, LiveVenue } from './types.ts';
 
 export interface FetchResponseLike {
   ok: boolean;
@@ -72,6 +83,8 @@ export interface HistorySource {
   before(symbol: string, timeframe: string, beforeOpenMs: number, limit?: number): Promise<TimedPage>;
   /** The oldest `limit` bars opening at or after `fromOpenMs`. */
   from(symbol: string, timeframe: string, fromOpenMs: number, limit?: number): Promise<TimedPage>;
+  /** A snapshot of the order book, for venues whose stream sends only changes (Binance). */
+  depth?(symbol: string): Promise<{ depth: LiveDepth; limit: number }>;
 }
 
 function retryAfterMs(response: FetchResponseLike): number {
@@ -80,8 +93,11 @@ function retryAfterMs(response: FetchResponseLike): number {
   return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : 60_000;
 }
 
+/** A request without an answer for this long failed (`fetch` itself waits for minutes). */
+export const REQUEST_TIMEOUT_MS = 20_000;
+
 export async function readJson(fetcher: FetchLike, url: string, init?: Parameters<FetchLike>[1]): Promise<unknown> {
-  const response = await fetcher(url, init);
+  const response = await fetcher(url, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), ...init });
   if (response.status === 429 || response.status === 418) throw new RateLimitedError(response.status, retryAfterMs(response));
   if (!response.ok) throw new HttpError(response.status, url);
   return response.json();
@@ -156,6 +172,13 @@ export class BinanceHistory implements HistorySource {
 
   from(symbol: string, timeframe: string, fromOpenMs: number, limit = this.pageLimit): Promise<TimedPage> {
     return this.page(symbol, timeframe, { startTime: fromOpenMs, limit });
+  }
+
+  async depth(symbol: string): Promise<{ depth: LiveDepth; limit: number }> {
+    // Stamped when asked for, never later than the updates that follow it.
+    const sent = this.clock.now() + this.clockOffsetMs;
+    const body = await readJson(this.fetcher, binanceDepthUrl(symbol, BINANCE_DEPTH_LIMIT, this.base));
+    return { depth: parseBinanceDepth(body, symbol, sent), limit: BINANCE_DEPTH_LIMIT };
   }
 }
 

@@ -1,8 +1,11 @@
 """Random event sequences against the state machine, with a venue that answers late.
 
+The venue may also fill an entry whose cancel it has confirmed, cancel a stop it has triggered,
+keep its fee out of the coins bought, and refuse any order.
+
 Whatever happens, the canonical bracket stays valid, the acknowledged take-profits never cover
-more than the open position, an acknowledged stop never covers more than it either, and
-flattening always ends the bracket.
+more than the open position, an acknowledged stop never covers more than it either, an open
+position always has something that will close it, and flattening always ends the bracket.
 """
 
 from __future__ import annotations
@@ -28,11 +31,22 @@ from quantterminal_oms.domain import (
     OrderCancelled,
     OrderFilled,
     OrderRejected,
+    OrderTriggered,
     Place,
     PriceUpdate,
+    RetryDue,
     VenueCapabilities,
+    VenueOrder,
 )
-from quantterminal_oms.machine import InvalidRequestError, ManagedBracket, start, step
+from quantterminal_oms.machine import (
+    RETRY_MAX_MS,
+    InvalidRequestError,
+    ManagedBracket,
+    _open_qty,
+    _stop_is_server_side,
+    start,
+    step,
+)
 from quantterminal_oms.numeric import to_step
 
 LOT = SPEC.lot_size
@@ -100,6 +114,8 @@ actions = st.lists(
         st.tuples(st.just("fill"), st.integers(0, 10), st.floats(0.1, 1.0)),
         st.tuples(st.just("price"), st.floats(-8.0, 8.0)),
         st.tuples(st.just("reject"), st.integers(0, 10)),
+        st.tuples(st.just("late"), st.floats(0.1, 1.0)),
+        st.tuples(st.just("trigger"), st.booleans()),
         st.tuples(
             st.just("cancel"),
         ),
@@ -117,6 +133,8 @@ class LateVenue:
         self.pending: deque[Event] = deque()
         self.trade = 0
         self.price = 100.0
+        self.fee = 0.0
+        """Share of every spot buy the venue keeps in the coin bought."""
 
     def tick(self) -> int:
         self.ts += 1
@@ -138,6 +156,20 @@ class LateVenue:
         self.take(step(self.b, event))
         check(self.b)
 
+    def fill(self, order: VenueOrder, qty: float) -> None:
+        self.trade += 1
+        fee = self.fee * qty if order.role == "ENTRY" else 0.0
+        self.send(
+            OrderFilled(
+                ts=self.tick(),
+                client_id=order.client_id,
+                trade_id=f"t{self.trade}",
+                qty=qty,
+                price=order.price or order.trigger_price or self.price,
+                base_fee=fee,
+            )
+        )
+
 
 def check(b: ManagedBracket) -> None:
     assert b.order.is_valid()
@@ -153,12 +185,23 @@ def check(b: ManagedBracket) -> None:
             assert o.remaining <= max(position, 0.0) + LOT / 2 or o.filled_qty > 0
 
 
+def check_protected(b: ManagedBracket) -> None:
+    """Once the venue has answered everything, an open position has a stop: at the venue, watched
+    here, or a closing order that is on its way or waits to be sent again."""
+    if _open_qty(b) == 0:
+        return
+    closing = any(o.role in ("STOP", "FLATTEN") for o in b.working_orders())
+    watched = _stop_is_server_side(b) and not b.progress.stop_fired
+    assert closing or watched or b.progress.retry_at, (b.state, b.progress)
+
+
 @settings(max_examples=300, deadline=None, suppress_health_check=[HealthCheck.too_slow])
-@given(brackets(), actions)
+@given(brackets(), actions, st.sampled_from([0.0, 0.001, 0.3]))
 def test_random_sequences_keep_the_invariants(
-    b: ManagedBracket, script: list[tuple[Any, ...]]
+    b: ManagedBracket, script: list[tuple[Any, ...]], fee: float
 ) -> None:
     venue = LateVenue(b)
+    venue.fee = fee if b.caps.reserves_balance and b.order.side == "BUY" else 0.0
     venue.take(start(b, venue.tick()))
     check(b)
     for action in script:
@@ -182,15 +225,40 @@ def test_random_sequences_keep_the_invariants(
                     venue.send(
                         OrderRejected(ts=venue.tick(), client_id=target.client_id, reason="no")
                     )
+            case ("late", fraction):
+                ended = [
+                    o
+                    for o in b.orders.values()
+                    if o.role == "ENTRY" and o.status == "CANCELLED" and o.remaining > LOT / 2
+                ]
+                if ended:
+                    venue.fill(ended[-1], to_step(ended[-1].remaining * fraction, LOT, "up"))
+            case ("trigger", cancelled):
+                stop = b.slot_order("STOP")
+                if stop is not None and stop.type.startswith("STOP_") and stop.status == "OPEN":
+                    venue.send(OrderTriggered(ts=venue.tick(), client_id=stop.client_id))
+                    if cancelled:
+                        venue.send(
+                            OrderCancelled(
+                                ts=venue.tick(), client_id=stop.client_id, reason="margin"
+                            )
+                        )
             case ("cancel",):
                 with contextlib.suppress(InvalidRequestError):
                     venue.send(CancelRequested(ts=venue.tick(), order_id=b.order_id))
+    while venue.pending:
+        venue.send(venue.pending.popleft())
+    check_protected(b)
     # Wind down: flatten, let the venue answer and fill whatever closes the position.
     with contextlib.suppress(InvalidRequestError):
         venue.send(FlattenRequested(ts=venue.tick(), order_id=b.order_id))
     for _ in range(50):
         while venue.pending:
             venue.send(venue.pending.popleft())
+        if b.progress.retry_at:
+            venue.ts += RETRY_MAX_MS
+            venue.send(RetryDue(ts=venue.tick(), order_id=b.order_id))
+            continue
         closing = [
             o
             for o in b.working_orders()
@@ -201,7 +269,8 @@ def test_random_sequences_keep_the_invariants(
         fill(venue, 0, 1.0, closing[0].client_id)
     assert b.state in ("CLOSED", "REJECTED"), (b.state, b.progress, b.working_orders())
     assert b.terminal
-    assert abs(b.progress.position) <= LOT / 2
+    assert _open_qty(b) == 0
+    assert b.progress.position >= -LOT / 2
 
 
 def fill(venue: LateVenue, index: int, fraction: float, client_id: str | None = None) -> None:
@@ -219,17 +288,8 @@ def fill(venue: LateVenue, index: int, fraction: float, client_id: str | None = 
     qty = to_step(order.remaining * fraction, LOT, "up")
     if order.role != "ENTRY":
         # Venues never let a closing order exceed what is held (reduce-only or balance).
-        qty = min(qty, to_step(max(b.progress.position, 0.0), LOT))
+        qty = min(qty, _open_qty(b))
     qty = min(qty, order.remaining)
     if qty < LOT / 2:
         return
-    venue.trade += 1
-    venue.send(
-        OrderFilled(
-            ts=venue.tick(),
-            client_id=order.client_id,
-            trade_id=f"t{venue.trade}",
-            qty=qty,
-            price=order.price or order.trigger_price or venue.price,
-        )
-    )
+    venue.fill(order, qty)

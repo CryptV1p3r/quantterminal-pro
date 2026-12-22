@@ -12,8 +12,8 @@ use std::path::PathBuf;
 
 use quant_core::indicators::registry::{self, Reference};
 use quant_core::indicators::{
-    self, BarInput, IndicatorError, MaType, PriceSource, beta, correl, cumulative_volume_delta,
-    volume_profile,
+    self, BarInput, IndicatorError, MaType, PriceSource, VwapAnchor, auto_pivot_anchor, beta,
+    correl, cumulative_volume_delta, volume_profile, williams_fractals,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -307,7 +307,8 @@ fn catalog_is_complete_and_consistent() {
     );
     let ids: BTreeSet<&str> = catalog.iter().map(|s| s.id).collect();
     assert_eq!(ids.len(), catalog.len(), "duplicate ids");
-    let data: Ohlcv = load("ohlcv.json");
+    // 3,000 bars: more than the longest default warm-up (the volume indices' 255-bar signal).
+    let data: Ohlcv = load("candles.json");
     for spec in catalog {
         // Defaults compute, and the outputs come back in catalog order.
         let outputs = registry::compute(spec.id, &Map::new(), &data.bars())
@@ -589,4 +590,137 @@ fn volume_profile_hand_checked() {
         volume_profile(&[1.0], &[2.0], &[1.0], 4, 0.7).is_err(),
         "high below low"
     );
+}
+
+/// Bars of one price each, a day apart, whose volume is 1.
+fn daily(first_day: i64, prices: &[f64]) -> Ohlcv {
+    Ohlcv {
+        ts_open: (0..prices.len())
+            .map(|i| (first_day + i64::try_from(i).expect("small")) * 86_400_000)
+            .collect(),
+        open: prices.to_vec(),
+        high: prices.to_vec(),
+        low: prices.to_vec(),
+        close: prices.to_vec(),
+        volume: vec![1.0; prices.len()],
+        benchmark: Vec::new(),
+    }
+}
+
+fn params(v: Value) -> Map<String, Value> {
+    v.as_object().cloned().expect("object")
+}
+
+#[test]
+fn anchors_reset_at_quarters_and_years() {
+    // 2023-12-30 is day 19,721: two days of December, then January.
+    let data = daily(19_721, &[10.0, 20.0, 60.0, 80.0]);
+    for anchor in ["month", "quarter", "year"] {
+        let out = registry::compute(
+            "twap",
+            &params(serde_json::json!({ "anchor": anchor })),
+            &data.bars(),
+        )
+        .expect("twap");
+        assert_eq!(out[0].values, [10.0, 15.0, 60.0, 70.0], "{anchor}");
+    }
+    // 2024-02-28 and the leap day, then March: a new month in the same quarter and year.
+    let data = daily(19_781, &[10.0, 20.0, 60.0]);
+    for (anchor, last) in [("month", 60.0), ("quarter", 30.0), ("year", 30.0)] {
+        let out = registry::compute(
+            "twap",
+            &params(serde_json::json!({ "anchor": anchor })),
+            &data.bars(),
+        )
+        .expect("twap");
+        assert_eq!(out[0].values[2], last, "{anchor}");
+    }
+}
+
+#[test]
+fn pivot_points_wait_for_a_whole_period_and_pick_one_by_bar_length() {
+    // Hourly bars from midnight: the first day is whole, so the second has levels.
+    let hour = 3_600_000;
+    let mut data = daily(20_000, &vec![100.0; 50]);
+    data.ts_open = (0..50).map(|i| 20_000 * 86_400_000 + i * hour).collect();
+    let day = params(serde_json::json!({ "anchor": "day" }));
+    let pivot = |data: &Ohlcv, p: &Map<String, Value>| {
+        registry::compute("pivot_points", p, &data.bars())
+            .expect("pivots")
+            .remove(0)
+            .values
+    };
+    assert_eq!(
+        pivot(&data, &day).iter().position(|v| v.is_finite()),
+        Some(24)
+    );
+    // From one in the morning on, the first day is not whole.
+    for ts in &mut data.ts_open {
+        *ts += hour;
+    }
+    assert_eq!(
+        pivot(&data, &day).iter().position(|v| v.is_finite()),
+        Some(47)
+    );
+    for (step, expected) in [
+        (60_000, VwapAnchor::Day),
+        (15 * 60_000, VwapAnchor::Day),
+        (30 * 60_000, VwapAnchor::Week),
+        (4 * hour, VwapAnchor::Week),
+        (24 * hour, VwapAnchor::Month),
+        (7 * 24 * hour, VwapAnchor::Month),
+    ] {
+        assert_eq!(auto_pivot_anchor(&[0, step, 2 * step, 9 * step]), expected);
+    }
+}
+
+#[test]
+fn swing_points_look_back_not_ahead() {
+    // What a bar says does not change when later bars arrive.
+    let data: Ohlcv = load("candles.json");
+    let n = 400;
+    for (id, given) in [
+        ("williams_fractals", serde_json::json!({})),
+        (
+            "pivots_high_low",
+            serde_json::json!({ "left_bars": 5, "right_bars": 3 }),
+        ),
+        ("zigzag", serde_json::json!({ "deviation": 2.0 })),
+        ("volatility_stop", serde_json::json!({})),
+        ("pivot_points", serde_json::json!({ "anchor": "day" })),
+        ("linreg_channel", serde_json::json!({})),
+        ("technical_ratings", serde_json::json!({})),
+    ] {
+        let given = params(given);
+        let all = registry::compute(id, &given, &data.bars()).expect(id);
+        let cut = BarInput {
+            open: &data.open[..n],
+            high: &data.high[..n],
+            low: &data.low[..n],
+            close: &data.close[..n],
+            volume: &data.volume[..n],
+            ts_open_ms: Some(&data.ts_open[..n]),
+        };
+        for (whole, part) in all
+            .iter()
+            .zip(registry::compute(id, &given, &cut).expect(id))
+        {
+            let same = whole.values[..n]
+                .iter()
+                .zip(&part.values)
+                .all(|(a, b)| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()));
+            assert!(same, "{id}.{} repaints", part.name);
+        }
+    }
+}
+
+#[test]
+fn fractals_allow_a_plateau_before_them() {
+    let high = [1.0, 2.0, 5.0, 5.0, 3.0, 2.0, 1.0];
+    let low = [0.0; 7];
+    let f = williams_fractals(&high, &low, 2).expect("fractals");
+    // The last of the two equal highs (bar 3), confirmed two bars later; flat lows have none.
+    let marked: Vec<usize> = (0..7).filter(|&i| f.high[i].is_finite()).collect();
+    assert_eq!(marked, [5]);
+    assert!(f.low.iter().all(|v| v.is_nan()));
 }

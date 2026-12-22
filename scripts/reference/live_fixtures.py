@@ -9,14 +9,18 @@ A small simulated market (an order book on a 0.01 tick, taker orders that walk i
 ids) is replayed as the frames each venue would send, in send order:
 
 * Binance (combined streams for BTCUSDT): ``aggTrade`` (sent 1 to 250 ms after the fills, in
-  order), ``bookTicker`` on every best bid/ask change, ``depth20@100ms`` every 500 ms,
-  ``kline_1m`` and ``kline_3m`` every 2 s
-  (``f``/``L`` = raw trade ids so far) and the closing kline (``x: true``) just after each
-  boundary, sometimes after the first trades of the next bucket; a ``serverShutdown`` notice;
-  and the REST responses of the backfill (``/api/v3/time``, ``/api/v3/klines``) taken while
+  order), ``bookTicker`` on every best bid/ask change, ``depth@100ms`` diffs (every level that
+  changed, with the update ids ``U``..``u`` they cover), ``depth20@100ms`` every 500 ms (the
+  exchange's own top 20 at an update id, which checks the book built from the diffs),
+  ``kline_1m`` and ``kline_3m`` every 2 s (``f``/``L`` = raw trade ids so far) and the closing
+  kline (``x: true``) just after each boundary, sometimes after the first trades of the next
+  bucket; a ``serverShutdown`` notice; and the REST responses of the backfill
+  (``/api/v3/time``, ``/api/v3/klines``, and ``/api/v3/depth`` at three moments) taken while
   the socket was already open, plus a gap-fill page.
-* Hyperliquid (BTC): ``trades`` batches, ``bbo`` changes, ``l2Book`` (fast, 5 levels) every
-  500 ms, ``candle`` 1m pushes every 500 ms, ``pong`` answers, and a ``candleSnapshot`` backfill.
+* Hyperliquid (BTC): ``trades`` batches, ``bbo`` changes, the ``l2`` book (a 20-level snapshot,
+  then every 500 ms a diff naming removed levels by position, every other one as base64 raw
+  DEFLATE), ``l2Book`` (fast, 5 levels) at the same moments as its check, ``candle`` 1m pushes
+  every 500 ms, ``pong`` answers, and a ``candleSnapshot`` backfill.
 
 Ground truth, computed here from the trades themselves with ``decimal.Decimal``: every closed
 bar, and at checkpoints the bar a receiver can know (all raw trades up to the newest id the
@@ -46,6 +50,7 @@ Regenerate with:
 
 from __future__ import annotations
 
+import base64
 import json
 import random
 from dataclasses import dataclass, field
@@ -205,11 +210,32 @@ def bucket(ts: int, tf_ms: int) -> int:
 
 @dataclass
 class BookView:
-    """The book right after an event: update id and the top 20 levels of each side."""
+    """The book right after an event: update id, the top 20 levels of each side and all of them."""
 
     uid: int
     bids: list[tuple[Decimal, Decimal]]
     asks: list[tuple[Decimal, Decimal]]
+    all_bids: dict[Decimal, Decimal]
+    all_asks: dict[Decimal, Decimal]
+
+
+Levels = dict[Decimal, Decimal]
+
+
+def changed(before: Levels, after: Levels) -> list[tuple[Decimal, Decimal]]:
+    """The size now of every level that differs, 0 for those gone, in price order."""
+    return [
+        (p, after.get(p, Decimal(0)))
+        for p in sorted(before.keys() | after.keys())
+        if before.get(p) != after.get(p)
+    ]
+
+
+def raw_deflate(data: bytes) -> bytes:
+    """A raw DEFLATE stream of one stored block (RFC 1951, 3.2.4): the same bytes with every
+    zlib version, unlike a compressed one."""
+    size = len(data)
+    return b"\x01" + size.to_bytes(2, "little") + (size ^ 0xFFFF).to_bytes(2, "little") + data
 
 
 def generate_flow(
@@ -229,7 +255,10 @@ def generate_flow(
             market.maker_event()
             kind, payload = "book", None
         bids, asks = market.book.top(20)
-        events.append((t, kind, payload, BookView(market.book.uid, bids, asks)))
+        book = market.book
+        events.append(
+            (t, kind, payload, BookView(book.uid, bids, asks, dict(book.bids), dict(book.asks)))
+        )
     return events
 
 
@@ -317,6 +346,7 @@ def binance() -> None:
 
     next_push = {tf: ws_open + 700 + 2000 for tf in tfs}
     next_depth = ws_open + 500
+    next_diff = ws_open + 100
     pending_final: dict[
         str, tuple[int, int]
     ] = {}  # tf -> (closed bucket open, emit after this many new trades)
@@ -345,6 +375,10 @@ def binance() -> None:
 
     rest_requests: dict[str, dict] = {}
     view = session[0][3]
+    diffed = view
+    # REST depth answers: before the first diff, two seconds in, and halfway.
+    depth_due = [ws_open, t0 + 2_000, t0 + 100_000]
+    depth_answers: list[dict] = []
     for at, kind, payload, next_view in session:
         # Closing klines due before this event.
         for tf, tfm in tfs.items():
@@ -367,6 +401,41 @@ def binance() -> None:
                     kline(tf, current_bucket[tf], last_tid, False, at - 1),
                 )
                 next_push[tf] += 2000
+        while depth_due and at >= depth_due[0]:
+            depth_due.pop(0)
+            depth_answers.append(
+                {
+                    "at_ms": at - 1,
+                    "body": {
+                        "lastUpdateId": view.uid,
+                        "bids": [
+                            [f"{p:.8f}", dec8(q)]
+                            for p, q in sorted(view.all_bids.items(), reverse=True)
+                        ],
+                        "asks": [[f"{p:.8f}", dec8(q)] for p, q in sorted(view.all_asks.items())],
+                    },
+                }
+            )
+        if at >= next_diff and view.uid > diffed.uid:
+            send(
+                at - 1 + latency,
+                f"{s}@depth@100ms",
+                {
+                    "e": "depthUpdate",
+                    "E": at - 1,
+                    "s": symbol,
+                    "U": diffed.uid + 1,
+                    "u": view.uid,
+                    "b": [
+                        [f"{p:.8f}", dec8(q)] for p, q in changed(diffed.all_bids, view.all_bids)
+                    ],
+                    "a": [
+                        [f"{p:.8f}", dec8(q)] for p, q in changed(diffed.all_asks, view.all_asks)
+                    ],
+                },
+            )
+            diffed = view
+            next_diff = at + 100
         if at >= next_depth:
             send(
                 at - 1 + latency,
@@ -453,6 +522,7 @@ def binance() -> None:
                 )
             open_ms += tfm
         rest[tf] = {"sent_ms": t0, "recv_ms": server_now, "rows": rows}
+    rest["depth"] = depth_answers
 
     # Gap fill after a reconnect: from the 20:59 bar on, as the server answers at the end.
     gap_from = ms(datetime(2026, 12, 17, 20, 59, tzinfo=UTC))
@@ -609,6 +679,7 @@ def hyperliquid() -> None:
     for sub in (
         {"type": "trades", "coin": coin},
         {"type": "bbo", "coin": coin},
+        {"type": "l2", "c": coin},
         {"type": "l2Book", "coin": coin, "fast": True},
         {"type": "candle", "coin": coin, "interval": "1m"},
     ):
@@ -621,6 +692,41 @@ def hyperliquid() -> None:
     latency = 60
     session = generate_flow(rng, market, t0, end)
     view = session[0][3]
+    l2_book: list[list[tuple[Decimal, Decimal]]] | None = None
+    l2_count = 0
+
+    def send_l2(at: int, bids: list, asks: list) -> None:
+        """The 20 best levels as the ``l2`` stream sends them: all, then what changed."""
+        nonlocal l2_book, l2_count
+        after = [bids, asks]
+        if l2_book is None:
+            snapshot = {
+                "coin": coin,
+                "time": at,
+                "levels": [[{"px": px(p), "sz": f"{q:.5f}", "n": 1} for p, q in x] for x in after],
+            }
+            send(at + latency, "l2", {"s": snapshot})
+        else:
+            diff = {
+                "c": coin,
+                "t": at,
+                "l": [
+                    [{"p": px(p), "s": f"{q:.5f}"} for p, q in new if dict(old).get(p) != q]
+                    for old, new in zip(l2_book, after, strict=True)
+                ],
+                "r": [
+                    [i for i, (p, _) in enumerate(old) if p not in dict(new)]
+                    for old, new in zip(l2_book, after, strict=True)
+                ],
+            }
+            l2_count += 1
+            if l2_count % 2 == 1:
+                send(at + latency, "l2", {"u": diff})
+            else:
+                packed = raw_deflate(json.dumps(diff, separators=(",", ":")).encode())
+                send(at + latency, "l2", {"c": base64.b64encode(packed).decode()})
+        l2_book = after
+
     for at, kind, payload, next_view in session:
         if at >= next_candle:
             b = bucket(at - 1, MINUTE)
@@ -630,6 +736,7 @@ def hyperliquid() -> None:
                 dirty = False
             next_candle += 500
         if at >= next_book:
+            send_l2(at - 1, view.bids, view.asks)
             bids, asks = view.bids[:5], view.asks[:5]
             send(
                 at - 1 + latency,

@@ -64,6 +64,7 @@ interface VenueTally {
   forming: number;
   finals: number;
   bookRows: number;
+  crossed: number;
   pongs: number;
   frames: number;
   lastPrice: number | null;
@@ -71,7 +72,7 @@ interface VenueTally {
   errors: string[];
 }
 
-const tally = (): VenueTally => ({ initialBars: 0, olderBars: 0, trades: 0, forming: 0, finals: 0, bookRows: 0, pongs: 0, frames: 0, lastPrice: null, status: null, errors: [] });
+const tally = (): VenueTally => ({ initialBars: 0, olderBars: 0, trades: 0, forming: 0, finals: 0, bookRows: 0, crossed: 0, pongs: 0, frames: 0, lastPrice: null, status: null, errors: [] });
 
 async function main(): Promise<number> {
   const options = parseArgs(process.argv.slice(2));
@@ -136,8 +137,9 @@ async function main(): Promise<number> {
       trades: (venue, _symbol, trades) => {
         tallies[venue].trades += trades.length;
       },
-      book: (venue, _symbol, rows) => {
+      book: (venue, _symbol, rows, top) => {
         tallies[venue].bookRows += rows.length;
+        if (top.bid !== null && top.ask !== null && top.bid.price >= top.ask.price) tallies[venue].crossed += 1;
       },
       status: (s) => {
         tallies[s.venue].status = s;
@@ -182,6 +184,12 @@ async function main(): Promise<number> {
   await new Promise((resolve) => setTimeout(resolve, Math.max(0, options.seconds * 1000 - (Date.now() - started))));
   clearInterval(tick);
   const statuses = Object.fromEntries(options.venues.map((v) => [v, hub.venueStatus(v)]));
+  const bookOf = (venue: LiveVenue): { synced: boolean; detail: string } => {
+    const book = hub.book(venue, symbolOf(venue));
+    if (book === null) return { synced: false, detail: 'no book' };
+    return { synced: book.synced, detail: `${book.depth.bids} bids, ${book.depth.asks} asks, ${book.resyncs} resyncs, tick ${book.tick ?? '-'}` };
+  };
+  const books = { binance: bookOf('binance'), hyperliquid: bookOf('hyperliquid') };
   hub.stop();
 
   if (options.record !== null) {
@@ -208,6 +216,8 @@ async function main(): Promise<number> {
     add('trades', t.trades > 0, t.trades);
     add('forming bar ticks', t.forming > 0, t.forming);
     add('book rows', t.bookRows > 0, t.bookRows);
+    add('order book in sequence', books[venue].synced === true, books[venue].detail);
+    add('order book never crossed', t.crossed === 0, t.crossed);
     add('connection live at the end', s.state === 'live', s.state);
     add('latency measured', s.latencyMs !== null, s.latencyMs === null ? 'none' : `${s.latencyMs.toFixed(1)} ms (${s.latencyKind})`);
     if (venue === 'binance' && options.seconds >= 25) add('protocol pings answered', t.pongs > 0, t.pongs);

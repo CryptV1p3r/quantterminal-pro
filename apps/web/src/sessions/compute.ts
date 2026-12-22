@@ -23,6 +23,7 @@ import {
   type SessionScene,
   type SessionSetup,
 } from './model.ts';
+import { PALETTE } from '../ui/palette.ts';
 
 /** The core's session analytics (WASM `sessionAnalytics`). */
 export type AnalyticsFn = (
@@ -73,7 +74,7 @@ export function alertMarker(alert: SessionAlert, color: string): ChartMarker {
     time: alert.time,
     position: up ? 'belowBar' : 'aboveBar',
     shape: neutral ? 'circle' : up ? 'arrowUp' : 'arrowDown',
-    color: neutral ? color : up ? '#26a69a' : '#ef5350',
+    color: neutral ? color : up ? PALETTE.up : PALETTE.down,
   };
   return UNLABELLED.has(alert.kind) ? marker : { ...marker, text: alert.band === null ? SHORT[alert.kind] : `${alert.band}${SHORT[alert.kind]}` };
 }

@@ -5,6 +5,7 @@
 
 import { AreaSeries, ColorType, LineSeries, createChart, type IChartApi, type ISeriesApi, type UTCTimestamp } from 'lightweight-charts';
 import { useEffect, useRef } from 'react';
+import { alpha, CANVAS_SANS, PALETTE } from './palette.ts';
 
 interface Props {
   ts: readonly number[];
@@ -46,13 +47,13 @@ export function CurveChart({ ts, values, drawdown, valueTitle, drawdownCurrency 
     if (container === null) return undefined;
     const chart = createChart(container, {
       autoSize: true,
-      layout: { background: { type: ColorType.Solid, color: '#0f0f0f' }, textColor: '#8a8f9c', fontFamily: '"IBM Plex Sans", ui-sans-serif, system-ui, sans-serif', fontSize: 11, attributionLogo: false, panes: { separatorColor: '#1e222d' } },
-      grid: { vertLines: { color: '#17191f' }, horzLines: { color: '#17191f' } },
+      layout: { background: { type: ColorType.Solid, color: PALETTE.panel }, textColor: PALETTE.muted, fontFamily: CANVAS_SANS, fontSize: 11, attributionLogo: false, panes: { separatorColor: PALETTE.line } },
+      grid: { vertLines: { color: '#17191b' }, horzLines: { color: '#17191b' } },
       timeScale: { timeVisible: true },
       rightPriceScale: { scaleMargins: { top: 0.08, bottom: 0.06 } },
     });
     const value = chart.addSeries(LineSeries, {
-      color: '#4fc3f7',
+      color: PALETTE.ink,
       lineWidth: 2,
       title: valueTitle,
       priceLineVisible: false,
@@ -61,9 +62,9 @@ export function CurveChart({ ts, values, drawdown, valueTitle, drawdownCurrency 
     const dd = chart.addSeries(
       AreaSeries,
       {
-        lineColor: '#ef5350',
-        topColor: 'rgba(239,83,80,0.05)',
-        bottomColor: 'rgba(239,83,80,0.45)',
+        lineColor: PALETTE.down,
+        topColor: alpha(PALETTE.down, 0.04),
+        bottomColor: alpha(PALETTE.down, 0.4),
         lineWidth: 1,
         title: 'Drawdown',
         priceLineVisible: false,

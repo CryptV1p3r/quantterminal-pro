@@ -74,3 +74,6 @@ export function zonedFormatters(timeZone: string): ZonedFormatters {
   cache.set(timeZone, formatters);
   return formatters;
 }
+
+/** The axis label of an epoch-millisecond time in `timeZone`, as the crosshair writes it. */
+export const axisTimeLabel = (ms: number, timeZone: string): string => String(zonedFormatters(timeZone).timeFormatter(Math.floor(ms / 1000) as Time));

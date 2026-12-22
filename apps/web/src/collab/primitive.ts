@@ -9,6 +9,7 @@ import { PluginBase } from '@tradingview/lwc-toolkit/plugin-base';
 import type { IPrimitivePaneRenderer, IPrimitivePaneView, Logical, PrimitivePaneViewZOrder } from 'lightweight-charts';
 
 import type { Point, TimeIndex } from '../drawings/model.ts';
+import { CANVAS_SANS, PALETTE } from '../ui/palette.ts';
 
 export interface RemoteCursor {
   id: string;
@@ -45,7 +46,7 @@ export interface PlacedPin {
 type CanvasRenderingTarget2D = Parameters<IPrimitivePaneRenderer['draw']>[0];
 
 const PIN_RADIUS = 9;
-const FONT = '11px ui-sans-serif, system-ui, sans-serif';
+const FONT = `11px ${CANVAS_SANS}`;
 
 export class CollabLayer extends PluginBase {
   private scene: CollabScene = EMPTY_COLLAB_SCENE;
@@ -126,7 +127,7 @@ export class CollabLayer extends PluginBase {
         ctx.fill();
         const width = ctx.measureText(cursor.name).width + 8;
         ctx.fillRect(p.x + 10, p.y + 10, width, 16);
-        ctx.fillStyle = '#0f0f0f';
+        ctx.fillStyle = PALETTE.panel;
         ctx.textBaseline = 'middle';
         ctx.fillText(cursor.name, p.x + 14, p.y + 18);
       }
@@ -134,22 +135,22 @@ export class CollabLayer extends PluginBase {
         const pin = this.scene.pins.find((x) => x.id === placed.id);
         if (pin === undefined) continue;
         const cy = placed.y - PIN_RADIUS - 4;
-        ctx.strokeStyle = pin.selected ? '#ffd54f' : pin.resolved ? '#5d606b' : '#f5a623';
+        ctx.strokeStyle = pin.selected ? PALETTE.ink : pin.resolved ? PALETTE.faint : PALETTE.warn;
         ctx.lineWidth = 1.5;
         ctx.beginPath();
         ctx.moveTo(placed.x, placed.y);
         ctx.lineTo(placed.x, cy + PIN_RADIUS);
         ctx.stroke();
-        ctx.fillStyle = pin.resolved ? '#2a3440' : pin.selected ? '#ffd54f' : '#f5a623';
+        ctx.fillStyle = pin.resolved ? PALETTE.raised : pin.selected ? PALETTE.ink : PALETTE.warn;
         ctx.beginPath();
         ctx.arc(placed.x, cy, PIN_RADIUS, 0, Math.PI * 2);
         ctx.fill();
-        ctx.fillStyle = pin.resolved ? '#8a8f9c' : '#0f0f0f';
+        ctx.fillStyle = pin.resolved ? PALETTE.muted : PALETTE.panel;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(pin.label, placed.x, cy + 0.5);
         ctx.textAlign = 'start';
-        ctx.fillStyle = pin.selected ? '#ffd54f' : '#f5a623';
+        ctx.fillStyle = pin.selected ? PALETTE.ink : PALETTE.warn;
         ctx.fillRect(placed.x - 2, placed.y - 2, 4, 4);
       }
       ctx.restore();

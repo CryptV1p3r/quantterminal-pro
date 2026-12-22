@@ -9,6 +9,7 @@ import { riskReport, riskScenarios, type CorrelationReport, type FactorReport, t
 import type { PortfolioPosition } from '@quantterminal/sdk';
 import { useEffect, useMemo, useState } from 'react';
 
+import { PairMark } from '../coins/PairMark.tsx';
 import { changeColor } from '../market/colors.ts';
 import { useOms } from '../oms/session.tsx';
 import { omsRequest } from '../screener/omsAlerts.ts';
@@ -23,26 +24,30 @@ import {
   guessFactor,
   holdingRow,
   holdingsFromPositions,
+  neededInstruments,
   parseField,
   riskInput,
   type BarSource,
   type FactorName,
   type HoldingRow,
 } from './portfolio.ts';
+import { PALETTE } from '../ui/palette.ts';
 
 interface RiskPanelProps {
   coreReady: boolean;
   source: BarSource;
+  /** Tells the app whose daily bars the report needs, so it reads them from the lake. */
+  onNeed: (instruments: readonly string[]) => void;
   /** Shows an instrument in the active pane. */
   onSelect: (instrument: string) => void;
 }
 
-const input = 'rounded border border-panel-edge bg-panel px-1.5 py-0.5';
-const button = 'rounded border border-panel-edge px-2 py-0.5 hover:bg-panel-edge disabled:opacity-40';
-const card = 'flex min-w-0 flex-col gap-1.5 rounded border border-panel-edge bg-panel p-2';
+const input = 'rounded-md bg-panel-raised px-1.5 py-0.5';
+const button = 'rounded-md bg-panel-raised px-2 py-0.5 hover:bg-panel-hover disabled:opacity-40';
+const card = 'flex min-w-0 flex-col gap-1.5 rounded-md bg-panel-raised p-2';
 const th = 'px-1.5 py-0.5 text-right font-normal text-ink-muted';
 const td = 'px-1.5 py-0.5 text-right tabular-nums';
-const CLUSTER_COLORS = ['#4fc3f7', '#ffb74d', '#ba68c8', '#81c784', '#f06292', '#a1887f', '#90a4ae', '#fff176'];
+const CLUSTER_COLORS = [PALETTE.mark, '#ffb74d', '#ba68c8', '#81c784', '#f06292', '#a1887f', '#90a4ae', '#fff176'];
 const NOTIONAL = 10_000;
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -122,8 +127,8 @@ function configOf(s: Settings, scenarios: Scenario[]): Partial<RiskConfig> {
 
 function Kpi({ label, value, sub, testId, className = '' }: { label: string; value: string; sub?: string; testId: string; className?: string }) {
   return (
-    <div data-testid={testId} className="flex min-w-36 flex-1 flex-col rounded border border-panel-edge bg-panel px-2 py-1.5">
-      <span className="text-[10px] uppercase tracking-wide text-ink-muted">{label}</span>
+    <div data-testid={testId} className="flex min-w-36 flex-1 flex-col rounded-md bg-panel-raised px-2 py-1.5">
+      <span className="text-[10px] text-ink-muted">{label}</span>
       <span className={`text-base font-semibold tabular-nums ${className}`}>{value}</span>
       {sub !== undefined && <span className="text-[10px] text-ink-muted">{sub}</span>}
     </div>
@@ -192,7 +197,8 @@ function Positions({ report, onSelect, instrumentOf }: { report: RiskReport; onS
           return (
             <tr key={e.symbol} data-testid="risk-position" className="border-t border-panel-edge">
               <td className="px-1.5 py-0.5">
-                <button type="button" className="text-left hover:text-accent disabled:hover:text-ink" disabled={instrument === null} onClick={() => instrument !== null && onSelect(instrument)}>
+                <button type="button" className="flex items-center gap-1.5 text-left" disabled={instrument === null} onClick={() => instrument !== null && onSelect(instrument)}>
+                  <PairMark instrument={instrument ?? e.symbol} assetClass={e.asset_class} size={16} />
                   {e.symbol} <span className="text-[10px] text-ink-muted">{e.asset_class}</span>
                 </button>
               </td>
@@ -217,12 +223,12 @@ function Positions({ report, onSelect, instrumentOf }: { report: RiskReport; onS
   );
 }
 
-const SHARE_COLORS = ['#4fc3f7', '#ffb74d', '#f7931a'];
+const SHARE_COLORS = [PALETTE.mark, '#ffb74d', '#f7931a'];
 
 function Factors({ factors }: { factors: FactorReport }) {
   const segments = [
-    ...factors.orthogonal_labels.map((label, j) => ({ label, share: factors.variance_share[j] ?? 0, color: SHARE_COLORS[j % SHARE_COLORS.length] ?? '#4fc3f7' })),
-    { label: 'idiosyncratic', share: factors.idiosyncratic_share, color: '#546e7a' },
+    ...factors.orthogonal_labels.map((label, j) => ({ label, share: factors.variance_share[j] ?? 0, color: SHARE_COLORS[j % SHARE_COLORS.length] ?? PALETTE.mark })),
+    { label: 'idiosyncratic', share: factors.idiosyncratic_share, color: PALETTE.faint },
   ];
   const rows = [...factors.holdings, { ...factors.portfolio, name: 'Portfolio' }];
   return (
@@ -311,8 +317,8 @@ function Sparkline({ ts, values, testId }: { ts: readonly number[]; values: read
   return (
     <div className="flex items-center gap-2">
       <svg data-testid={testId} data-last={last} viewBox={`0 0 ${w} ${h}`} className="h-16 w-full max-w-[420px]" preserveAspectRatio="none">
-        <line x1={0} x2={w} y1={y(0)} y2={y(0)} stroke="#1e222d" strokeDasharray="3 3" />
-        <path d={d} fill="none" stroke="#4fc3f7" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
+        <line x1={0} x2={w} y1={y(0)} y2={y(0)} stroke={PALETTE.edge} strokeDasharray="3 3" />
+        <path d={d} fill="none" stroke={PALETTE.ink} strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
       </svg>
       <div className="flex flex-col text-[10px] text-ink-muted">
         <span>
@@ -438,12 +444,12 @@ function StressRow({ s, open, onToggle }: { s: ScenarioResult; open: boolean; on
               {s.description !== undefined && s.description !== '' && <div className="text-ink-muted">{s.description}</div>}
               <div className="flex flex-wrap gap-2">
                 {s.factor_shocks.map((f) => (
-                  <span key={f.name} className={`rounded border border-panel-edge px-1.5 ${tone(f.shock)}`}>
+                  <span key={f.name} className={`rounded-md bg-panel-raised px-1.5 ${tone(f.shock)}`}>
                     {f.name} {formatPercent(f.shock, 1, true)}
                     {f.implied && <span className="ml-1 text-[10px] text-ink-muted">implied</span>}
                   </span>
                 ))}
-                {s.rates_bp !== null && s.rates_bp !== undefined && <span className="rounded border border-panel-edge px-1.5">yields {s.rates_bp > 0 ? '+' : ''}{s.rates_bp} bp</span>}
+                {s.rates_bp !== null && s.rates_bp !== undefined && <span className="rounded-md bg-panel-raised px-1.5">yields {s.rates_bp > 0 ? '+' : ''}{s.rates_bp} bp</span>}
               </div>
               <table className="w-full">
                 <thead>
@@ -476,7 +482,7 @@ function StressRow({ s, open, onToggle }: { s: ScenarioResult; open: boolean; on
   );
 }
 
-export function RiskPanel({ coreReady, source, onSelect }: RiskPanelProps) {
+export function RiskPanel({ coreReady, source, onNeed, onSelect }: RiskPanelProps) {
   const oms = useOms().session.connection;
   const omsReady = useOmsReady();
   const instruments = source.instruments;
@@ -505,8 +511,12 @@ export function RiskPanel({ coreReady, source, onSelect }: RiskPanelProps) {
 
   const scenarios = useMemo(() => [...builtins.filter((s) => active.has(s.id)), ...custom], [builtins, active, custom]);
 
+  const needed = useMemo(() => neededInstruments(rows, factorMap), [rows, factorMap]);
+  useEffect(() => onNeed(needed), [onNeed, needed]);
+  const loading = needed.some((i) => source.loading(i));
+
   const computed = useMemo((): { report: RiskReport; ms: number } | { error: string } | null => {
-    if (!coreReady || rows.length === 0) return null;
+    if (!coreReady || rows.length === 0 || loading) return null;
     try {
       const data = riskInput(rows, factorMap, source);
       const started = performance.now();
@@ -515,7 +525,7 @@ export function RiskPanel({ coreReady, source, onSelect }: RiskPanelProps) {
     } catch (e) {
       return { error: message(e) };
     }
-  }, [coreReady, rows, factorMap, source, settings, scenarios]);
+  }, [coreReady, rows, factorMap, source, loading, settings, scenarios]);
   const report = computed !== null && 'report' in computed ? computed.report : null;
 
   const update = (id: string, patch: Partial<HoldingRow>) => setRows((rs) => rs.map((r) => (r.id === id ? { ...r, ...patch } : r)));
@@ -553,7 +563,7 @@ export function RiskPanel({ coreReady, source, onSelect }: RiskPanelProps) {
   const worst = report?.stress.reduce<ScenarioResult | null>((w, s) => (w === null || s.pnl < w.pnl ? s : w), null) ?? null;
 
   return (
-    <div data-testid="risk-panel" className="grid h-full grid-cols-[minmax(330px,390px)_1fr] gap-2 p-2 text-xs">
+    <div data-testid="risk-panel" className="grid h-full grid-cols-[minmax(300px,390px)_minmax(0,1fr)] gap-2 p-2 text-xs">
       <aside className="flex min-h-0 flex-col gap-2 overflow-auto pr-1">
         <div className={card}>
           <div className="flex items-center justify-between">
@@ -564,7 +574,7 @@ export function RiskPanel({ coreReady, source, onSelect }: RiskPanelProps) {
           </div>
           {rows.length === 0 && <span className="text-ink-muted">Add holdings from the loaded instruments, or load the OMS's open positions below.</span>}
           {rows.map((r) => (
-            <div key={r.id} data-testid="risk-holding" data-instrument={r.instrument} className="flex flex-col gap-1 rounded border border-panel-edge p-1.5">
+            <div key={r.id} data-testid="risk-holding" data-instrument={r.instrument} className="flex flex-col gap-1 rounded-md bg-panel/70 p-1.5">
               <div className="flex items-center gap-1">
                 <span className="min-w-0 flex-1 truncate font-semibold" title={r.instrument}>
                   {r.instrument}
@@ -731,14 +741,19 @@ export function RiskPanel({ coreReady, source, onSelect }: RiskPanelProps) {
           </div>
         </div>
         {note !== null && (
-          <div data-testid="risk-note" className="rounded border border-panel-edge bg-panel p-1.5 text-[11px]">
+          <div data-testid="risk-note" className="rounded-md bg-panel-raised p-1.5 text-[11px]">
             {note}
           </div>
         )}
       </aside>
 
-      <main className="flex min-h-0 flex-col gap-2 overflow-auto">
+      <main className="flex min-h-0 min-w-0 flex-col gap-2 overflow-auto">
         {!coreReady && <div className="text-ink-muted">Loading the risk engine…</div>}
+        {coreReady && loading && (
+          <div data-testid="risk-loading-bars" className="text-ink-muted">
+            Loading daily bars…
+          </div>
+        )}
         {computed !== null && 'error' in computed && (
           <div data-testid="risk-error" className="rounded border border-down/60 bg-down/10 p-2 text-down">
             {computed.error}
@@ -761,10 +776,10 @@ export function RiskPanel({ coreReady, source, onSelect }: RiskPanelProps) {
               <Kpi testId="risk-kpi-drawdown" label="Max drawdown" value={money(report.drawdown.drawdown)} className="text-down" sub={formatPercent(report.drawdown.drawdown_pct, 1)} />
               {worst !== null && <Kpi testId="risk-kpi-worst" label="Worst scenario" value={signedMoney(worst.pnl)} className={tone(worst.pnl)} sub={worst.name} />}
             </div>
-            <div className="grid grid-cols-1 gap-2 2xl:grid-cols-2">
+            <div className="grid grid-cols-1 gap-2 @[1240px]:grid-cols-2">
               <div className={card}>
                 <span className="font-semibold">
-                  Value at risk and expected shortfall · {report.config.horizon_days}-day horizon · {formatDate(report.ts[0] ?? 0)} to {formatDate(report.ts[report.ts.length - 1] ?? 0)}
+                  Value at risk and expected shortfall over {report.config.horizon_days} days, from {formatDate(report.ts[0] ?? 0)} to {formatDate(report.ts[report.ts.length - 1] ?? 0)}
                   <span className="ml-1 font-normal text-ink-muted">({computed !== null && 'ms' in computed ? `${computed.ms.toFixed(0)} ms in WebAssembly` : ''})</span>
                 </span>
                 <VarTable report={report} />
@@ -797,7 +812,7 @@ export function RiskPanel({ coreReady, source, onSelect }: RiskPanelProps) {
                 <span className="font-semibold">Correlation clusters</span>
                 {report.correlation === null ? <span className="text-ink-muted">Correlation needs at least two holdings.</span> : <Correlation correlation={report.correlation} window={report.config.correlation_window} />}
               </div>
-              <div className={`${card} 2xl:col-span-2`}>
+              <div className={`${card} @[1240px]:col-span-2`}>
                 <span className="font-semibold">Drawdown attribution</span>
                 <Drawdown report={report} />
               </div>

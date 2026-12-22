@@ -31,7 +31,7 @@ export function CommandPalette({ commands, onClose }: CommandPaletteProps) {
         data-testid="command-palette"
         role="dialog"
         aria-label="Command palette"
-        className="w-[36rem] max-w-[90vw] overflow-hidden rounded-lg border border-panel-edge bg-panel-raised shadow-2xl"
+        className="w-[36rem] max-w-[90vw] overflow-hidden rounded-xl bg-panel-raised shadow-2xl ring-1 ring-edge-strong"
         onPointerDown={(e) => e.stopPropagation()}
       >
         <input

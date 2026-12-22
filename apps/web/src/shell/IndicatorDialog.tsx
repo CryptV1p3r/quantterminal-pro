@@ -89,7 +89,7 @@ export function IndicatorDialog({ open, onOpenChange, catalog, onChart, onAdd, o
       <span className="tnum min-w-6 shrink-0 rounded bg-panel-edge/70 px-1.5 text-center text-[11px] leading-[18px] text-ink-faint">{count}</span>
     </button>
   );
-  const section = (label: string) => <p className="px-2.5 pt-3 pb-1 text-[10.5px] font-medium tracking-[0.08em] text-ink-faint uppercase first:pt-1">{label}</p>;
+  const section = (label: string) => <p className="px-2.5 pt-3 pb-1 text-[11.5px] text-ink-faint first:pt-1">{label}</p>;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -102,7 +102,7 @@ export function IndicatorDialog({ open, onOpenChange, catalog, onChart, onAdd, o
             // The dialog opens to search.
             autoFocus
             placeholder={`Search ${catalog.length} indicators`}
-            className="h-11 flex-1 bg-transparent text-[15px] text-ink outline-none placeholder:text-ink-faint"
+            className="h-11 flex-1 bg-transparent text-[15px] text-ink outline-none! placeholder:text-ink-faint"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {

@@ -219,6 +219,35 @@ describe('LiveConnection', () => {
     expect(JSON.parse(sockets[0]?.sent.at(-1) ?? '{}')).toMatchObject({ method: 'UNSUBSCRIBE', params: ['a@trade', 's0@trade', 's1@trade', 's2@trade', 's3@trade', 's4@trade', 's5@trade', 's6@trade', 's7@trade', 's8@trade'] });
   });
 
+  it('brings a socket in line with streams that changed while it was opening', () => {
+    const { sockets, connection } = setup(['a@trade', 'b@trade']);
+    connection.start();
+    connection.setStreams(['b@trade', 'c@trade']);
+    expect(sockets[0]?.sent).toEqual([]);
+    sockets[0]?.open();
+    expect(sockets[0]?.sent.map((m) => JSON.parse(m) as unknown)).toMatchObject([
+      { method: 'UNSUBSCRIBE', params: ['a@trade'] },
+      { method: 'SUBSCRIBE', params: ['c@trade'] },
+    ]);
+    // Nothing is left to do when the same streams are asked for again.
+    connection.setStreams(['c@trade', 'b@trade']);
+    expect(sockets[0]?.sent.length).toBe(2);
+  });
+
+  it('gives up on a socket that never opens and tries another', () => {
+    const { timers, sockets, connection } = setup();
+    connection.start();
+    timers.advance(44_000);
+    expect(sockets[0]?.closed).toBeNull();
+    expect(sockets[0]?.sent).toEqual([]);
+    timers.advance(1_000);
+    expect(sockets[0]?.closed?.reason).toBe('liveness timeout');
+    timers.advance(750);
+    expect(sockets.length).toBe(2);
+    sockets[1]?.open();
+    expect(connection.status.state).toBe('live');
+  });
+
   it('waits out the per-IP connection attempt window', () => {
     const timers = new FakeTimers();
     const { factory, sockets } = fakeSockets();

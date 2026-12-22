@@ -1,6 +1,7 @@
-import { ChevronDown, ChevronUp } from 'lucide-react';
+import { CalendarSearch, ChevronDown, ChevronUp } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
+import type { PriceScale } from '../chart/types.ts';
 import { cn } from '../ui/cn.ts';
 import { Menu, MenuContent, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuTrigger, Tip } from '../ui/primitives.tsx';
 import { DAY_MS } from './quotes.ts';
@@ -60,14 +61,21 @@ interface BottomBarProps {
   onTimeZone: (zone: string) => void;
   sessionsOn: boolean;
   onSessions: () => void;
+  onGoTo: () => void;
+  /** The active chart's price scale; compared instruments hold it in percent. */
+  scale: PriceScale;
+  comparing: boolean;
+  autoScale: boolean;
+  onScale: (change: Partial<PriceScale>) => void;
+  onAutoScale: (on: boolean) => void;
 }
 
 /**
  * The bar under the charts: quick date ranges on the left, the dock's tabs (Strategy Tester,
  * Chart → Backtest, Paper OMS, and Replay while it runs), and the clock with its time zone
- * and the session shading switch on the right.
+ * the session shading switch and the active chart's scale switches on the right.
  */
-export function BottomBar({ rangeEnabled, onRange, dock, onDock, replayOpen, timeZone, onTimeZone, sessionsOn, onSessions }: BottomBarProps) {
+export function BottomBar({ rangeEnabled, onRange, dock, onDock, replayOpen, timeZone, onTimeZone, sessionsOn, onSessions, onGoTo, scale, comparing, autoScale, onScale, onAutoScale }: BottomBarProps) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
@@ -76,7 +84,7 @@ export function BottomBar({ rangeEnabled, onRange, dock, onDock, replayOpen, tim
   const clock = new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(now);
   const tabs = replayOpen || dock === 'replay' ? [...DOCK_TABS, { id: 'replay' as const, label: 'Replay' }] : DOCK_TABS;
   return (
-    <div data-testid="bottom-bar" className="@container/bottom flex h-[30px] shrink-0 items-center gap-0.5 overflow-hidden border-t border-panel-edge bg-panel px-1.5 text-[12px] whitespace-nowrap">
+    <div data-testid="bottom-bar" className="@container/bottom flex h-9 shrink-0 items-center gap-0.5 overflow-hidden px-1 text-[12px] whitespace-nowrap">
       <div role="group" aria-label="Date range" className="hidden items-center @[800px]/bottom:flex">
         {RANGES.map((r) => (
           <button
@@ -84,14 +92,19 @@ export function BottomBar({ rangeEnabled, onRange, dock, onDock, replayOpen, tim
             type="button"
             data-testid={`range-${r.id}`}
             disabled={!rangeEnabled}
-            className="tnum h-6 rounded px-1.5 text-ink-muted hover:bg-panel-hover hover:text-ink disabled:opacity-35"
+            className="tnum h-6 rounded-md px-1.5 text-ink-muted hover:bg-panel-hover hover:text-ink disabled:opacity-35"
             onClick={() => onRange(r.id)}
           >
             {r.id}
           </button>
         ))}
+        <Tip label="Go to a date" shortcut="Alt G" side="top">
+          <button type="button" data-testid="go-to-button" aria-label="Go to a date" disabled={!rangeEnabled} className="grid size-6 place-items-center rounded-md text-ink-muted hover:bg-panel-hover hover:text-ink disabled:opacity-35" onClick={onGoTo}>
+            <CalendarSearch className="size-3.5" />
+          </button>
+        </Tip>
       </div>
-      <span aria-hidden="true" className="mx-1.5 hidden h-4 w-px bg-panel-edge @[800px]/bottom:block" />
+      <span aria-hidden="true" className="hidden w-4 @[800px]/bottom:block" />
       <div role="tablist" aria-label="Bottom panels" className="flex items-center">
         {tabs.map((t) => (
           <button
@@ -101,7 +114,7 @@ export function BottomBar({ rangeEnabled, onRange, dock, onDock, replayOpen, tim
             data-testid={t.id === 'replay' ? 'dock-tab-replay' : `panel-${t.id}`}
             aria-selected={dock === t.id}
             aria-pressed={dock === t.id}
-            className={cn('h-6 rounded px-2 text-ink-muted hover:bg-panel-hover hover:text-ink', dock === t.id && 'text-ink shadow-[inset_0_-2px_0_var(--color-accent)]')}
+            className={cn('h-6 rounded-md px-2 text-ink-muted hover:bg-panel-hover hover:text-ink', dock === t.id && 'bg-panel-raised text-ink')}
             onClick={() => onDock(dock === t.id ? null : t.id)}
           >
             {t.label}
@@ -125,13 +138,12 @@ export function BottomBar({ rangeEnabled, onRange, dock, onDock, replayOpen, tim
         data-testid="session-toggle"
         role="switch"
         aria-checked={sessionsOn}
-        className={cn('h-6 rounded px-2 hover:bg-panel-hover', sessionsOn ? 'text-accent' : 'text-ink-muted hover:text-ink')}
+        className={cn('h-6 rounded-md px-2 hover:bg-panel-hover', sessionsOn ? 'bg-panel-raised text-ink' : 'text-ink-muted hover:text-ink')}
         title="Shade trading sessions on the charts"
         onClick={onSessions}
       >
         Sessions
       </button>
-      <span aria-hidden="true" className="mx-1 h-4 w-px bg-panel-edge" />
       <Menu modal={false}>
         <MenuTrigger asChild>
           <button type="button" data-testid="clock" data-zone={timeZone} aria-label="Time zone" className="tnum flex h-6 items-center gap-1.5 rounded px-2 text-ink-muted hover:bg-panel-hover hover:text-ink data-[state=open]:bg-panel-hover">
@@ -151,6 +163,29 @@ export function BottomBar({ rangeEnabled, onRange, dock, onDock, replayOpen, tim
           </MenuRadioGroup>
         </MenuContent>
       </Menu>
+      <div role="group" aria-label="Price scale" className="flex items-center">
+        <ScaleSwitch label="%" title="Percent scale" shortcut="Alt P" testId="scale-percent" on={scale.mode === 'percent' || (comparing && scale.mode !== 'indexed')} disabled={!rangeEnabled || comparing} onClick={() => onScale({ mode: scale.mode === 'percent' ? 'normal' : 'percent' })} />
+        <ScaleSwitch label="log" title="Logarithmic scale" shortcut="Alt L" testId="scale-log" on={!comparing && scale.mode === 'log'} disabled={!rangeEnabled || comparing} onClick={() => onScale({ mode: scale.mode === 'log' ? 'normal' : 'log' })} />
+        <ScaleSwitch label="auto" title="Fit the bars on screen" testId="scale-auto" on={autoScale} disabled={!rangeEnabled} onClick={() => onAutoScale(!autoScale)} />
+      </div>
     </div>
+  );
+}
+
+function ScaleSwitch({ label, title, shortcut, testId, on, disabled, onClick }: { label: string; title: string; shortcut?: string; testId: string; on: boolean; disabled: boolean; onClick: () => void }) {
+  return (
+    <Tip label={title} side="top" {...(shortcut === undefined ? {} : { shortcut })}>
+      <button
+        type="button"
+        data-testid={testId}
+        aria-label={title}
+        aria-pressed={on}
+        disabled={disabled}
+        className="h-6 rounded-md px-1.5 text-ink-muted hover:bg-panel-hover hover:text-ink disabled:opacity-35 aria-pressed:bg-panel-raised aria-pressed:text-ink"
+        onClick={onClick}
+      >
+        {label}
+      </button>
+    </Tip>
   );
 }

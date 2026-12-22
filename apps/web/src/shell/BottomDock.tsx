@@ -45,13 +45,13 @@ export function BottomDock({ tab, children }: { tab: DockId; children: ReactNode
   const height = Math.min(max, Math.max(MIN_HEIGHT, heights[tab] ?? Math.round(viewport * DEFAULT_SHARE[tab])));
 
   return (
-    <section data-testid="dock" data-tab={tab} className="relative flex shrink-0 flex-col border-t border-panel-edge bg-panel" style={{ height }}>
+    <section data-testid="dock" data-tab={tab} className="relative flex shrink-0 flex-col overflow-hidden rounded-xl bg-panel" style={{ height }}>
       <div
         role="separator"
         aria-orientation="horizontal"
         aria-label="Resize bottom panel"
         data-testid="dock-resize"
-        className="absolute inset-x-0 -top-1 z-10 h-2 cursor-row-resize hover:bg-accent/25 active:bg-accent/35"
+        className="absolute inset-x-3 top-0 z-10 h-1.5 cursor-row-resize rounded-full hover:bg-edge-strong active:bg-ink-faint"
         onPointerDown={(e) => {
           drag.current = { y: e.clientY, height };
           e.currentTarget.setPointerCapture(e.pointerId);

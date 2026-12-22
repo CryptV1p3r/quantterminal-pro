@@ -116,7 +116,7 @@ export function CopyTrading({ ctx }: { ctx: MarketContext }) {
         {subs.map((s) => {
           const listing = ctx.listings.find((l) => l.listing_id === s.listing_id);
           return (
-            <div key={s.sub_id} data-testid="copy-subscription" data-sub={s.sub_id} data-status={s.status} data-copies={s.copies.length} className="rounded border border-panel-edge p-1.5">
+            <div key={s.sub_id} data-testid="copy-subscription" data-sub={s.sub_id} data-status={s.status} data-copies={s.copies.length} className="rounded-md bg-panel-raised p-1.5">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-semibold">{listing?.title ?? s.listing_id}</span>
                 <span className={s.status === 'active' ? 'text-up' : 'text-down'}>{s.status}</span>

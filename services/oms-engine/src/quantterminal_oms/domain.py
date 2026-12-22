@@ -171,6 +171,10 @@ class OrderFilled(_Event):
     qty: float = Field(gt=0)
     price: float
     fee: float = 0.0
+    """In quote currency."""
+    base_fee: float = Field(default=0.0, ge=0)
+    """The part of ``qty`` the venue kept as its fee (spot buys pay in the coin they buy), in
+    base units; ``fee`` holds its value in quote currency."""
     liquidity: Liquidity = "TAKER"
 
 
@@ -228,6 +232,13 @@ class TargetMoveRequested(_Event):
     target_price: float
 
 
+class RetryDue(_Event):
+    """The wait after repeated rejections of a closing order is over (sent by the engine)."""
+
+    kind: Literal["retry"] = "retry"
+    order_id: str
+
+
 class SendFailed(_Event):
     """A venue call failed before the venue answered (network, timeout, rate limit)."""
 
@@ -248,6 +259,7 @@ Event = Annotated[
     | FlattenRequested
     | StopMoveRequested
     | TargetMoveRequested
+    | RetryDue
     | SendFailed,
     Field(discriminator="kind"),
 ]

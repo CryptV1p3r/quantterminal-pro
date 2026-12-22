@@ -68,6 +68,24 @@ uv sync && pnpm install
 bash scripts/verify.sh
 ```
 
+## Charting
+
+* 133 indicators from the Rust core plus a volume profile of the bars on screen. Add the same one twice, change its
+  inputs, colours and line, hide it, move its pane: hover its name on the chart for the buttons.
+* 18 chart types, among them Renko, line break, range bars, Kagi and point and figure with your own brick size; price
+  scales that are logarithmic, in percent, indexed to 100 or upside down.
+* 42 drawing tools with styles, templates per tool, lock, hide, copy and paste, on every chart of the same symbol.
+* Right-click a chart, its price scale, an indicator or a drawing for what can be done there. The object list on the
+  right rail shows everything on the chart and the values under the crosshair.
+* The workspace comes back as you left it. `Ctrl+S` saves it as a named layout.
+* `Alt+A` sets a price alert at the pointer: a level, a price channel, or a move in percent, once or every time, for as
+  long as you say, with a sound. Price alerts work while the page is open; smart alerts on the OMS work without it.
+* **Replay** plays the past back: click the bar to start after, or take a date, the first bar or a random one. `Shift`
+  with the arrow keys plays, pauses and steps, and paper orders fill on the replayed prices.
+* The **Strategy Tester** reports the account beside buying and holding, drawdowns, results by month, quarter, year and
+  side, and every trade: click one to see it on the chart, or save the list as CSV. Set the starting capital and costs.
+* Type a letter to search a symbol, a digit for an interval, `/` for indicators and `?` for every shortcut.
+
 ## Live data
 
 Crypto charts can run live with no account and no API key. Switch **Live** on in the top bar,
@@ -84,8 +102,12 @@ timeframe:
 * The badge shows `Live`, `Reconnecting` or `Offline` and the measured latency. Dropped
   connections, Binance `serverShutdown` notices and its 24-hour limit reconnect on their own
   and fill the gap from REST.
-* With the order flow panel open, the live market feeds the footprint, CVD and DOM ladder
-  (`depth20@100ms`, Hyperliquid `l2Book` with `fast: true`), aggressor side from each trade.
+* **Order book** (the book icon on the right rail) shows the live market's book as it changes: on
+  Binance every price level around the market (a REST snapshot of 5,000 levels a side kept in
+  sequence with the `depth@100ms` stream), on Hyperliquid 20 levels a side. Pick the price per row
+  at the top right; "In sync" means no update has been missed.
+* With the order flow panel open, the same book and the live trades feed the footprint, CVD and
+  DOM ladder, aggressor side from each trade.
 * **Markets** lists every Binance spot pair and every Hyperliquid perp, including the
   builder-deployed dexes: `xyz:SP500` (Trade[XYZ]'s S&P 500 perp, licensed by S&P Dow Jones
   Indices) and `xyz:XYZ100` (its Nasdaq-100 perp) come up when you search `ES`, `NQ`, `S&P` or

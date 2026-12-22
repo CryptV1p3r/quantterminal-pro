@@ -1,63 +1,47 @@
-import {
-  Brush,
-  Crosshair,
-  Eye,
-  EyeOff,
-  Lock,
-  LockOpen,
-  Magnet,
-  MoveVertical,
-  PencilLine,
-  Ruler,
-  Slash,
-  Trash2,
-  Type,
-  ZoomIn,
-  MoveHorizontal,
-  type LucideIcon,
-} from 'lucide-react';
-import { useState, type ComponentType, type ReactNode } from 'react';
+import { Crosshair, Eye, EyeOff, Lock, LockOpen, Magnet, PencilLine, Trash2 } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
 
 import { TOOL_LABELS, type ChartTool } from '../drawings/model.ts';
 import { cn } from '../ui/cn.ts';
-import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Tip } from '../ui/primitives.tsx';
+import { Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger, Tip } from '../ui/primitives.tsx';
 import type { DrawingPrefs } from '../workspace/state.ts';
-import { DateRangeIcon, FibIcon, PriceRangeIcon } from './icons.tsx';
+import { ToolIcon } from './toolIcons.tsx';
 
-type Icon = LucideIcon | ComponentType<{ className?: string }>;
-
-const ICONS: Record<ChartTool, Icon> = {
-  trendline: Slash,
-  hline: MoveHorizontal,
-  vline: MoveVertical,
-  fib: FibIcon,
-  price_range: PriceRangeIcon,
-  date_range: DateRangeIcon,
-  note: Type,
-  brush: Brush,
-  zoom: ZoomIn,
-  ruler: Ruler,
-};
+interface ToolGroup {
+  id: string;
+  label: string;
+  sections: readonly { label?: string; tools: readonly ChartTool[] }[];
+}
 
 /** Tools that share one rail button: the button keeps the last one used, its corner opens the rest. */
-export const TOOL_GROUPS: readonly { id: string; label: string; tools: readonly ChartTool[] }[] = [
-  { id: 'lines', label: 'Lines', tools: ['trendline', 'hline', 'vline'] },
-  { id: 'fib', label: 'Fibonacci', tools: ['fib'] },
-  { id: 'brush', label: 'Brush', tools: ['brush'] },
-  { id: 'text', label: 'Text', tools: ['note'] },
-  { id: 'measure', label: 'Measure', tools: ['price_range', 'date_range', 'ruler'] },
-  { id: 'zoom', label: 'Zoom', tools: ['zoom'] },
+export const TOOL_GROUPS: readonly ToolGroup[] = [
+  {
+    id: 'lines',
+    label: 'Lines',
+    sections: [
+      { label: 'Lines', tools: ['trendline', 'ray', 'extended', 'info_line', 'arrow', 'hline', 'hray', 'vline', 'crossline'] },
+      { label: 'Channels', tools: ['channel', 'regression', 'pitchfork'] },
+    ],
+  },
+  { id: 'fib', label: 'Fibonacci', sections: [{ label: 'Fibonacci', tools: ['fib', 'fib_ext', 'fib_fan', 'fib_time'] }, { label: 'Gann and cycles', tools: ['gann_fan', 'cyclic'] }] },
+  { id: 'patterns', label: 'Pattern', sections: [{ label: 'Chart patterns', tools: ['xabcd', 'abcd', 'head_shoulders'] }, { label: 'Elliott waves', tools: ['elliott_impulse', 'elliott_abc'] }] },
+  { id: 'position', label: 'Position', sections: [{ label: 'Planned trade', tools: ['long_position', 'short_position'] }, { label: 'Volume', tools: ['avwap', 'vp_fixed'] }] },
+  {
+    id: 'brush',
+    label: 'Shape',
+    sections: [{ label: 'Brushes', tools: ['brush', 'highlighter'] }, { label: 'Shapes', tools: ['rectangle', 'ellipse', 'triangle', 'path'] }, { label: 'Arrows', tools: ['arrow_up', 'arrow_down'] }],
+  },
+  { id: 'text', label: 'Text', sections: [{ tools: ['note', 'callout', 'price_label', 'flag'] }] },
+  { id: 'measure', label: 'Measure', sections: [{ tools: ['price_range', 'date_range', 'date_price_range', 'ruler'] }] },
+  { id: 'zoom', label: 'Zoom', sections: [{ tools: ['zoom'] }] },
 ];
 
-const KEYS: Partial<Record<ChartTool, string>> = { trendline: 'Alt+T', hline: 'Alt+H', vline: 'Alt+V', fib: 'Alt+F', brush: 'Alt+B' };
+const toolsOf = (group: ToolGroup): readonly ChartTool[] => group.sections.flatMap((s) => s.tools);
+
+const KEYS: Partial<Record<ChartTool, string>> = { trendline: 'Alt+T', hline: 'Alt+H', hray: 'Alt+J', vline: 'Alt+V', crossline: 'Alt+C', fib: 'Alt+F', brush: 'Alt+B', rectangle: 'Alt+Shift+R', ruler: 'Shift+click' };
 
 const RAIL_BUTTON =
-  'relative grid size-9 place-items-center rounded-md text-ink-muted transition-colors hover:bg-panel-hover hover:text-ink aria-pressed:bg-accent/12 aria-pressed:text-accent';
-
-function ToolIcon({ tool, className = 'size-[18px]' }: { tool: ChartTool; className?: string }) {
-  const I = ICONS[tool];
-  return <I className={className} strokeWidth={1.5} />;
-}
+  'relative grid size-9 shrink-0 place-items-center rounded-lg text-ink-muted transition-colors hover:bg-panel-hover hover:text-ink aria-pressed:bg-panel-raised aria-pressed:text-ink';
 
 interface DrawingRailProps {
   tool: ChartTool | null;
@@ -75,13 +59,13 @@ interface DrawingRailProps {
  */
 export function DrawingRail({ tool, prefs, drawingCount, onTool, onPref, onClearDrawings, onClearIndicators }: DrawingRailProps) {
   // The tool each group button shows: the last one picked in the group.
-  const [current, setCurrent] = useState<Record<string, ChartTool>>(() => Object.fromEntries(TOOL_GROUPS.map((g) => [g.id, g.tools[0] as ChartTool])));
+  const [current, setCurrent] = useState<Record<string, ChartTool>>(() => Object.fromEntries(TOOL_GROUPS.map((g) => [g.id, toolsOf(g)[0] as ChartTool])));
   const pick = (group: string, t: ChartTool) => {
     setCurrent((c) => ({ ...c, [group]: t }));
     onTool(tool === t ? null : t);
   };
   return (
-    <nav data-testid="drawing-rail" aria-label="Drawing tools" className="flex w-11 shrink-0 flex-col items-center gap-0.5 border-r border-panel-edge bg-panel py-1.5">
+    <nav data-testid="drawing-rail" aria-label="Drawing tools" className="no-scrollbar flex w-11 shrink-0 flex-col items-center gap-0.5 overflow-y-auto">
       <Tip label="Cross" side="right" shortcut="Esc">
         <button type="button" data-testid="tool-cursor" aria-label="Cross" aria-pressed={tool === null} className={RAIL_BUTTON} onClick={() => onTool(null)}>
           <Crosshair className="size-[18px]" strokeWidth={1.5} />
@@ -89,9 +73,10 @@ export function DrawingRail({ tool, prefs, drawingCount, onTool, onPref, onClear
       </Tip>
       <Divider />
       {TOOL_GROUPS.map((group) => {
-        const shown = group.tools.includes(tool as ChartTool) ? (tool as ChartTool) : (current[group.id] ?? (group.tools[0] as ChartTool));
-        const pressed = tool !== null && group.tools.includes(tool);
-        if (group.tools.length === 1) {
+        const tools = toolsOf(group);
+        const pressed = tool !== null && tools.includes(tool);
+        const shown = pressed ? tool : (current[group.id] ?? (tools[0] as ChartTool));
+        if (tools.length === 1) {
           return (
             <Tip key={group.id} label={TOOL_LABELS[shown]} side="right" {...(KEYS[shown] ? { shortcut: KEYS[shown] } : {})}>
               <button type="button" data-testid={`tool-${shown}`} aria-label={TOOL_LABELS[shown]} aria-pressed={pressed} className={RAIL_BUTTON} onClick={() => pick(group.id, shown)}>
@@ -129,12 +114,23 @@ export function DrawingRail({ tool, prefs, drawingCount, onTool, onPref, onClear
                 </button>
               </MenuTrigger>
               <MenuContent side="right" align="start" sideOffset={10} className="min-w-52">
-                {group.tools.map((t) => (
-                  <MenuItem key={t} data-testid={`tool-${t}`} aria-checked={tool === t} className={cn(tool === t && 'text-accent [&_svg]:text-accent')} onSelect={() => pick(group.id, t)}>
-                    <ToolIcon tool={t} />
-                    <span className="flex-1">{TOOL_LABELS[t]}</span>
-                    {KEYS[t] !== undefined && <span className="text-[11px] text-ink-faint">{KEYS[t]}</span>}
-                  </MenuItem>
+                {group.sections.map((section, i) => (
+                  <div key={section.label ?? i}>
+                    {section.label !== undefined && <MenuLabel>{section.label}</MenuLabel>}
+                    {section.tools.map((t) => (
+                      <MenuItem
+                        key={t}
+                        data-testid={`tool-${t}`}
+                        aria-checked={tool === t}
+                        className={cn(tool === t && 'bg-edge-strong')}
+                        onSelect={() => pick(group.id, t)}
+                      >
+                        <ToolIcon tool={t} />
+                        <span className="flex-1">{TOOL_LABELS[t]}</span>
+                        {KEYS[t] !== undefined && <span className="text-[11px] text-ink-faint">{KEYS[t]}</span>}
+                      </MenuItem>
+                    ))}
+                  </div>
                 ))}
               </MenuContent>
             </Menu>
@@ -180,7 +176,7 @@ export function DrawingRail({ tool, prefs, drawingCount, onTool, onPref, onClear
 }
 
 function Divider() {
-  return <span aria-hidden="true" className="my-1 h-px w-6 bg-panel-edge" />;
+  return <span aria-hidden="true" className="h-2 shrink-0" />;
 }
 
 function Toggle({ testId, label, on, onChange, children }: { testId: string; label: string; on: boolean; onChange: (on: boolean) => void; children: ReactNode }) {

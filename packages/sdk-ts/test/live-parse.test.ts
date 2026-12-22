@@ -1,16 +1,20 @@
 /** Venue payload parsing: Binance combined streams and REST, Hyperliquid channels and candles. */
 
+import { deflateRawSync } from 'node:zlib';
+
 import { describe, expect, it } from 'vitest';
 import {
   BINANCE_MAX_STREAMS_PER_SOCKET,
   binanceCombinedUrl,
   binanceControl,
+  binanceDepthUrl,
   binanceKlinesUrl,
   binanceStreams,
+  parseBinanceDepth,
   parseBinanceFrame,
   parseBinanceKlines,
 } from '../src/live/binance.ts';
-import { hyperliquidCandleRequest, hyperliquidStreams, hyperliquidSubscribe, isHyperliquidCoin, parseHyperliquidCandles, parseHyperliquidFrame } from '../src/live/hyperliquid.ts';
+import { hyperliquidCandleRequest, hyperliquidStreams, hyperliquidSubscribe, inflateHyperliquid, isHyperliquidCoin, parseHyperliquidCandles, parseHyperliquidFrame } from '../src/live/hyperliquid.ts';
 import { LiveParseError, type LiveEvent } from '../src/live/types.ts';
 import { validateNormalizedBar } from '../src/validation.ts';
 import { fixtureFrames, fixtureJson } from './live-helpers.ts';
@@ -18,8 +22,8 @@ import { fixtureFrames, fixtureJson } from './live-helpers.ts';
 describe('Binance streams and frames', () => {
   it('names streams in lowercase and builds the combined URL', () => {
     const streams = binanceStreams('BTCUSDT', { timeframes: ['1m', '4h'], depth: true });
-    expect(streams).toEqual(['btcusdt@aggTrade', 'btcusdt@bookTicker', 'btcusdt@depth20@100ms', 'btcusdt@kline_1m', 'btcusdt@kline_4h']);
-    expect(binanceCombinedUrl(streams)).toBe('wss://data-stream.binance.vision:443/stream?streams=btcusdt@aggTrade/btcusdt@bookTicker/btcusdt@depth20@100ms/btcusdt@kline_1m/btcusdt@kline_4h');
+    expect(streams).toEqual(['btcusdt@aggTrade', 'btcusdt@bookTicker', 'btcusdt@depth@100ms', 'btcusdt@kline_1m', 'btcusdt@kline_4h']);
+    expect(binanceCombinedUrl(streams)).toBe('wss://data-stream.binance.vision:443/stream?streams=btcusdt@aggTrade/btcusdt@bookTicker/btcusdt@depth@100ms/btcusdt@kline_1m/btcusdt@kline_4h');
     expect(binanceStreams('ETHUSDT', { trades: 'trade', timeframes: [], bookTicker: false })).toEqual(['ethusdt@trade']);
     expect(() => binanceStreams('btc usdt', { timeframes: [] })).toThrow(RangeError);
     expect(() => binanceStreams('BTCUSDT', { timeframes: ['7m'] })).toThrow(/no 7m klines/);
@@ -48,6 +52,10 @@ describe('Binance streams and frames', () => {
     expect(top[0]).toEqual({ kind: 'top', recvMs: 1_000, top: { venue: 'binance', symbol: 'BNBUSDT', tsMs: 1_250, seq: 400900217, bid: { price: 25.3519, size: 31.21 }, ask: { price: 25.3652, size: 40.66 } } });
     const depth = parseBinanceFrame('{"stream":"bnbbtc@depth20@100ms","data":{"lastUpdateId":160,"bids":[["0.0024","10"]],"asks":[["0.0026","100"]]}}', 7);
     expect(depth[0]).toMatchObject({ kind: 'depth', depth: { symbol: 'BNBBTC', seq: 160, tsMs: 7, bids: [{ price: 0.0024, size: 10 }], asks: [{ price: 0.0026, size: 100 }] } });
+    const change = parseBinanceFrame('{"stream":"bnbbtc@depth@100ms","data":{"e":"depthUpdate","E":1672515782136,"s":"BNBBTC","U":157,"u":160,"b":[["0.0024","10"]],"a":[["0.0026","0"]]}}', 7);
+    expect(change).toEqual([
+      { kind: 'diff', recvMs: 7, diff: { venue: 'binance', symbol: 'BNBBTC', tsMs: 1672515782136, firstSeq: 157, lastSeq: 160, bids: [{ price: 0.0024, size: 10 }], asks: [{ price: 0.0026, size: 0 }], removed: null } },
+    ]);
     expect(parseBinanceFrame('{"stream":"!serverShutdown","data":{"e":"serverShutdown","E":1,"T":300}}', 2)).toEqual([{ kind: 'shutdown', atMs: 300, recvMs: 2 }]);
     expect(parseBinanceFrame('{"result":null,"id":1}', 3)).toEqual([{ kind: 'control', id: 1, result: null, error: null, recvMs: 3 }]);
     expect(parseBinanceFrame('{"result":["btcusdt@trade"],"id":3}', 3)[0]).toMatchObject({ result: ['btcusdt@trade'] });
@@ -55,7 +63,7 @@ describe('Binance streams and frames', () => {
   });
 
   it('refuses malformed frames with a parse error', () => {
-    for (const bad of ['not json', '[1,2]', '{"stream":"x@aggTrade","data":{"e":"aggTrade","p":"abc"}}', '{"e":"kline","k":{"x":"yes"}}', '{"e":"depthUpdate"}', '{"hello":1}']) {
+    for (const bad of ['not json', '[1,2]', '{"stream":"x@aggTrade","data":{"e":"aggTrade","p":"abc"}}', '{"e":"kline","k":{"x":"yes"}}', '{"e":"depthUpdate"}', '{"e":"depthUpdate","E":1,"s":"X","U":9,"u":8,"b":[],"a":[]}', '{"hello":1}']) {
       expect(() => parseBinanceFrame(bad, 0), bad).toThrow(LiveParseError);
     }
   });
@@ -65,7 +73,15 @@ describe('Binance streams and frames', () => {
     for (const f of fixtureFrames('binance-btcusdt.jsonl')) {
       for (const e of parseBinanceFrame(f.frame, f.recv_ms)) kinds.set(e.kind, (kinds.get(e.kind) ?? 0) + 1);
     }
-    expect([...kinds.keys()].sort()).toEqual(['depth', 'kline', 'shutdown', 'top', 'trade']);
+    expect([...kinds.keys()].sort()).toEqual(['depth', 'diff', 'kline', 'shutdown', 'top', 'trade']);
+  });
+
+  it('asks for the whole book and reads the answer', () => {
+    expect(binanceDepthUrl('BTCUSDT')).toBe('https://data-api.binance.vision/api/v3/depth?symbol=BTCUSDT&limit=5000');
+    expect(() => binanceDepthUrl('BTCUSDT', 5001)).toThrow(RangeError);
+    expect(() => binanceDepthUrl('btc/usdt')).toThrow(RangeError);
+    expect(parseBinanceDepth({ lastUpdateId: 1027024, bids: [['4.00000000', '431.00000000']], asks: [['4.00000200', '12.00000000']] }, 'X', 50)).toEqual({ venue: 'binance', symbol: 'X', tsMs: 50, seq: 1027024, bids: [{ price: 4, size: 431 }], asks: [{ price: 4.000002, size: 12 }] });
+    expect(() => parseBinanceDepth({ code: -1121, msg: 'Invalid symbol.' }, 'X', 0)).toThrow(LiveParseError);
   });
 
   it('turns REST klines into valid bars and spots the forming one', () => {
@@ -84,15 +100,16 @@ describe('Binance streams and frames', () => {
 });
 
 describe('Hyperliquid subscriptions and frames', () => {
-  it('builds subscriptions with fast l2Book', () => {
-    const streams = hyperliquidStreams('BTC', { timeframes: ['1m'], book: true });
+  it('builds subscriptions with the l2 book, or fast l2Book where it is refused', () => {
+    const streams = hyperliquidStreams('BTC', { timeframes: ['1m'], book: 'l2' });
     expect(streams.map((s) => JSON.parse(s) as unknown)).toEqual([
       { type: 'trades', coin: 'BTC' },
       { type: 'bbo', coin: 'BTC' },
-      { type: 'l2Book', coin: 'BTC', fast: true },
+      { type: 'l2', c: 'BTC' },
       { type: 'candle', coin: 'BTC', interval: '1m' },
     ]);
-    expect(JSON.parse(hyperliquidSubscribe(streams[2] as string))).toEqual({ method: 'subscribe', subscription: { type: 'l2Book', coin: 'BTC', fast: true } });
+    expect(JSON.parse(hyperliquidSubscribe(streams[2] as string))).toEqual({ method: 'subscribe', subscription: { type: 'l2', c: 'BTC' } });
+    expect(hyperliquidStreams('BTC', { timeframes: [], bbo: false, book: 'l2Book' }).map((s) => JSON.parse(s) as unknown)).toEqual([{ type: 'trades', coin: 'BTC' }, { type: 'l2Book', coin: 'BTC', fast: true }]);
     expect(JSON.parse(hyperliquidSubscribe(streams[0] as string, 'unsubscribe'))).toEqual({ method: 'unsubscribe', subscription: { type: 'trades', coin: 'BTC' } });
     expect(() => hyperliquidStreams('BTC', { timeframes: ['1s'] })).toThrow(/no 1s candles/);
     expect(hyperliquidCandleRequest('ETH', '15m', 1, 2)).toEqual({ type: 'candleSnapshot', req: { coin: 'ETH', interval: '15m', startTime: 1, endTime: 2 } });
@@ -124,6 +141,17 @@ describe('Hyperliquid subscriptions and frames', () => {
     expect(parseHyperliquidFrame('{"channel":"bbo","data":{"coin":"BTC","time":5,"bbo":[{"px":"1","sz":"2","n":1},null]}}', 9)[0]).toEqual({ kind: 'top', recvMs: 9, top: { venue: 'hyperliquid', symbol: 'BTC', tsMs: 5, seq: null, bid: { price: 1, size: 2 }, ask: null } });
     const book = parseHyperliquidFrame('{"channel":"l2Book","data":{"coin":"BTC","time":6,"levels":[[{"px":"10","sz":"1","n":2}],[{"px":"11","sz":"3","n":1}]]}}', 9)[0] as Extract<LiveEvent, { kind: 'depth' }>;
     expect(book.depth).toEqual({ venue: 'hyperliquid', symbol: 'BTC', tsMs: 6, seq: null, bids: [{ price: 10, size: 1 }], asks: [{ price: 11, size: 3 }] });
+    // The `l2` stream: a snapshot, then changes with positions of the levels that are gone.
+    expect(parseHyperliquidFrame('{"channel":"l2","data":{"s":{"coin":"BTC","time":6,"levels":[[{"px":"10","sz":"1","n":2}],[]]}}}', 9)).toEqual([
+      { kind: 'depth', recvMs: 9, depth: { venue: 'hyperliquid', symbol: 'BTC', tsMs: 6, seq: null, bids: [{ price: 10, size: 1 }], asks: [], base: true } },
+    ]);
+    const change = '{"c":"BTC","t":7,"l":[[{"p":"9.5","s":"2"}],[]],"r":[[0],[1,3]]}';
+    const diff = { venue: 'hyperliquid', symbol: 'BTC', tsMs: 7, firstSeq: null, lastSeq: null, bids: [{ price: 9.5, size: 2 }], asks: [], removed: { bids: [0], asks: [1, 3] } };
+    expect(parseHyperliquidFrame(`{"channel":"l2","data":{"u":${change}}}`, 9)).toEqual([{ kind: 'diff', recvMs: 9, diff }]);
+    expect(parseHyperliquidFrame(JSON.stringify({ channel: 'l2', data: { c: deflateRawSync(Buffer.from(change)).toString('base64') } }), 9)).toEqual([{ kind: 'diff', recvMs: 9, diff }]);
+    for (const c of ['%%%', Buffer.from('not deflate at all').toString('base64'), deflateRawSync(Buffer.from('{"c":')).toString('base64'), deflateRawSync(Buffer.alloc(1_000_000, 32)).toString('base64')]) {
+      expect(() => inflateHyperliquid(c), c.slice(0, 20)).toThrow(LiveParseError);
+    }
     const candle = parseHyperliquidFrame('{"channel":"candle","data":{"t":60000,"T":119999,"s":"BTC","i":"1m","o":"1","c":"2","h":"3","l":"0.5","v":"10","n":4}}', 70_000)[0];
     expect(candle).toMatchObject({ kind: 'kline', kline: { openMs: 60_000, high: 3, quoteVolume: null, final: false, lastSeq: null } });
     expect(parseHyperliquidFrame('{"channel":"pong"}', 1)).toEqual([{ kind: 'pong', recvMs: 1 }]);

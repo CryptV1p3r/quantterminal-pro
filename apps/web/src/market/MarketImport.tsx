@@ -30,7 +30,7 @@ export function MarketImport({ store, label, testId, onImported }: MarketImportP
 
   return (
     <span className="flex items-center gap-2">
-      <label className={`rounded border border-panel-edge px-2 py-0.5 ${store === null ? 'opacity-40' : 'cursor-pointer hover:bg-panel-edge'}`}>
+      <label className={`rounded-md bg-panel-raised px-2 py-0.5 ${store === null ? 'opacity-40' : 'cursor-pointer hover:bg-panel-hover'}`}>
         {label}
         <input id={testId} data-testid={testId} type="file" accept=".csv,.parquet" className="hidden" disabled={store === null} onChange={onFile} />
       </label>

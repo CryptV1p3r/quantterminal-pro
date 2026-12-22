@@ -9,6 +9,7 @@ import { RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 
 import type { ScreenReport } from '@quantterminal/quant-wasm/social';
+import { PairMark } from '../coins/PairMark.tsx';
 import { verifyLedger, type LedgerCheck } from '../oms/attest.ts';
 import { useOms } from '../oms/session.tsx';
 import { useAttestationKey } from '../oms/useAttestationKey.ts';
@@ -199,7 +200,7 @@ export function SocialPanel() {
                   data-status={resolved ? 'resolved' : 'open'}
                   data-flagged={s.flagged}
                   data-order={s.execution.order_id}
-                  className="flex flex-col gap-1 rounded-md border border-panel-edge bg-panel-raised/40 p-2.5"
+                  className="flex flex-col gap-1 rounded-lg bg-panel-raised/40 p-2.5"
                 >
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                     <button
@@ -218,7 +219,10 @@ export function SocialPanel() {
                       {s.author_name}
                     </button>
                     <span className={s.signal.direction === 'LONG' ? 'font-medium text-up' : 'font-medium text-down'}>{s.signal.direction === 'LONG' ? 'Long' : 'Short'}</span>
-                    <span className="text-ink">{s.signal.symbol}</span>
+                    <span className="flex items-center gap-1 text-ink">
+                      <PairMark instrument={`${s.signal.symbol}@${s.execution.venue}`} size={16} />
+                      {s.signal.symbol}
+                    </span>
                     {s.flagged && <span className="rounded bg-warn/15 px-1.5 text-[11px] text-warn">flagged</span>}
                     <span className="rounded bg-panel-hover px-1.5 text-[11px] text-ink-muted">{s.execution.simulated ? 'paper' : 'live'}</span>
                     <span className="tnum ml-auto text-ink-faint">{when(s.signal.entry_ts)}</span>
@@ -294,7 +298,7 @@ export function SocialPanel() {
             </button>
             <button
               type="button"
-              className="h-7 rounded bg-accent px-3 font-semibold text-[#0b1218] hover:bg-accent-strong disabled:opacity-40"
+              className="h-7 rounded bg-accent px-3 font-semibold text-canvas hover:bg-accent-strong disabled:opacity-40"
               data-testid="social-publish"
               disabled={!canPublish || busy}
               onClick={() =>
@@ -365,7 +369,7 @@ export function SocialPanel() {
             </table>
           </div>
           {selected !== null && (
-            <div data-testid="social-reputation" data-author={selected.author_id} className="tnum flex flex-col gap-1 rounded-md border border-panel-edge p-2.5">
+            <div data-testid="social-reputation" data-author={selected.author_id} className="tnum flex flex-col gap-1 rounded-md bg-panel-raised p-2.5">
               <span className="font-semibold text-ink">{selected.author_name}</span>
               <span>
                 Score {fmt(selected.score, 1)} from raw {fmt(selected.raw, 3)} × confidence {fmt(selected.confidence, 3)} × decay {fmt(selected.decay, 3)}

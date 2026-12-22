@@ -1,7 +1,7 @@
 import type { NormalizedBar, PortfolioPosition } from '@quantterminal/sdk';
 import { describe, expect, it } from 'vitest';
 
-import { baseTicker, customScenario, equalWeight, guessFactor, holdingNames, holdingsFromPositions, parseField, riskInput, type BarSource, type HoldingRow } from './portfolio.ts';
+import { baseTicker, customScenario, equalWeight, guessFactor, holdingNames, holdingsFromPositions, neededInstruments, parseField, riskInput, type BarSource, type HoldingRow } from './portfolio.ts';
 
 const DAY = 86_400_000;
 
@@ -28,7 +28,15 @@ const series: Record<string, NormalizedBar[]> = {
   'SPY@arca': bars('SPY', 'arca', 'EQUITY', [500, 505, 498]),
   'TLT@nasdaq': bars('TLT', 'nasdaq', 'EQUITY', [90, 91, 92]),
 };
-const source: BarSource = { instruments: Object.keys(series).sort(), daily: (i) => series[i] ?? null };
+const source: BarSource = {
+  instruments: Object.keys(series).sort(),
+  daily: (i) => series[i] ?? null,
+  last: (i) => {
+    const bar = series[i]?.at(-1);
+    return bar === undefined ? null : { close: bar.close, assetClass: bar.asset_class };
+  },
+  loading: () => false,
+};
 
 const row = (instrument: string, quantity: number, extra: Partial<HoldingRow> = {}): HoldingRow => ({
   id: instrument,
@@ -88,6 +96,11 @@ describe('risk cockpit inputs', () => {
     ]);
     expect(input.factors?.map((f) => f.name)).toEqual(['SPY', 'BTC']);
     expect(input.factors?.[0]?.ts).toEqual(series['SPY@arca']?.map((b) => b.ts_open));
+  });
+
+  it('names the instruments whose bars the report needs', () => {
+    expect(neededInstruments([row('TLT@nasdaq', 1), row('BTCUSDT@binance', 1)], { SPY: 'SPY@arca', QQQ: null, BTC: 'BTCUSDT@binance' })).toEqual(['BTCUSDT@binance', 'SPY@arca', 'TLT@nasdaq']);
+    expect(neededInstruments([], { SPY: 'SPY@arca' })).toEqual([]);
   });
 
   it('refuses holdings it cannot price', () => {

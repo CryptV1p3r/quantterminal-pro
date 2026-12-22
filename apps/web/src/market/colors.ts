@@ -1,8 +1,8 @@
 /** Diverging red–grey–green scale for percentage changes on heatmaps and seasonals. */
 
-const DOWN = [239, 83, 80] as const;
-const FLAT = [54, 62, 74] as const;
-const UP = [38, 166, 154] as const;
+const DOWN = [238, 93, 108] as const;
+const FLAT = [44, 47, 52] as const;
+const UP = [47, 185, 138] as const;
 
 const mix = (a: readonly number[], b: readonly number[], t: number) =>
   `rgb(${a.map((v, i) => Math.round(v + ((b[i] ?? v) - v) * t)).join(', ')})`;

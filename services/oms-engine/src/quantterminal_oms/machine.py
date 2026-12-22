@@ -17,7 +17,9 @@ all go through the same path, so the invariants hold everywhere:
   working exit quantity never exceeds the position (no accidental reversal);
 * stops only ratchet in the trade's favour, except for an explicit manual move;
 * on venues where open orders lock balance (spot), the stop is kept server-side and the
-  take-profits are cancelled before it fires.
+  take-profits are cancelled before it fires;
+* an order that closes the position (a fired stop, a flatten) is retried until the venue takes
+  it, and an entry fill that arrives after the bracket ended brings the bracket back.
 """
 
 from __future__ import annotations
@@ -60,7 +62,10 @@ from .domain import (
 from .numeric import allocate, same, to_step
 
 MAX_REJECTIONS = 3
-"""A slot whose order the venue rejects this many times is not sent again (alerted instead)."""
+"""A take-profit the venue rejects this many times is not sent again (alerted instead). An order
+that closes the position is, but only after a wait."""
+RETRY_BASE_MS = 1_000
+RETRY_MAX_MS = 60_000
 MAX_ALERTS = 50
 
 
@@ -80,6 +85,8 @@ class Progress(BaseModel):
     initial_stop: float
     entry_filled: float = 0.0
     entry_notional: float = 0.0
+    base_fees: float = 0.0
+    """Fees the venue took out of the coins bought: they were filled but never held."""
     entry_done: bool = False
     entry_triggered: bool = False
     tp_filled: dict[str, float] = Field(default_factory=dict)
@@ -101,6 +108,8 @@ class Progress(BaseModel):
     last_price: float | None = None
     versions: dict[str, int] = Field(default_factory=dict)
     rejections: dict[str, int] = Field(default_factory=dict)
+    retry_at: dict[str, int] = Field(default_factory=dict)
+    """Closing slots the venue keeps rejecting, and when each may be sent again."""
     close_reason: str | None = None
     alerts: list[str] = Field(default_factory=list)
 
@@ -115,7 +124,7 @@ class Progress(BaseModel):
     @property
     def position(self) -> float:
         """Open quantity (positive; the direction is the bracket's side)."""
-        return self.entry_filled - self.exits_filled
+        return self.entry_filled - self.base_fees - self.exits_filled
 
 
 class ManagedBracket(BaseModel):
@@ -228,6 +237,8 @@ def start(b: ManagedBracket, now: int) -> list[Command]:
 def step(b: ManagedBracket, event: Event) -> list[Command]:
     """Applies ``event`` to ``b`` (in place) and returns the venue commands it implies."""
     commands: list[Command] = []
+    p = b.progress
+    p.retry_at = {slot: at for slot, at in p.retry_at.items() if at > event.ts}
     match event:
         case OrderAccepted() | OrderRejected() | OrderFilled() | OrderCancelled():
             _on_order_event(b, event)
@@ -248,6 +259,7 @@ def step(b: ManagedBracket, event: Event) -> list[Command]:
         case TargetMoveRequested():
             _on_move_target(b, event)
     if b.state not in ("CLOSED", "REJECTED") or b.working_orders():
+        _take_over_stop(b)
         commands += _reconcile(b)
     _settle(b, event.ts)
     return commands
@@ -261,6 +273,23 @@ def _alert(b: ManagedBracket, text: str) -> None:
 
 def _sign(b: ManagedBracket) -> int:
     return 1 if b.order.side == "BUY" else -1
+
+
+def _whole_lots(b: ManagedBracket, qty: float) -> float:
+    """``qty`` in whole lots. Fills are whole lots, so this only removes float noise, unless
+    the venue kept a fee out of the coins bought: then the last lot is not all there and
+    selling it would be refused, so the quantity rounds down."""
+    lot = b.spec.lot_size
+    if b.progress.base_fees == 0:
+        return to_step(max(qty, 0.0), lot)
+    return to_step(max(qty, 0.0) + lot * 1e-6, lot, "down")
+
+
+def _open_qty(b: ManagedBracket) -> float:
+    """The part of the position that exit orders can close."""
+    qty = _whole_lots(b, b.progress.position)
+    dust = b.progress.base_fees > 0 and qty < b.spec.smallest_qty
+    return 0.0 if dust else qty
 
 
 def _on_order_event(
@@ -284,7 +313,7 @@ def _on_order_event(
                 return
             current = current.model_copy(update={"status": "REJECTED", "reason": event.reason})
             p.rejections[current.slot] = p.rejections.get(current.slot, 0) + 1
-            _on_rejected(b, current, event.reason)
+            _on_rejected(b, current, event)
         case OrderCancelled():
             if current.status in TERMINAL:
                 return
@@ -296,8 +325,8 @@ def _on_order_event(
     b.orders[current.client_id] = current
 
 
-def _on_rejected(b: ManagedBracket, order: VenueOrder, reason: str) -> None:
-    p = b.progress
+def _on_rejected(b: ManagedBracket, order: VenueOrder, event: OrderRejected) -> None:
+    p, reason = b.progress, event.reason
     if order.role == "ENTRY":
         p.entry_done = True
         if p.entry_filled == 0:
@@ -312,8 +341,17 @@ def _on_rejected(b: ManagedBracket, order: VenueOrder, reason: str) -> None:
         _alert(b, f"native stop rejected ({reason}); stop kept server-side")
         if p.last_price is not None:
             _check_stop(b, p.last_price)
-    else:
+    elif p.rejections[order.slot] < MAX_REJECTIONS:
         _alert(b, f"{order.slot} order rejected: {reason}")
+    else:
+        # Giving up would leave the position open with nothing working on it.
+        doublings = min(p.rejections[order.slot] - MAX_REJECTIONS, 16)
+        p.retry_at[order.slot] = event.ts + min(RETRY_BASE_MS << doublings, RETRY_MAX_MS)
+        _alert(
+            b,
+            f"the venue keeps rejecting the {order.slot} order ({reason}): position unprotected,"
+            " trying again until it is taken",
+        )
 
 
 def _apply_fill(b: ManagedBracket, order: VenueOrder, fill: OrderFilled) -> VenueOrder:
@@ -332,11 +370,17 @@ def _apply_fill(b: ManagedBracket, order: VenueOrder, fill: OrderFilled) -> Venu
     if order.role == "ENTRY":
         p.entry_filled += fill.qty
         p.entry_notional += fill.qty * fill.price
+        p.base_fees += fill.base_fee
         if done:
             p.entry_done = True
         if p.best_price is None:
             p.best_price = fill.price
-        if b.state == "ENTRY_SUBMITTED":
+        if b.state in ("CLOSED", "REJECTED"):
+            # The fill crossed the cancel (or its report came late): the position is real.
+            _alert(b, f"entry filled {fill.qty} after the bracket ended: managing it again")
+            p.close_reason = None
+            _set_state(b, "ENTRY_FILLED")
+        elif b.state == "ENTRY_SUBMITTED":
             _set_state(b, "ENTRY_FILLED")
         return updated
     entry_avg = p.entry_avg
@@ -359,12 +403,23 @@ def _apply_fill(b: ManagedBracket, order: VenueOrder, fill: OrderFilled) -> Venu
 
 def _on_triggered(b: ManagedBracket, event: OrderTriggered) -> None:
     order = b.orders.get(event.client_id)
-    if order is None:
+    if order is None or order.status in TERMINAL:
         return
     if order.role == "STOP":
         b.progress.stop_triggered_at_venue = True
     elif order.role == "ENTRY":
         b.progress.entry_triggered = True
+
+
+def _take_over_stop(b: ManagedBracket) -> None:
+    """The venue's stop triggered and is gone, yet part of the position is open: the venue
+    cancelled it (margin, no liquidity) or the entry filled more meanwhile. A new native stop
+    at that price would be refused, so the rest is closed from here."""
+    p = b.progress
+    ended = (p.stop_triggered_at_venue or p.stop_filled > 0) and b.slot_order("STOP") is None
+    if ended and not p.stop_fired and not p.flattening and _open_qty(b) > 0:
+        _alert(b, f"the venue's stop left {_open_qty(b)} open: closing it from here")
+        p.stop_fired = True
 
 
 def _on_send_failed(b: ManagedBracket, event: SendFailed) -> list[Command]:
@@ -403,7 +458,7 @@ def _on_price(b: ManagedBracket, event: PriceUpdate) -> None:
         and sign * (price - b.order.entry_price) >= 0
     ):
         p.entry_triggered = True
-    if p.entry_filled == 0 or p.position <= b.spec.lot_size / 2:
+    if p.entry_filled == 0 or _open_qty(b) == 0:
         return
     if p.best_price is None or sign * (price - p.best_price) > 0:
         p.best_price = price
@@ -536,7 +591,7 @@ def _stop_is_server_side(b: ManagedBracket) -> bool:
 
 def _check_stop(b: ManagedBracket, price: float) -> None:
     p = b.progress
-    if p.stop_fired or not _stop_is_server_side(b) or p.position <= b.spec.lot_size / 2:
+    if p.stop_fired or not _stop_is_server_side(b) or _open_qty(b) == 0:
         return
     if _sign(b) * (price - b.order.stop_loss_leg.stop_price) <= 0:
         p.stop_fired = True
@@ -556,6 +611,8 @@ def _on_cancel(b: ManagedBracket) -> None:
 
 
 def _on_flatten(b: ManagedBracket) -> None:
+    if b.progress.retry_at.pop("FLATTEN", None) is not None:
+        return  # asked again while the venue keeps refusing: try now
     _require_open(b)
     b.progress.cancel_requested = True
     if b.progress.entry_filled > 0:
@@ -614,7 +671,7 @@ class Want:
 
 def _allocations(b: ManagedBracket) -> list[float]:
     return allocate(
-        b.progress.entry_filled,
+        _whole_lots(b, b.progress.entry_filled - b.progress.base_fees),
         [leg.qty_fraction for leg in b.order.take_profit_legs],
         b.spec.lot_size,
     )
@@ -625,14 +682,12 @@ def _wanted(b: ManagedBracket) -> dict[str, Want]:
     want: dict[str, Want] = {}
     if b.state in ("CLOSED", "REJECTED"):
         return want
-    half_lot = spec.lot_size / 2
     if not p.entry_done and not p.cancel_requested and b.state != "IDLE":
         entry = _entry_want(b)
         if entry is not None:
             want["ENTRY"] = entry
-    # Fills are whole lots, so the open position is too, up to float noise.
-    position = to_step(max(p.position, 0.0), spec.lot_size)
-    if position <= half_lot:
+    position = _open_qty(b)
+    if position == 0:
         return want
     exit_side = opposite(o.side)
     reduce_only = b.caps.reduce_only
@@ -640,7 +695,7 @@ def _wanted(b: ManagedBracket) -> dict[str, Want]:
         exits_working = any(
             order.role != "ENTRY" and order.slot != "FLATTEN" for order in b.working_orders()
         )
-        if not exits_working and p.rejections.get("FLATTEN", 0) < MAX_REJECTIONS:
+        if not exits_working and "FLATTEN" not in p.retry_at:
             want["FLATTEN"] = Want(
                 "FLATTEN", exit_side, "MARKET", position, reduce_only=reduce_only
             )
@@ -649,9 +704,7 @@ def _wanted(b: ManagedBracket) -> dict[str, Want]:
     server_side = _stop_is_server_side(b)
     if p.stop_fired:
         tps_working = any(order.role == "TAKE_PROFIT" for order in b.working_orders())
-        if p.rejections.get("STOP", 0) >= MAX_REJECTIONS:
-            _alert(b, "the venue keeps rejecting the stop's closing order: position unprotected")
-        elif not (b.caps.reserves_balance and tps_working):
+        if "STOP" not in p.retry_at and not (b.caps.reserves_balance and tps_working):
             limit = stop.trigger_type == "LIMIT"
             want["STOP"] = Want(
                 "STOP",
@@ -729,6 +782,11 @@ def _matches(order: VenueOrder, want: Want, spec: InstrumentSpec) -> bool:
 def _new_order(b: ManagedBracket, slot: str, want: Want) -> VenueOrder:
     version = b.progress.versions.get(slot, 0) + 1
     b.progress.versions[slot] = version
+    # An order that is retried for hours must not grow the document (the journal keeps it all).
+    rejected = [o for o in b.orders.values() if o.slot == slot and o.status == "REJECTED"]
+    for old in rejected[:-MAX_REJECTIONS]:
+        if old.filled_qty == 0:
+            del b.orders[old.client_id]
     return VenueOrder(
         client_id=f"{b.order_id}.{slot}.{version}",
         order_id=b.order_id,
@@ -763,7 +821,7 @@ def _reconcile(b: ManagedBracket) -> list[Command]:
                     slot == "STOP"
                     and current.role == "STOP"
                     and b.progress.stop_triggered_at_venue
-                    and b.progress.position > b.spec.lot_size / 2
+                    and _open_qty(b) > 0
                     and not b.progress.flattening
                 ):
                     continue
@@ -810,8 +868,7 @@ def _set_state(b: ManagedBracket, state: str) -> None:
 
 def _settle(b: ManagedBracket, now: int) -> None:
     """Derives the canonical state and leg statuses from the progress, then validates."""
-    p, o, spec = b.progress, b.order, b.spec
-    half_lot = spec.lot_size / 2
+    p, o = b.progress, b.order
     state = o.state_machine_status
     working = b.working_orders()
     if state not in ("CLOSED", "REJECTED"):
@@ -820,10 +877,12 @@ def _settle(b: ManagedBracket, now: int) -> None:
                 state = "CLOSED" if p.close_reason is None else "REJECTED"
                 if p.close_reason is None:
                     p.close_reason = "cancelled before any fill"
-        elif p.position <= half_lot and (p.entry_done or p.cancel_requested) and not working:
+        elif _open_qty(b) == 0 and (p.entry_done or p.cancel_requested) and not working:
             state = "CLOSED"
             if p.close_reason is None:
                 p.close_reason = _close_reason(b)
+            if p.base_fees > 0 and p.position > b.spec.lot_size * 1e-6:
+                _alert(b, f"{p.position:.8g} stays in the account: too little for an order")
         elif state in ("ENTRY_SUBMITTED", "ENTRY_FILLED"):
             state = "BRACKETS_ACTIVE" if _exits_in_place(b) else "ENTRY_FILLED"
     legs = _leg_statuses(b, state)

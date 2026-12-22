@@ -10,8 +10,8 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use super::{
-    Bands, IndicatorError, MaType, PriceSource, Result, VwapAnchor, momentum, overlap, pattern,
-    price, statistic, trend, volatility, volume,
+    Bands, IndicatorError, MaType, PivotKind, PriceSource, Result, Signalled, VwapAnchor, momentum,
+    overlap, pattern, pivots, price, ratings, statistic, trend, volatility, volume,
 };
 use crate::columnar::views::BarColumns;
 
@@ -208,7 +208,16 @@ const SOURCES: &[&str] = &[
     "open", "high", "low", "close", "hl2", "hlc3", "ohlc4", "hlcc4",
 ];
 const MA_TYPES: &[&str] = &["sma", "ema"];
-const ANCHORS: &[&str] = &["day", "week", "month"];
+const ANCHORS: &[&str] = &["day", "week", "month", "quarter", "year"];
+const PIVOT_ANCHORS: &[&str] = &["auto", "day", "week", "month", "quarter", "year"];
+const PIVOT_KINDS: &[&str] = &[
+    "traditional",
+    "fibonacci",
+    "woodie",
+    "classic",
+    "dm",
+    "camarilla",
+];
 
 const fn int(name: &'static str, default: i64, min: i64) -> ParamSpec {
     ParamSpec {
@@ -247,8 +256,18 @@ const HL: &[Input] = &[Input::High, Input::Low];
 const HLC: &[Input] = &[Input::High, Input::Low, Input::Close];
 const HLCV: &[Input] = &[Input::High, Input::Low, Input::Close, Input::Volume];
 const CV: &[Input] = &[Input::Close, Input::Volume];
+const V: &[Input] = &[Input::Volume];
+const OHLCT: &[Input] = &[
+    Input::Open,
+    Input::High,
+    Input::Low,
+    Input::Close,
+    Input::Timestamp,
+];
 const VALUE: &[&str] = &["value"];
 const BANDS: &[&str] = &["upper", "middle", "lower"];
+const SIGNALLED: &[&str] = &["value", "signal"];
+const WITH_HISTOGRAM: &[&str] = &["value", "signal", "histogram"];
 
 #[allow(clippy::too_many_arguments)]
 const fn spec(
@@ -1282,6 +1301,382 @@ static CATALOG: &[IndicatorSpec] = &[
         &["value", "trigger"],
         Def,
     ),
+    // --- More TradingView built-ins ---
+    spec(
+        "median",
+        "Moving Median",
+        Overlap,
+        true,
+        OHLC,
+        &[SOURCE, period(9)],
+        VALUE,
+        Def,
+    ),
+    spec(
+        "ma_ribbon",
+        "Moving Average Ribbon",
+        Overlap,
+        true,
+        OHLC,
+        &[
+            SOURCE,
+            choice("ma_type", "sma", MA_TYPES),
+            int("period_1", 20, 1),
+            int("period_2", 50, 1),
+            int("period_3", 100, 1),
+            int("period_4", 200, 1),
+        ],
+        &["ma_1", "ma_2", "ma_3", "ma_4"],
+        Def,
+    ),
+    spec(
+        "linreg_channel",
+        "Linear Regression Channel",
+        Overlap,
+        true,
+        OHLC,
+        &[
+            SOURCE,
+            int("period", 100, 2),
+            float("deviations", 2.0, 0.0, 1_000.0),
+        ],
+        BANDS,
+        Def,
+    ),
+    spec(
+        "twap",
+        "Time Weighted Average Price",
+        Overlap,
+        true,
+        OHLCT,
+        &[
+            choice("source", "ohlc4", SOURCES),
+            choice("anchor", "day", ANCHORS),
+        ],
+        VALUE,
+        Def,
+    ),
+    spec(
+        "pivot_points",
+        "Pivot Points Standard",
+        Overlap,
+        true,
+        OHLCT,
+        &[
+            choice("kind", "traditional", PIVOT_KINDS),
+            choice("anchor", "auto", PIVOT_ANCHORS),
+        ],
+        &[
+            "pivot", "r1", "r2", "r3", "r4", "r5", "s1", "s2", "s3", "s4", "s5",
+        ],
+        Def,
+    ),
+    spec(
+        "chandelier_exit",
+        "Chandelier Exit",
+        Trend,
+        true,
+        HLC,
+        &[period(22), float("multiplier", 3.0, 0.0, 1_000.0)],
+        &["long", "short"],
+        Def,
+    ),
+    spec(
+        "chande_kroll_stop",
+        "Chande Kroll Stop",
+        Trend,
+        true,
+        HLC,
+        &[
+            int("atr_period", 10, 1),
+            float("multiplier", 1.0, 0.0, 1_000.0),
+            int("stop_period", 9, 1),
+        ],
+        &["long", "short"],
+        Def,
+    ),
+    spec(
+        "volatility_stop",
+        "Volatility Stop",
+        Trend,
+        true,
+        OHLC,
+        &[SOURCE, period(20), MULT],
+        &["value", "direction"],
+        Def,
+    ),
+    spec(
+        "williams_fractals",
+        "Williams Fractals",
+        Trend,
+        true,
+        HL,
+        &[period(2)],
+        &["high", "low"],
+        Def,
+    ),
+    spec(
+        "pivots_high_low",
+        "Pivot Points High Low",
+        Trend,
+        true,
+        HL,
+        &[int("left_bars", 10, 1), int("right_bars", 10, 1)],
+        &["high", "low"],
+        Def,
+    ),
+    spec(
+        "zigzag",
+        "Zig Zag",
+        Trend,
+        true,
+        HL,
+        &[float("deviation", 5.0, 0.0, 100.0)],
+        &["pivot", "pivot_age", "swing", "swing_age"],
+        Def,
+    ),
+    spec(
+        "technical_ratings",
+        "Technical Ratings",
+        Momentum,
+        false,
+        HLCV,
+        &[],
+        &["value", "averages", "oscillators"],
+        Def,
+    ),
+    spec(
+        "dmi",
+        "Directional Movement Index",
+        Momentum,
+        false,
+        HLC,
+        &[period(14)],
+        &["plus_di", "minus_di", "adx"],
+        Talib,
+    ),
+    spec(
+        "accelerator_oscillator",
+        "Accelerator Oscillator",
+        Momentum,
+        false,
+        HL,
+        &[
+            int("fast_period", 5, 1),
+            int("slow_period", 34, 2),
+            int("signal_period", 5, 1),
+        ],
+        VALUE,
+        Def,
+    ),
+    spec(
+        "bull_bear_power",
+        "Bull Bear Power",
+        Momentum,
+        false,
+        HLC,
+        &[period(13)],
+        VALUE,
+        Def,
+    ),
+    spec(
+        "kst",
+        "Know Sure Thing",
+        Momentum,
+        false,
+        OHLC,
+        &[
+            SOURCE,
+            int("roc_period_1", 10, 1),
+            int("roc_period_2", 15, 1),
+            int("roc_period_3", 20, 1),
+            int("roc_period_4", 30, 1),
+            int("sma_period_1", 10, 1),
+            int("sma_period_2", 10, 1),
+            int("sma_period_3", 10, 1),
+            int("sma_period_4", 15, 1),
+            int("signal_period", 9, 1),
+        ],
+        SIGNALLED,
+        Def,
+    ),
+    spec(
+        "stochastic_momentum",
+        "Stochastic Momentum Index",
+        Momentum,
+        false,
+        HLC,
+        &[
+            period(10),
+            int("smoothing", 3, 1),
+            int("signal_period", 3, 1),
+        ],
+        SIGNALLED,
+        Def,
+    ),
+    spec(
+        "smi_ergodic",
+        "SMI Ergodic Oscillator",
+        Momentum,
+        false,
+        OHLC,
+        &[
+            SOURCE,
+            int("long_period", 20, 1),
+            int("short_period", 5, 1),
+            int("signal_period", 5, 1),
+        ],
+        WITH_HISTOGRAM,
+        Def,
+    ),
+    spec(
+        "relative_vigor",
+        "Relative Vigor Index",
+        Momentum,
+        false,
+        OHLC,
+        &[period(10)],
+        SIGNALLED,
+        Def,
+    ),
+    spec(
+        "relative_volatility",
+        "Relative Volatility Index",
+        Volatility,
+        false,
+        OHLC,
+        &[SOURCE, period(10), int("smoothing", 14, 1)],
+        VALUE,
+        Def,
+    ),
+    spec(
+        "rank_correlation",
+        "Rank Correlation Index",
+        Momentum,
+        false,
+        OHLC,
+        &[
+            SOURCE,
+            int("short_period", 10, 2),
+            int("mid_period", 30, 2),
+            int("long_period", 50, 2),
+        ],
+        &["short", "mid", "long"],
+        Def,
+    ),
+    spec(
+        "trend_strength",
+        "Trend Strength Index",
+        Momentum,
+        false,
+        OHLC,
+        &[SOURCE, int("period", 14, 2)],
+        VALUE,
+        Def,
+    ),
+    spec(
+        "woodies_cci",
+        "Woodies CCI",
+        Momentum,
+        false,
+        HLC,
+        &[int("cci_period", 14, 1), int("turbo_period", 6, 1)],
+        &["cci", "turbo"],
+        Def,
+    ),
+    spec(
+        "adr",
+        "Average Day Range",
+        Volatility,
+        false,
+        HL,
+        &[period(14)],
+        VALUE,
+        Def,
+    ),
+    spec(
+        "bbtrend",
+        "BBTrend",
+        Volatility,
+        false,
+        OHLC,
+        &[
+            SOURCE,
+            int("short_period", 20, 1),
+            int("long_period", 50, 1),
+            MULT,
+        ],
+        VALUE,
+        Def,
+    ),
+    spec(
+        "klinger",
+        "Klinger Oscillator",
+        Volume,
+        false,
+        HLCV,
+        &[
+            int("fast_period", 34, 1),
+            int("slow_period", 55, 2),
+            int("signal_period", 13, 1),
+        ],
+        SIGNALLED,
+        Def,
+    ),
+    spec(
+        "pvo",
+        "Percentage Volume Oscillator",
+        Volume,
+        false,
+        V,
+        &[
+            int("fast_period", 12, 1),
+            int("slow_period", 26, 2),
+            int("signal_period", 9, 1),
+        ],
+        WITH_HISTOGRAM,
+        Def,
+    ),
+    spec(
+        "nvi",
+        "Negative Volume Index",
+        Volume,
+        false,
+        CV,
+        &[int("signal_period", 255, 1)],
+        SIGNALLED,
+        Def,
+    ),
+    spec(
+        "pvi",
+        "Positive Volume Index",
+        Volume,
+        false,
+        CV,
+        &[int("signal_period", 255, 1)],
+        SIGNALLED,
+        Def,
+    ),
+    spec(
+        "net_volume",
+        "Net Volume",
+        Volume,
+        false,
+        CV,
+        &[],
+        VALUE,
+        Def,
+    ),
+    spec(
+        "relative_volume",
+        "Relative Volume",
+        Volume,
+        false,
+        V,
+        &[period(20)],
+        VALUE,
+        Def,
+    ),
     // --- Candlestick patterns (TA-Lib) ---
     spec(
         "cdl_engulfing",
@@ -1555,6 +1950,37 @@ fn bands(b: Bands) -> Vec<IndicatorOutput> {
     ]
 }
 
+fn signalled(s: Signalled) -> Vec<IndicatorOutput> {
+    vec![series("value", s.value), series("signal", s.signal)]
+}
+
+/// A line, its signal and the difference of the two as a histogram.
+fn with_histogram(s: Signalled) -> Vec<IndicatorOutput> {
+    let histogram = s
+        .value
+        .iter()
+        .zip(&s.signal)
+        .map(|(v, signal)| v - signal)
+        .collect();
+    vec![
+        series("value", s.value),
+        series("signal", s.signal),
+        series("histogram", histogram),
+    ]
+}
+
+/// Swing points sit on the bar that confirmed them; `back` bars earlier is where they are drawn.
+fn swings(s: pivots::Swings, back: i64) -> Vec<IndicatorOutput> {
+    [("high", s.high), ("low", s.low)]
+        .into_iter()
+        .map(|(name, values)| IndicatorOutput {
+            name,
+            values,
+            offset: -back,
+        })
+        .collect()
+}
+
 /// Computes indicator `id` on `bars` with `params` (a JSON object; absent keys take their
 /// defaults, unknown keys and out-of-range values are errors). Outputs come back in the
 /// order of [`IndicatorSpec::outputs`].
@@ -1568,6 +1994,17 @@ pub fn compute(
     let p = Params::new(spec, params)?;
     let (o, h, l, c, v) = (bars.open, bars.high, bars.low, bars.close, bars.volume);
     let n = || p.int("period");
+    let times = || {
+        bars.ts_open_ms.ok_or_else(|| IndicatorError::MissingInput {
+            indicator: spec.id.to_owned(),
+            input: "ts_open",
+        })
+    };
+    let anchor = || {
+        let name = p.choice("anchor")?;
+        VwapAnchor::parse(name)
+            .ok_or_else(|| IndicatorError::BadParameters(format!("anchor {name}")))
+    };
     Ok(match spec.id {
         "sma" => single(overlap::sma(&p.source(bars)?, n()?)?),
         "ema" => single(overlap::ema(&p.source(bars)?, n()?)?),
@@ -1858,16 +2295,7 @@ pub fn compute(
         )?),
         "pvt" => single(volume::pvt(c, v)?),
         "vwap" => {
-            let ts = bars
-                .ts_open_ms
-                .ok_or_else(|| IndicatorError::MissingInput {
-                    indicator: spec.id.to_owned(),
-                    input: "ts_open",
-                })?;
-            let name = p.choice("anchor")?;
-            let anchor = VwapAnchor::parse(name)
-                .ok_or_else(|| IndicatorError::BadParameters(format!("anchor {name}")))?;
-            let w = volume::vwap(h, l, c, v, ts, anchor, p.float("band_multiplier")?)?;
+            let w = volume::vwap(h, l, c, v, times()?, anchor()?, p.float("band_multiplier")?)?;
             vec![
                 series("upper", w.upper),
                 series("vwap", w.vwap),
@@ -1889,6 +2317,186 @@ pub fn compute(
             let f = momentum::fisher(h, l, n()?)?;
             vec![series("value", f.value), series("trigger", f.trigger)]
         }
+        "median" => single(overlap::median(&p.source(bars)?, n()?)?),
+        "ma_ribbon" => {
+            let periods = [
+                p.int("period_1")?,
+                p.int("period_2")?,
+                p.int("period_3")?,
+                p.int("period_4")?,
+            ];
+            overlap::ma_ribbon(&p.source(bars)?, periods, p.ma_type()?)?
+                .into_iter()
+                .zip(spec.outputs)
+                .map(|(values, name)| series(name, values))
+                .collect()
+        }
+        "linreg_channel" => bands(overlap::linreg_channel(
+            &p.source(bars)?,
+            n()?,
+            p.float("deviations")?,
+        )?),
+        "twap" => single(volume::twap(&p.source(bars)?, times()?, anchor()?)?),
+        "pivot_points" => {
+            let name = p.choice("kind")?;
+            let kind = PivotKind::parse(name)
+                .ok_or_else(|| IndicatorError::BadParameters(format!("kind {name}")))?;
+            let ts = times()?;
+            let anchor = if p.choice("anchor")? == "auto" {
+                pivots::auto_pivot_anchor(ts)
+            } else {
+                anchor()?
+            };
+            let levels = pivots::pivot_points(o, h, l, c, ts, kind, anchor)?;
+            std::iter::once(levels.pivot)
+                .chain(levels.resistance)
+                .chain(levels.support)
+                .zip(spec.outputs)
+                .map(|(values, name)| series(name, values))
+                .collect()
+        }
+        "chandelier_exit" => {
+            let s = trend::chandelier_exit(h, l, c, n()?, p.float("multiplier")?)?;
+            vec![series("long", s.long), series("short", s.short)]
+        }
+        "chande_kroll_stop" => {
+            let s = trend::chande_kroll_stop(
+                h,
+                l,
+                c,
+                p.int("atr_period")?,
+                p.float("multiplier")?,
+                p.int("stop_period")?,
+            )?;
+            vec![series("long", s.long), series("short", s.short)]
+        }
+        "volatility_stop" => {
+            let source = p.source(bars)?;
+            let s = trend::volatility_stop(&source, h, l, c, n()?, p.float("multiplier")?)?;
+            vec![series("value", s.value), series("direction", s.direction)]
+        }
+        "williams_fractals" => swings(pivots::williams_fractals(h, l, n()?)?, p.offset("period")?),
+        "pivots_high_low" => swings(
+            pivots::pivots_high_low(h, l, p.int("left_bars")?, p.int("right_bars")?)?,
+            p.offset("right_bars")?,
+        ),
+        "zigzag" => {
+            let z = pivots::zigzag(h, l, p.float("deviation")?)?;
+            vec![
+                series("pivot", z.pivot),
+                series("pivot_age", z.pivot_age),
+                series("swing", z.swing),
+                series("swing_age", z.swing_age),
+            ]
+        }
+        "technical_ratings" => {
+            let r = ratings::technical_ratings(h, l, c, v)?;
+            vec![
+                series("value", r.value),
+                series("averages", r.averages),
+                series("oscillators", r.oscillators),
+            ]
+        }
+        "dmi" => {
+            let d = momentum::dmi(h, l, c, n()?)?;
+            vec![
+                series("plus_di", d.plus),
+                series("minus_di", d.minus),
+                series("adx", d.adx),
+            ]
+        }
+        "accelerator_oscillator" => single(momentum::accelerator_oscillator(
+            h,
+            l,
+            p.int("fast_period")?,
+            p.int("slow_period")?,
+            p.int("signal_period")?,
+        )?),
+        "bull_bear_power" => single(momentum::bull_bear_power(h, l, c, n()?)?),
+        "kst" => signalled(momentum::kst(
+            &p.source(bars)?,
+            [
+                p.int("roc_period_1")?,
+                p.int("roc_period_2")?,
+                p.int("roc_period_3")?,
+                p.int("roc_period_4")?,
+            ],
+            [
+                p.int("sma_period_1")?,
+                p.int("sma_period_2")?,
+                p.int("sma_period_3")?,
+                p.int("sma_period_4")?,
+            ],
+            p.int("signal_period")?,
+        )?),
+        "stochastic_momentum" => signalled(momentum::stochastic_momentum(
+            h,
+            l,
+            c,
+            n()?,
+            p.int("smoothing")?,
+            p.int("signal_period")?,
+        )?),
+        "smi_ergodic" => with_histogram(momentum::smi_ergodic(
+            &p.source(bars)?,
+            p.int("long_period")?,
+            p.int("short_period")?,
+            p.int("signal_period")?,
+        )?),
+        "relative_vigor" => signalled(momentum::relative_vigor(o, h, l, c, n()?)?),
+        "relative_volatility" => single(momentum::relative_volatility(
+            &p.source(bars)?,
+            n()?,
+            p.int("smoothing")?,
+        )?),
+        "rank_correlation" => {
+            let source = p.source(bars)?;
+            let line = |period| momentum::rank_correlation(&source, p.int(period)?);
+            vec![
+                series("short", line("short_period")?),
+                series("mid", line("mid_period")?),
+                series("long", line("long_period")?),
+            ]
+        }
+        "trend_strength" => single(momentum::trend_strength(&p.source(bars)?, n()?)?),
+        "woodies_cci" => vec![
+            series("cci", momentum::cci(h, l, c, p.int("cci_period")?)?),
+            series("turbo", momentum::cci(h, l, c, p.int("turbo_period")?)?),
+        ],
+        "adr" => single(volatility::average_day_range(h, l, n()?)?),
+        "bbtrend" => single(volatility::bbtrend(
+            &p.source(bars)?,
+            p.int("short_period")?,
+            p.int("long_period")?,
+            p.float("multiplier")?,
+        )?),
+        "klinger" => signalled(volume::klinger(
+            h,
+            l,
+            c,
+            v,
+            p.int("fast_period")?,
+            p.int("slow_period")?,
+            p.int("signal_period")?,
+        )?),
+        "pvo" => with_histogram(volume::pvo(
+            v,
+            p.int("fast_period")?,
+            p.int("slow_period")?,
+            p.int("signal_period")?,
+        )?),
+        "nvi" => signalled(volume::negative_volume_index(
+            c,
+            v,
+            p.int("signal_period")?,
+        )?),
+        "pvi" => signalled(volume::positive_volume_index(
+            c,
+            v,
+            p.int("signal_period")?,
+        )?),
+        "net_volume" => single(volume::net_volume(c, v)?),
+        "relative_volume" => single(volume::relative_volume(v, n()?)?),
         other => return Err(IndicatorError::UnknownIndicator(other.to_owned())),
     })
 }

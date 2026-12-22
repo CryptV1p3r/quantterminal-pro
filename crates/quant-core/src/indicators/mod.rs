@@ -31,8 +31,10 @@ mod kernels;
 pub mod momentum;
 pub mod overlap;
 pub mod pattern;
+pub mod pivots;
 pub mod price;
 pub mod profile;
+pub mod ratings;
 pub mod registry;
 pub mod statistic;
 pub mod trend;
@@ -43,8 +45,10 @@ use std::borrow::Cow;
 
 pub use momentum::*;
 pub use overlap::*;
+pub use pivots::*;
 pub use price::*;
 pub use profile::{VolumeProfile, cumulative_volume_delta, value_area_rows, volume_profile};
+pub use ratings::*;
 pub use registry::{BarInput, IndicatorOutput, IndicatorSpec, catalog, compute};
 pub use statistic::*;
 pub use trend::*;
@@ -282,4 +286,13 @@ pub struct Bands {
     pub middle: Vec<f64>,
     /// Lower band.
     pub lower: Vec<f64>,
+}
+
+/// A line and the average it is read against (KST, SMI, Klinger, volume indices, ...).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Signalled {
+    /// The indicator line.
+    pub value: Vec<f64>,
+    /// Its signal line.
+    pub signal: Vec<f64>,
 }

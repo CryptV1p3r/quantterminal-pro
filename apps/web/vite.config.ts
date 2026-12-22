@@ -67,8 +67,8 @@ const pwa = VitePWA({
     scope: '/',
     display: 'standalone',
     orientation: 'any',
-    background_color: '#0f141a',
-    theme_color: '#0f141a',
+    background_color: '#08090a',
+    theme_color: '#08090a',
     categories: ['finance', 'productivity'],
     icons: [
       { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' },
@@ -78,7 +78,7 @@ const pwa = VitePWA({
   },
   injectManifest: {
     rollupFormat: 'iife',
-    globPatterns: ['**/*.{js,mjs,css,html,wasm,json,png,svg,webmanifest,woff2}'],
+    globPatterns: ['**/*.{js,mjs,css,html,wasm,json,png,svg,webp,txt,webmanifest,woff2}'],
     globIgnores: ['**/*.map', 'pyodide/**'],
     maximumFileSizeToCacheInBytes: 64 * 1024 * 1024,
   },

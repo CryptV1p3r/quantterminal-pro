@@ -5,6 +5,7 @@
  * * `drawings`: every drawing outside multiplayer rooms (flat map keyed by drawing id, with the
  *   pane and instrument), so drawings survive reloads and merge across devices;
  * * `alerts`: the browser's screener alerts (definitions only), merged the same way;
+ * * `layouts`: named chart layouts;
  * * `orders`: paper brackets queued while offline (id → `POST /v1/brackets` body plus
  *   `queued_at`), and `results`, written by the OMS once it has placed (or refused, or expired)
  *   each one.
@@ -89,6 +90,7 @@ export class OfflineWorkspace {
   readonly doc = new Y.Doc();
   readonly drawings: Y.Map<unknown>;
   readonly alerts: Y.Map<unknown>;
+  readonly layouts: Y.Map<unknown>;
   private readonly orderMap: Y.Map<unknown>;
   private readonly resultMap: Y.Map<unknown>;
   private readonly persistence: IndexeddbPersistence;
@@ -104,6 +106,7 @@ export class OfflineWorkspace {
     this.key = key;
     this.drawings = this.doc.getMap('drawings');
     this.alerts = this.doc.getMap('alerts');
+    this.layouts = this.doc.getMap('layouts');
     this.orderMap = this.doc.getMap('orders');
     this.resultMap = this.doc.getMap('results');
     this.persistence = new IndexeddbPersistence(`quantterminal-workspace:${key}`, this.doc);

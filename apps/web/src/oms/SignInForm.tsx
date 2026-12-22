@@ -9,7 +9,7 @@ import { useState } from 'react';
 import { cn } from '../ui/cn.ts';
 import { useOms } from './session.tsx';
 
-const FIELD = 'h-8 w-full rounded-md border border-edge-strong bg-canvas px-2 text-[13px] text-ink placeholder:text-ink-faint focus:border-accent focus:outline-none';
+const FIELD = 'h-8 w-full rounded-md border border-edge-strong bg-canvas px-2 text-[13px] text-ink placeholder:text-ink-faint focus:outline-none';
 
 export function OmsSignInForm({ onSignedIn, className }: { onSignedIn?: () => void; className?: string }) {
   const { session } = useOms();
@@ -65,7 +65,7 @@ export function OmsSignInForm({ onSignedIn, className }: { onSignedIn?: () => vo
         type="submit"
         data-testid="oms-sign-in"
         disabled={busy || url.trim() === '' || token.trim() === ''}
-        className="flex h-8 items-center justify-center gap-2 rounded-md bg-accent text-[13px] font-semibold text-[#0b1218] hover:bg-accent-strong disabled:opacity-40"
+        className="flex h-8 items-center justify-center gap-2 rounded-md bg-accent text-[13px] font-semibold text-canvas hover:bg-accent-strong disabled:opacity-40"
       >
         {busy && <LoaderCircle className="size-3.5 animate-spin" />}
         {busy ? 'Signing in' : 'Sign in'}

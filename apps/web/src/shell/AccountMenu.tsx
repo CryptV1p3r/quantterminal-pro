@@ -86,8 +86,8 @@ export function AccountMenu({ open, onOpenChange, onPalette }: { open: boolean; 
             data-status={session.status}
             aria-label={`OMS: ${label.text}`}
             className={cn(
-              'flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-medium hover:bg-panel-hover aria-expanded:bg-panel-hover',
-              label.tone === 'off' ? 'border-panel-edge text-ink-muted' : 'border-edge-strong text-ink',
+              'flex h-7 items-center gap-1.5 rounded-md px-2 text-[12px] font-medium hover:bg-panel-hover aria-expanded:bg-panel-hover',
+              label.tone === 'off' ? 'text-ink-muted' : 'text-ink',
             )}
           >
             <span className={cn('size-1.5 rounded-full', DOT[label.tone])} />
@@ -135,7 +135,7 @@ export function AccountMenu({ open, onOpenChange, onPalette }: { open: boolean; 
                   <button
                     type="button"
                     data-testid="oms-refresh"
-                    className="flex h-7 flex-1 items-center justify-center gap-1.5 rounded-md border border-panel-edge text-ink hover:bg-panel-hover"
+                    className="flex h-7 flex-1 items-center justify-center gap-1.5 rounded-md bg-panel-raised text-ink hover:bg-panel-hover"
                     onClick={() => void session.refresh()}
                   >
                     <RefreshCw className="size-3.5 text-ink-muted" />
@@ -144,7 +144,7 @@ export function AccountMenu({ open, onOpenChange, onPalette }: { open: boolean; 
                   <button
                     type="button"
                     data-testid="oms-sign-out"
-                    className="flex h-7 flex-1 items-center justify-center gap-1.5 rounded-md border border-panel-edge text-ink hover:bg-panel-hover"
+                    className="flex h-7 flex-1 items-center justify-center gap-1.5 rounded-md bg-panel-raised text-ink hover:bg-panel-hover"
                     onClick={session.signOut}
                   >
                     <LogOut className="size-3.5 text-ink-muted" />

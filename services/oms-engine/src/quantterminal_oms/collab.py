@@ -527,13 +527,19 @@ class Collab:
     def _apply(self, live: LiveDoc, peer: Peer, update: bytes) -> None:
         if peer.readonly:
             return  # a viewer's edits never reach the room
-        before = live.doc.get_state()
+        # What the update changed, as the document reports it. Comparing state vectors would miss
+        # deletions: they add nothing to a state vector, so a drawing someone deleted would stay
+        # on everyone else's chart and come back on the next load.
+        changes: list[bytes] = []
+        subscription = live.doc.observe(lambda event: changes.append(event.update))
         try:
             live.doc.apply_update(update)
         except Exception as error:  # yrs reports malformed updates with several error types
             raise CollabError(f"malformed update: {error}") from None
-        if live.doc.get_state() != before:
-            self._commit(live, update, peer)
+        finally:
+            live.doc.unobserve(subscription)
+        for change in changes:
+            self._commit(live, change, peer)
 
     def _awareness(self, live: LiveDoc, peer: Peer, update: bytes) -> None:
         stamped: list[tuple[int, int, str]] = []

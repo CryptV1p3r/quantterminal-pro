@@ -1,10 +1,10 @@
 //! Momentum oscillators and directional-movement indicators.
 
 use super::kernels::{
-    ema_alpha, ema_from, ema_seeded, max_from, mean, min_from, nan_vec, rolling_apply,
+    ema_alpha, ema_from, ema_seeded, max_from, mean, min_from, nan_vec, pvariance, rolling_apply,
     rolling_extreme, sma_from, true_range_at, wma_from, zip_map,
 };
-use super::{MaType, Result, check_fast_slow, check_inputs, check_period, price};
+use super::{MaType, Result, Signalled, check_fast_slow, check_inputs, check_period, price};
 
 /// Wilder-smoothed average gain and loss of `x`, both starting at index `period`.
 fn gain_loss(x: &[f64], period: usize) -> (Vec<f64>, Vec<f64>) {
@@ -414,13 +414,17 @@ pub fn adxr(high: &[f64], low: &[f64], close: &[f64], period: usize) -> Result<V
 }
 
 /// Commodity Channel Index on the typical price:
-/// `(tp - mean) / (0.015 * mean absolute deviation)`; `0` when the deviation is zero.
+/// `(tp - mean) / (0.015 * mean absolute deviation)`; `0` when the window holds one price.
 /// Warm-up `period - 1`. *TA-Lib `CCI`.*
 pub fn cci(high: &[f64], low: &[f64], close: &[f64], period: usize) -> Result<Vec<f64>> {
     check_period("period", period, 1)?;
     check_inputs(&[("high", high), ("low", low), ("close", close)])?;
     let tp = price::hlc3(high, low, close);
     Ok(rolling_apply(&tp, period, |w| {
+        // The mean of equal prices can miss them by a rounding error, which would read as +-66.7.
+        if w.iter().all(|v| *v == w[0]) {
+            return 0.0;
+        }
         let avg = mean(w);
         let dev = w.iter().map(|v| (v - avg).abs()).sum::<f64>();
         let last = w[w.len() - 1] - avg;
@@ -852,4 +856,258 @@ pub fn fisher(high: &[f64], low: &[f64], period: usize) -> Result<Fisher> {
         prev = f;
     }
     Ok(Fisher { value, trigger })
+}
+
+/// Directional Movement Index: the two directional indicators and their ADX, together.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Dmi {
+    /// `+DI`, see [`plus_di`].
+    pub plus: Vec<f64>,
+    /// `-DI`, see [`minus_di`].
+    pub minus: Vec<f64>,
+    /// ADX, see [`adx`].
+    pub adx: Vec<f64>,
+}
+
+/// Directional Movement Index (Wilder). Warm-up `period` for the directional indicators,
+/// `2 period - 1` for the ADX. *TA-Lib `PLUS_DI`, `MINUS_DI`, `ADX`.*
+pub fn dmi(high: &[f64], low: &[f64], close: &[f64], period: usize) -> Result<Dmi> {
+    let (plus, minus) = hlc_checked(high, low, close, period)?.di(period);
+    Ok(Dmi {
+        plus,
+        minus,
+        adx: adx(high, low, close, period)?,
+    })
+}
+
+/// Accelerator Oscillator (Williams), `AO - SMA(AO, signal)` with
+/// `AO = SMA(hl2, fast) - SMA(hl2, slow)`. Warm-up `slow + signal - 2`.
+pub fn accelerator_oscillator(
+    high: &[f64],
+    low: &[f64],
+    fast: usize,
+    slow: usize,
+    signal: usize,
+) -> Result<Vec<f64>> {
+    check_period("signal_period", signal, 1)?;
+    let ao = awesome_oscillator(high, low, fast, slow)?;
+    let average = sma_from(&ao, signal, slow - 1);
+    Ok(zip_map(&ao, &average, |a, m| a - m))
+}
+
+/// Know Sure Thing (Pring): `sum(k * SMA(ROC(roc_periods[k-1]), sma_periods[k-1]))` for
+/// `k = 1..=4` with ROC in percent, and its SMA signal. Warm-up: the largest
+/// `roc_period + sma_period - 1` of the four; signal `+ signal - 1`.
+pub fn kst(
+    input: &[f64],
+    roc_periods: [usize; 4],
+    sma_periods: [usize; 4],
+    signal: usize,
+) -> Result<Signalled> {
+    const ROC: [&str; 4] = [
+        "roc_period_1",
+        "roc_period_2",
+        "roc_period_3",
+        "roc_period_4",
+    ];
+    const SMA: [&str; 4] = [
+        "sma_period_1",
+        "sma_period_2",
+        "sma_period_3",
+        "sma_period_4",
+    ];
+    check_period("signal_period", signal, 1)?;
+    let mut value = vec![0.0; check_inputs(&[("input", input)])?];
+    let mut start = 0;
+    for k in 0..4 {
+        check_period(ROC[k], roc_periods[k], 1)?;
+        check_period(SMA[k], sma_periods[k], 1)?;
+        let smooth = sma_from(&roc(input, roc_periods[k])?, sma_periods[k], roc_periods[k]);
+        let weight = (k + 1) as f64;
+        value = zip_map(&value, &smooth, |v, s| v + weight * s);
+        start = start.max(roc_periods[k] + sma_periods[k] - 1);
+    }
+    let signal = sma_from(&value, signal, start);
+    Ok(Signalled { value, signal })
+}
+
+/// Stochastic Momentum Index (Blau): the close's distance from the middle of the `period`-bar
+/// range, over that range, both smoothed by an EMA of an EMA of `smoothing` bars, times 200
+/// (`0` when the smoothed range is zero), and its EMA signal.
+/// Warm-up `period + 2 smoothing - 3`; signal `+ signal - 1`.
+pub fn stochastic_momentum(
+    high: &[f64],
+    low: &[f64],
+    close: &[f64],
+    period: usize,
+    smoothing: usize,
+    signal: usize,
+) -> Result<Signalled> {
+    check_period("period", period, 1)?;
+    check_period("smoothing", smoothing, 1)?;
+    check_period("signal_period", signal, 1)?;
+    check_inputs(&[("high", high), ("low", low), ("close", close)])?;
+    let hh = max_from(high, period, 0);
+    let ll = min_from(low, period, 0);
+    let middle = zip_map(&hh, &ll, |h, l| (h + l) / 2.0);
+    let first = period - 1;
+    let smooth = |x: &[f64]| {
+        ema_from(
+            &ema_from(x, smoothing, first),
+            smoothing,
+            first + smoothing - 1,
+        )
+    };
+    let distance = smooth(&zip_map(close, &middle, |c, m| c - m));
+    let range = smooth(&zip_map(&hh, &ll, |h, l| h - l));
+    let value = zip_map(&distance, &range, |d, r| {
+        if r == 0.0 { 0.0 } else { 200.0 * (d / r) }
+    });
+    let signal = ema_from(&value, signal, first + 2 * (smoothing - 1));
+    Ok(Signalled { value, signal })
+}
+
+/// SMI Ergodic (Blau): the true strength index as a ratio in `[-1, 1]` and its EMA signal; the
+/// oscillator is the difference of the two. Warm-up `long + short - 1`, signal `+ signal - 1`.
+pub fn smi_ergodic(input: &[f64], long: usize, short: usize, signal: usize) -> Result<Signalled> {
+    let t = tsi(input, long, short, signal)?;
+    let ratio = |x: Vec<f64>| x.into_iter().map(|v| v / 100.0).collect();
+    Ok(Signalled {
+        value: ratio(t.value),
+        signal: ratio(t.signal),
+    })
+}
+
+/// Four-bar symmetrically weighted average, `(x + 2 x[1] + 2 x[2] + x[3]) / 6`.
+fn swma(x: &[f64]) -> Vec<f64> {
+    rolling_apply(x, 4, |w| (w[0] + 2.0 * w[1] + 2.0 * w[2] + w[3]) / 6.0)
+}
+
+/// Relative Vigor Index (Ehlers): symmetrically weighted `close - open` summed over `period`
+/// bars, over the same sum of `high - low` (`0` when that is zero), and its symmetrically
+/// weighted signal. Warm-up `period + 2`; signal `+ 3`.
+pub fn relative_vigor(
+    open: &[f64],
+    high: &[f64],
+    low: &[f64],
+    close: &[f64],
+    period: usize,
+) -> Result<Signalled> {
+    check_period("period", period, 1)?;
+    check_inputs(&[
+        ("open", open),
+        ("high", high),
+        ("low", low),
+        ("close", close),
+    ])?;
+    let sum = |x: Vec<f64>| rolling_apply(&swma(&x), period, |w| w.iter().sum());
+    let body = sum(zip_map(close, open, |c, o| c - o));
+    let range = sum(zip_map(high, low, |h, l| h - l));
+    let value = zip_map(&body, &range, |b, r| if r == 0.0 { 0.0 } else { b / r });
+    let signal = swma(&value);
+    Ok(Signalled { value, signal })
+}
+
+/// Relative Volatility Index (Dorsey): the RSI of the `period`-bar standard deviation, i.e.
+/// `100 EMA(up) / (EMA(up) + EMA(down))`, where a bar's deviation counts as `up` when the price
+/// rose and as `down` otherwise (`0` when neither moved). Warm-up
+/// `max(period - 1, 1) + smoothing - 1`.
+pub fn relative_volatility(input: &[f64], period: usize, smoothing: usize) -> Result<Vec<f64>> {
+    check_period("period", period, 1)?;
+    check_period("smoothing", smoothing, 1)?;
+    let len = check_inputs(&[("input", input)])?;
+    let dev = rolling_apply(input, period, |w| pvariance(w).sqrt());
+    let start = (period - 1).max(1);
+    let (mut up, mut down) = (nan_vec(len), nan_vec(len));
+    for t in start..len {
+        let rose = input[t] > input[t - 1];
+        up[t] = if rose { dev[t] } else { 0.0 };
+        down[t] = if rose { 0.0 } else { dev[t] };
+    }
+    Ok(zip_map(
+        &ema_from(&up, smoothing, start),
+        &ema_from(&down, smoothing, start),
+        |u, d| {
+            if u + d == 0.0 {
+                0.0
+            } else {
+                100.0 * u / (u + d)
+            }
+        },
+    ))
+}
+
+/// Bull Bear Power (Elder), `(high - EMA) + (low - EMA)` with the EMA of the close.
+/// Warm-up `period - 1`.
+pub fn bull_bear_power(
+    high: &[f64],
+    low: &[f64],
+    close: &[f64],
+    period: usize,
+) -> Result<Vec<f64>> {
+    check_period("period", period, 1)?;
+    check_inputs(&[("high", high), ("low", low), ("close", close)])?;
+    let average = ema_from(close, period, 0);
+    Ok((0..close.len())
+        .map(|t| (high[t] - average[t]) + (low[t] - average[t]))
+        .collect())
+}
+
+/// Rank Correlation Index: Spearman's rank correlation of the price with time over `period`
+/// bars, times 100. Equal prices share the mean of their ranks; a window of one price is `0`.
+/// Warm-up `period - 1`.
+pub fn rank_correlation(input: &[f64], period: usize) -> Result<Vec<f64>> {
+    check_period("period", period, 2)?;
+    check_inputs(&[("input", input)])?;
+    let center = (period as f64 + 1.0) / 2.0;
+    let mut order: Vec<usize> = Vec::with_capacity(period);
+    Ok(rolling_apply(input, period, |w| {
+        order.clear();
+        order.extend(0..w.len());
+        order.sort_by(|&a, &b| w[a].total_cmp(&w[b]));
+        let (mut cross, mut ranks, mut times) = (0.0, 0.0, 0.0);
+        let mut first = 0;
+        while first < order.len() {
+            let tied = order[first..]
+                .iter()
+                .take_while(|&&i| w[i] == w[order[first]])
+                .count();
+            // The mean of the ranks `first + 1 ..= first + tied`.
+            let rank = first as f64 + (tied as f64 + 1.0) / 2.0 - center;
+            for &i in &order[first..first + tied] {
+                let time = i as f64 + 1.0 - center;
+                cross += rank * time;
+                ranks += rank * rank;
+                times += time * time;
+            }
+            first += tied;
+        }
+        if ranks == 0.0 {
+            0.0
+        } else {
+            100.0 * cross / (ranks * times).sqrt()
+        }
+    }))
+}
+
+/// Trend Strength Index: Pearson correlation of the price with the bar number over `period`
+/// bars, `+1` for a straight rise (`0` for a constant price). Warm-up `period - 1`.
+pub fn trend_strength(input: &[f64], period: usize) -> Result<Vec<f64>> {
+    check_period("period", period, 2)?;
+    check_inputs(&[("input", input)])?;
+    let center = (period as f64 - 1.0) / 2.0;
+    let times: f64 = (0..period).map(|i| (i as f64 - center).powi(2)).sum();
+    Ok(rolling_apply(input, period, |w| {
+        let m = mean(w);
+        let (mut cross, mut spread) = (0.0, 0.0);
+        for (i, v) in w.iter().enumerate() {
+            cross += (i as f64 - center) * (v - m);
+            spread += (v - m) * (v - m);
+        }
+        if spread == 0.0 {
+            0.0
+        } else {
+            cross / (times * spread).sqrt()
+        }
+    }))
 }

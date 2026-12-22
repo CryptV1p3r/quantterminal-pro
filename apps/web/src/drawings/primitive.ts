@@ -1,45 +1,29 @@
 /**
  * The drawings layer of a chart pane: a series primitive (on `@tradingview/lwc-toolkit`'s
  * `PluginBase`) that places every drawing from its time and price anchors on each paint, so
- * drawings follow scrolling, zooming and price-scale changes, and paints them on the main pane.
+ * drawings follow scrolling, zooming and price-scale changes, and paints the shapes `shapes.ts`
+ * gives it. Horizontal and vertical lines, and the anchors of the selected drawing, are also
+ * marked on the price and time scales.
  */
 
+import type { NormalizedBar } from '@quantterminal/sdk';
 import { PluginBase } from '@tradingview/lwc-toolkit/plugin-base';
 import { createTextWidthCache } from '@tradingview/lwc-toolkit/text/measure';
-import type { IPrimitivePaneRenderer, IPrimitivePaneView, Logical, PrimitivePaneViewZOrder } from 'lightweight-charts';
+import type { IPrimitivePaneRenderer, IPrimitivePaneView, ISeriesPrimitiveAxisView, Logical, PrimitivePaneViewZOrder } from 'lightweight-charts';
 
-import {
-  dateRangeStats,
-  fibLevels,
-  formatDuration,
-  priceRangeStats,
-  type Anchor,
-  type Drawing,
-  type Placed,
-  type Point,
-  TimeIndex,
-} from './model.ts';
+import { priceFormatter } from '../chart/priceFormat.ts';
+import { alpha, CANVAS_SANS, PALETTE } from '../ui/palette.ts';
+import { dateRangeStats, formatDuration, priceRangeStats, styleOf, type Anchor, type Drawing, type DrawingKind, type LineDash, type Point, type TimeIndex } from './model.ts';
+import { hitTest, placeDrawing, textBox, visibleHandles, type Hit, type PlacedDrawing, type Shape, type ShapeWorld } from './shapes.ts';
 
-const COLOR = '#4fc3f7';
-const SELECTED = '#ffd54f';
-const UP_FILL = 'rgba(38, 166, 154, 0.18)';
-const DOWN_FILL = 'rgba(239, 83, 80, 0.18)';
-const RANGE_FILL = 'rgba(79, 195, 247, 0.14)';
-const ZOOM_FILL = 'rgba(79, 195, 247, 0.10)';
-const FIB_COLORS = ['#787b86', '#f23645', '#ff9800', '#4caf50', '#089981', '#00bcd4', '#787b86'];
-const FAMILY = '"IBM Plex Sans", ui-sans-serif, system-ui, sans-serif';
-const FONT = `11px ${FAMILY}`;
-const NOTE_FONT = `12px ${FAMILY}`;
+const UP_FILL = alpha(PALETTE.up, 0.16);
+const DOWN_FILL = alpha(PALETTE.down, 0.16);
+const ZOOM_FILL = alpha(PALETTE.ink, 0.08);
+const DASHES: Record<LineDash, number[]> = { solid: [], dashed: [6, 5], dotted: [1.5, 3.5] };
 const widths = createTextWidthCache();
 
-function textWidth(font: string, text: string): number {
-  return widths.measure(font, text) ?? text.length * 7;
-}
-
-/** Size of a note's box. */
-export function noteBox(at: Point, text: string): { x: number; y: number; width: number; height: number } {
-  return { x: at.x, y: at.y - 20, width: textWidth(NOTE_FONT, text) + 12, height: 20 };
-}
+const font = (size: number) => `${size}px ${CANVAS_SANS}`;
+export const measureText = (text: string, size: number): number => widths.measure(font(size), text) ?? text.length * size * 0.6;
 
 /** A measurement or zoom span being dragged: nothing is stored. */
 export interface Measure {
@@ -55,15 +39,23 @@ export interface DrawingScene {
   preview: Drawing | null;
   selected: string | null;
   index: TimeIndex | null;
+  bars: readonly NormalizedBar[];
   barTimes: readonly number[];
   priceDecimals: number;
+  /** Labels on the time scale. */
+  formatTime?: (time: number) => string;
+  profile?: ShapeWorld['profile'];
   measure?: Measure | null;
 }
 
 /** The canvas target LWC hands a renderer (from `fancy-canvas`, which the chart bundles). */
 type CanvasRenderingTarget2D = Parameters<IPrimitivePaneRenderer['draw']>[0];
 
-const EMPTY_SCENE: DrawingScene = { drawings: [], preview: null, selected: null, index: null, barTimes: [], priceDecimals: 2 };
+const EMPTY_SCENE: DrawingScene = { drawings: [], preview: null, selected: null, index: null, bars: [], barTimes: [], priceDecimals: 2 };
+
+/** Kinds always marked on a scale, selected or not. */
+const ON_PRICE_SCALE: ReadonlySet<DrawingKind> = new Set(['hline', 'hray', 'crossline']);
+const ON_TIME_SCALE: ReadonlySet<DrawingKind> = new Set(['vline', 'crossline']);
 
 export class DrawingsPrimitive extends PluginBase {
   private scene: DrawingScene = EMPTY_SCENE;
@@ -84,11 +76,50 @@ export class DrawingsPrimitive extends PluginBase {
     return [this.view];
   }
 
+  priceAxisViews(): readonly ISeriesPrimitiveAxisView[] {
+    const format = priceFormatter(this.scene.priceDecimals);
+    return this.marked(ON_PRICE_SCALE, (a) => a.price).map(([price, color, ink]) => ({
+      coordinate: () => this.priceToY(price) ?? -100,
+      text: () => format(price),
+      textColor: () => ink,
+      backColor: () => color,
+    }));
+  }
+
+  timeAxisViews(): readonly ISeriesPrimitiveAxisView[] {
+    const { formatTime } = this.scene;
+    if (formatTime === undefined) return [];
+    return this.marked(ON_TIME_SCALE, (a) => a.time).map(([time, color, ink]) => ({
+      coordinate: () => this.timeToX(time) ?? -1000,
+      text: () => formatTime(time),
+      textColor: () => ink,
+      backColor: () => color,
+    }));
+  }
+
+  /** The values to mark on a scale: those of `kinds`, and every anchor of the selected drawing. */
+  private marked(kinds: ReadonlySet<DrawingKind>, of: (a: Anchor) => number): [number, string, string][] {
+    const { drawings, selected } = this.scene;
+    return drawings.flatMap((drawing) => {
+      const always = kinds.has(drawing.kind);
+      if (drawing.hidden === true || (!always && drawing.id !== selected) || drawing.anchors.length > 12) return [];
+      const values = [...new Set((always ? drawing.anchors.slice(0, 1) : drawing.anchors).map(of))];
+      return values.map((value): [number, string, string] => (always ? [value, styleOf(drawing).color, PALETTE.canvas] : [value, PALETTE.edge, PALETTE.ink]));
+    });
+  }
+
   /** Pixel x of a time, or `null` when the chart has no bars. */
   timeToX(time: number): number | null {
     const logical = this.scene.index?.toLogical(time);
-    if (logical === null || logical === undefined) return null;
-    return this.chart.timeScale().logicalToCoordinate(logical as Logical);
+    return logical === null || logical === undefined ? null : this.xOf(logical);
+  }
+
+  /** Pixel x of a bar index, whole or between two bars. */
+  private xOf(logical: number): number | null {
+    const scale = this.chart.timeScale();
+    const whole = Math.floor(logical);
+    const x = scale.logicalToCoordinate(whole as Logical);
+    return x === null ? null : x + (logical - whole) * scale.options().barSpacing;
   }
 
   priceToY(price: number): number | null {
@@ -104,48 +135,62 @@ export class DrawingsPrimitive extends PluginBase {
     return time === null || time === undefined ? null : { time, price };
   }
 
-  /** Every drawing (and the preview) in pixels, in paint order. */
-  place(): Placed[] {
-    const all = this.scene.preview === null ? this.scene.drawings : [...this.scene.drawings, this.scene.preview];
-    const out: Placed[] = [];
-    for (const drawing of all) {
-      const points: Point[] = [];
-      for (const a of drawing.anchors) {
-        const x = this.timeToX(a.time);
-        const y = this.priceToY(a.price);
-        if (x === null || y === null) break;
-        points.push({ x, y });
-      }
-      if (points.length !== drawing.anchors.length) continue;
-      const placed: Placed = { drawing, points };
-      const [a, b] = drawing.anchors;
-      if (drawing.kind === 'fib' && a !== undefined && b !== undefined) {
-        placed.levels = fibLevels(a, b).map((level) => this.priceToY(level.price) ?? Number.NaN);
-      }
-      const first = points[0];
-      if (drawing.kind === 'note' && first !== undefined) placed.box = noteBox(first, drawing.text ?? '');
-      out.push(placed);
-    }
-    return out;
+  private world(): ShapeWorld {
+    const { bars, barTimes, priceDecimals, profile } = this.scene;
+    const { width, height } = this.chart.paneSize(0);
+    const range = this.chart.timeScale().getVisibleLogicalRange();
+    const price = priceFormatter(priceDecimals);
+    return {
+      width,
+      height,
+      x: (time) => this.timeToX(time) ?? Number.NaN,
+      xAt: (index) => this.xOf(index) ?? Number.NaN,
+      y: (value) => this.priceToY(value) ?? Number.NaN,
+      price,
+      measure: measureText,
+      bars,
+      barTimes,
+      visible: range === null ? [0, -1] : [Math.floor(range.from) - 1, Math.ceil(range.to) + 1],
+      profile: profile ?? null,
+    };
   }
 
-  private format(price: number): string {
-    return price.toFixed(this.scene.priceDecimals);
+  /** Every shown drawing (and the preview) in pixels, in paint order. */
+  place(): PlacedDrawing[] {
+    if (this.scene.index === null) return [];
+    const world = this.world();
+    const all = this.scene.preview === null ? this.scene.drawings : [...this.scene.drawings, this.scene.preview];
+    return all.flatMap((drawing) => (drawing.hidden === true ? [] : (placeDrawing(drawing, world) ?? [])));
+  }
+
+  /** The drawing under a pixel position. */
+  hit(p: Point): Hit | null {
+    return hitTest(this.place(), p, this.scene.selected, measureText);
+  }
+
+  /** The box of a drawing's text, where its editor opens. */
+  textAt(id: string): Point | null {
+    const shape = this.place()
+      .find((d) => d.drawing.id === id)
+      ?.shapes.findLast((s) => s.type === 'text' && s.silent !== true);
+    return shape?.type === 'text' ? textBox(shape, measureText) : null;
   }
 
   private draw(target: CanvasRenderingTarget2D): void {
     target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
       ctx.save();
-      ctx.font = FONT;
-      ctx.lineWidth = 1.5;
       for (const placed of this.place()) {
-        const selected = placed.drawing.id === this.scene.selected;
-        this.paint(ctx, placed, mediaSize.width, mediaSize.height, selected);
-        if (selected || placed.drawing === this.scene.preview) {
-          ctx.fillStyle = SELECTED;
-          // A brush stroke shows its two ends; other drawings a handle per anchor.
-          const handles = placed.drawing.kind === 'brush' ? [placed.points[0], placed.points.at(-1)] : placed.points;
-          for (const p of handles) if (p !== undefined) ctx.fillRect(p.x - 4, p.y - 4, 8, 8);
+        for (const shape of placed.shapes) paintShape(ctx, shape);
+        if (placed.drawing.id !== this.scene.selected && placed.drawing !== this.scene.preview) continue;
+        ctx.setLineDash([]);
+        for (const p of visibleHandles(placed)) {
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, 4.5, 0, Math.PI * 2);
+          ctx.fillStyle = PALETTE.panel;
+          ctx.fill();
+          ctx.strokeStyle = PALETTE.ink;
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
         }
       }
       if (this.scene.measure) this.paintMeasure(ctx, this.scene.measure, mediaSize.height);
@@ -160,10 +205,11 @@ export class DrawingsPrimitive extends PluginBase {
     if (ax === null || bx === null) return;
     const left = Math.min(ax, bx);
     const w = Math.abs(bx - ax);
+    ctx.lineWidth = 1.5;
     if (measure.kind === 'zoom') {
       ctx.fillStyle = ZOOM_FILL;
       ctx.fillRect(left, 0, w, height);
-      ctx.strokeStyle = COLOR;
+      ctx.strokeStyle = PALETTE.mark;
       ctx.setLineDash([4, 3]);
       ctx.strokeRect(left, 0, w, height);
       ctx.setLineDash([]);
@@ -177,157 +223,103 @@ export class DrawingsPrimitive extends PluginBase {
     const price = priceRangeStats(measure.a, measure.b);
     const span = dateRangeStats(measure.a, measure.b, this.scene.barTimes);
     const up = price.change >= 0;
+    const color = up ? PALETTE.up : PALETTE.down;
     ctx.fillStyle = up ? UP_FILL : DOWN_FILL;
     ctx.fillRect(left, top, w, h);
-    ctx.strokeStyle = up ? '#26a69a' : '#ef5350';
+    ctx.strokeStyle = color;
     ctx.setLineDash([]);
     ctx.beginPath();
     ctx.moveTo(ax, ay);
     ctx.lineTo(bx, by);
     ctx.stroke();
     const sign = up ? '+' : '';
-    const lines = [
-      `${sign}${this.format(price.change)} (${sign}${(price.percent * 100).toFixed(2)}%)`,
-      `${span.bars} bars, ${formatDuration(span.ms)}`,
-    ];
-    const boxW = Math.max(...lines.map((l) => textWidth(FONT, l))) + 16;
-    const boxX = left + w / 2 - boxW / 2;
-    const boxY = up ? top - 44 : top + h + 6;
-    ctx.fillStyle = up ? 'rgba(38, 166, 154, 0.92)' : 'rgba(239, 83, 80, 0.92)';
-    ctx.fillRect(boxX, boxY, boxW, 38);
-    ctx.fillStyle = '#ffffff';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    lines.forEach((line, i) => ctx.fillText(line, boxX + boxW / 2, boxY + 11 + i * 16));
+    const format = priceFormatter(this.scene.priceDecimals);
+    paintShape(ctx, {
+      type: 'text',
+      x: left + w / 2,
+      y: up ? top - 26 : top + h + 26,
+      text: `${sign}${format(price.change)} (${sign}${(price.percent * 100).toFixed(2)}%)\n${span.bars} bars, ${formatDuration(span.ms)}`,
+      color: PALETTE.canvas,
+      size: 11,
+      align: 'center',
+      base: 'middle',
+      box: color,
+    });
   }
+}
 
-  private label(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, color: string): void {
-    const w = textWidth(FONT, text) + 8;
-    ctx.fillStyle = 'rgba(15, 15, 15, 0.88)';
-    ctx.fillRect(x - w / 2, y - 9, w, 18);
-    ctx.fillStyle = color;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(text, x, y);
-  }
-
-  private paint(ctx: CanvasRenderingContext2D, placed: Placed, width: number, height: number, selected: boolean): void {
-    const { drawing, points } = placed;
-    const [a, b] = points;
-    if (a === undefined) return;
-    const stroke = selected ? SELECTED : COLOR;
-    ctx.strokeStyle = stroke;
-    ctx.setLineDash([]);
-    switch (drawing.kind) {
-      case 'trendline': {
-        if (b === undefined) return;
-        ctx.beginPath();
-        ctx.moveTo(a.x, a.y);
-        ctx.lineTo(b.x, b.y);
+/** Paints one shape. */
+function paintShape(ctx: CanvasRenderingContext2D, shape: Shape): void {
+  if (shape.type === 'text') {
+    const box = textBox(shape, measureText);
+    if (shape.box !== undefined) {
+      ctx.fillStyle = shape.box;
+      ctx.beginPath();
+      ctx.roundRect(box.x, box.y, box.width, box.height, 3);
+      ctx.fill();
+      if (shape.border !== undefined) {
+        ctx.strokeStyle = shape.border;
+        ctx.lineWidth = 1;
+        ctx.setLineDash([]);
         ctx.stroke();
-        return;
-      }
-      case 'hline': {
-        ctx.beginPath();
-        ctx.moveTo(0, a.y);
-        ctx.lineTo(width, a.y);
-        ctx.stroke();
-        const price = drawing.anchors[0]?.price ?? 0;
-        const text = this.format(price);
-        this.label(ctx, text, width - textWidth(FONT, text) / 2 - 10, a.y, stroke);
-        return;
-      }
-      case 'vline': {
-        ctx.beginPath();
-        ctx.moveTo(a.x, 0);
-        ctx.lineTo(a.x, height);
-        ctx.stroke();
-        return;
-      }
-      case 'fib': {
-        const [first, second] = drawing.anchors;
-        if (b === undefined || first === undefined || second === undefined) return;
-        const left = Math.min(a.x, b.x);
-        const right = Math.max(a.x, b.x);
-        const levels = fibLevels(first, second);
-        const ys = placed.levels ?? [];
-        levels.forEach((level, i) => {
-          const y = ys[i];
-          const next = ys[i + 1];
-          if (y === undefined || Number.isNaN(y)) return;
-          const color = FIB_COLORS[i] ?? COLOR;
-          if (next !== undefined && !Number.isNaN(next)) {
-            ctx.globalAlpha = 0.08;
-            ctx.fillStyle = color;
-            ctx.fillRect(left, Math.min(y, next), right - left, Math.abs(next - y));
-            ctx.globalAlpha = 1;
-          }
-          ctx.strokeStyle = selected ? SELECTED : color;
-          ctx.beginPath();
-          ctx.moveTo(left, y);
-          ctx.lineTo(right, y);
-          ctx.stroke();
-          ctx.fillStyle = color;
-          ctx.textAlign = 'left';
-          ctx.textBaseline = 'bottom';
-          ctx.fillText(`${level.ratio} (${this.format(level.price)})`, left + 4, y - 2);
-        });
-        ctx.strokeStyle = stroke;
-        ctx.setLineDash([4, 4]);
-        ctx.beginPath();
-        ctx.moveTo(a.x, a.y);
-        ctx.lineTo(b.x, b.y);
-        ctx.stroke();
-        return;
-      }
-      case 'price_range':
-      case 'date_range': {
-        const [first, second] = drawing.anchors;
-        if (b === undefined || first === undefined || second === undefined) return;
-        const x = Math.min(a.x, b.x);
-        const y = Math.min(a.y, b.y);
-        const w = Math.abs(b.x - a.x);
-        const h = Math.abs(b.y - a.y);
-        let text: string;
-        if (drawing.kind === 'price_range') {
-          const stats = priceRangeStats(first, second);
-          ctx.fillStyle = stats.change >= 0 ? UP_FILL : DOWN_FILL;
-          const sign = stats.change >= 0 ? '+' : '';
-          text = `${sign}${this.format(stats.change)} (${sign}${(stats.percent * 100).toFixed(2)}%)`;
-        } else {
-          const stats = dateRangeStats(first, second, this.scene.barTimes);
-          ctx.fillStyle = RANGE_FILL;
-          text = `${stats.bars} bars, ${formatDuration(stats.ms)}`;
-        }
-        ctx.fillRect(x, y, w, h);
-        ctx.strokeRect(x, y, w, h);
-        this.label(ctx, text, x + w / 2, Math.max(y - 12, 10), stroke);
-        return;
-      }
-      case 'brush': {
-        ctx.lineJoin = 'round';
-        ctx.lineCap = 'round';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(a.x, a.y);
-        for (const p of points.slice(1)) ctx.lineTo(p.x, p.y);
-        ctx.stroke();
-        ctx.lineWidth = 1.5;
-        return;
-      }
-      case 'note': {
-        const box = placed.box ?? noteBox(a, drawing.text ?? '');
-        ctx.fillStyle = 'rgba(30, 34, 45, 0.94)';
-        ctx.fillRect(box.x, box.y, box.width, box.height);
-        ctx.strokeRect(box.x, box.y, box.width, box.height);
-        ctx.font = NOTE_FONT;
-        ctx.fillStyle = '#e3e5ea';
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(drawing.text ?? '', box.x + 6, box.y + box.height / 2);
-        ctx.font = FONT;
-        return;
       }
     }
+    ctx.font = font(shape.size);
+    ctx.fillStyle = shape.color;
+    ctx.textAlign = shape.align;
+    ctx.textBaseline = 'middle';
+    const lines = shape.text.split('\n');
+    const step = shape.size * 1.35;
+    const first = box.y + box.height / 2 - ((lines.length - 1) * step) / 2;
+    lines.forEach((line, i) => ctx.fillText(line, shape.x, first + i * step + 0.5));
+    return;
   }
+  if (shape.type === 'ellipse') {
+    ctx.beginPath();
+    ctx.ellipse(shape.x, shape.y, shape.rx, shape.ry, 0, 0, Math.PI * 2);
+    ctx.fillStyle = shape.fill;
+    ctx.fill();
+    stroke(ctx, shape.color, shape.width, shape.dash);
+    return;
+  }
+  const { points } = shape;
+  const [first] = points;
+  if (first === undefined) return;
+  ctx.beginPath();
+  ctx.moveTo(first.x, first.y);
+  for (const p of points.slice(1)) ctx.lineTo(p.x, p.y);
+  if (shape.type === 'polygon') {
+    ctx.closePath();
+    if (shape.fill !== null) {
+      ctx.fillStyle = shape.fill;
+      ctx.fill();
+    }
+    if (shape.color !== undefined) stroke(ctx, shape.color, shape.width ?? 1, shape.dash ?? 'solid');
+    return;
+  }
+  stroke(ctx, shape.color, shape.width, shape.dash ?? 'solid');
+  const [before, tip] = points.slice(-2);
+  if (shape.arrow === true && before !== undefined && tip !== undefined) arrowHead(ctx, before, tip, shape.color, shape.width);
+}
+
+function stroke(ctx: CanvasRenderingContext2D, color: string, width: number, dash: LineDash): void {
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = dash === 'solid' ? 'round' : 'butt';
+  ctx.setLineDash(DASHES[dash].map((x) => x * Math.max(1, width * 0.75)));
+  ctx.stroke();
+  ctx.setLineDash([]);
+}
+
+function arrowHead(ctx: CanvasRenderingContext2D, from: Point, tip: Point, color: string, width: number): void {
+  if (Math.hypot(tip.x - from.x, tip.y - from.y) < 4) return;
+  const angle = Math.atan2(tip.y - from.y, tip.x - from.x);
+  const size = 6 + width * 2;
+  ctx.beginPath();
+  for (const side of [-1, 1]) {
+    ctx.moveTo(tip.x - size * Math.cos(angle + side * 0.5), tip.y - size * Math.sin(angle + side * 0.5));
+    ctx.lineTo(tip.x, tip.y);
+  }
+  stroke(ctx, color, width, 'solid');
 }

@@ -170,7 +170,7 @@ export function TrackRecords({ ctx }: { ctx: MarketContext }) {
         {records.map(({ view, ok }) => {
           const m = view.record.metrics;
           return (
-            <div key={view.record_id} data-testid="track-record" data-record={view.record_id} data-verified={ok} className="rounded border border-panel-edge p-1.5">
+            <div key={view.record_id} data-testid="track-record" data-record={view.record_id} data-verified={ok} className="rounded-md bg-panel-raised p-1.5">
               <div className="flex flex-wrap gap-2">
                 <span className="font-semibold">{view.user_name}</span>
                 <span>

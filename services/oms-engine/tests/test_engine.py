@@ -5,6 +5,7 @@ from live bars, and user requests."""
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,7 @@ import pytest
 from helpers import bracket_order
 
 from quantterminal import NormalizedBar, indicators
+from quantterminal_oms import machine
 from quantterminal_oms.domain import (
     AtrTrail,
     BracketPolicy,
@@ -22,10 +24,11 @@ from quantterminal_oms.domain import (
     FlattenRequested,
     InstrumentSpec,
     OrderFilled,
+    OrderRejected,
     StopMoveRequested,
     VenueOrder,
 )
-from quantterminal_oms.engine import Engine, RetryPolicy
+from quantterminal_oms.engine import LATE_FILL_MS, Engine, RetryPolicy
 from quantterminal_oms.machine import InvalidRequestError, ManagedBracket
 from quantterminal_oms.store import Store, UnknownBracketError
 from quantterminal_oms.venues.base import (
@@ -95,6 +98,9 @@ class Flaky(Venue):
         self.fail_before = 0
         self.fail_after = 0
         self.fail_lookups = 0
+        self.fail_subscribes = 0
+        self.refuse: dict[str, int] = {}
+        """How many orders of a role the venue rejects."""
         self.places = 0
         self.lookups = 0
         self.gate = asyncio.Event()
@@ -116,6 +122,13 @@ class Flaky(Venue):
         if self.fail_before:
             self.fail_before -= 1
             raise VenueUnavailableError("connect timeout")
+        if self.refuse.get(order.role):
+            self.refuse[order.role] -= 1
+            return [
+                OrderRejected(
+                    ts=self.inner._clock(), client_id=order.client_id, reason="insufficient balance"
+                )
+            ]
         events = await self.inner.place(order)
         if self.fail_after:
             self.fail_after -= 1
@@ -136,6 +149,9 @@ class Flaky(Venue):
         return await self.inner.lookup(order)
 
     async def subscribe(self, symbol: str) -> None:
+        if self.fail_subscribes:
+            self.fail_subscribes -= 1
+            raise VenueUnavailableError("venue down")
         await self.inner.subscribe(symbol)
 
     async def positions(self, account_id: str) -> list[Any]:
@@ -496,4 +512,176 @@ async def test_audit_catches_a_fill_the_stream_dropped(tmp_path: Path) -> None:
             break
     await settle(engine, paper)
     assert engine.get("b1").state == "BRACKETS_ACTIVE"
+    await engine.stop()
+
+
+async def until(engine: Engine, order_id: str, state: str) -> ManagedBracket:
+    for _ in range(200):
+        await asyncio.sleep(0.01)
+        if engine.get(order_id).state == state:
+            break
+    b = engine.get(order_id)
+    assert b.state == state, b.progress
+    return b
+
+
+async def cancelled_with_a_missed_fill(
+    tmp_path: Path, clock: Clock, confirm_s: float | None
+) -> tuple[Engine, PaperVenue]:
+    """An engine whose bracket was cancelled while the stream was down and 0.4 had filled."""
+    paper = paper_venue(clock, tmp_path)
+    market = Market(paper, clock)
+    engine = Engine(
+        Store(tmp_path / "oms.sqlite"),
+        {"paper": paper},
+        clock=clock,
+        retry=FAST,
+        audit_s=0.02,
+        confirm_s=confirm_s,
+    )
+    await engine.start()
+    await market.quote(99.5, 100.5)
+    await engine.submit(bracket_order(), BracketPolicy())
+    await settle(engine, paper)
+    sink, paper._sink = paper._sink, None
+    await market.trade(100.0, size=0.4)
+    await engine.request(CancelRequested(ts=clock(), order_id="b1"))
+    await engine.idle()
+    paper._sink = sink
+    return engine, paper
+
+
+async def test_a_cancelled_entry_is_checked_for_missed_fills(tmp_path: Path) -> None:
+    clock = Clock()
+    engine, paper = await cancelled_with_a_missed_fill(tmp_path, clock, 0.05)
+    assert engine.get("b1").state == "CLOSED"
+    b = await until(engine, "b1", "BRACKETS_ACTIVE")
+    assert b.progress.position == pytest.approx(0.4)
+    stop = await at_paper(paper, b, "STOP")
+    assert stop.status == "OPEN"
+    assert stop.qty == pytest.approx(0.4)
+    await engine.stop()
+
+
+async def test_a_late_fill_report_reopens_the_bracket_unless_it_is_old(tmp_path: Path) -> None:
+    clock = Clock()
+    engine, paper = await cancelled_with_a_missed_fill(tmp_path, clock, None)
+    snapshot = await paper.lookup(engine.get("b1").orders["b1.ENTRY.1"])
+    assert snapshot is not None
+    [fill] = snapshot.fills
+    old = fill.model_copy(update={"trade_id": "old", "ts": clock.now - LATE_FILL_MS - 1_000})
+    await engine._on_venue_event("paper", old)
+    assert engine.get("b1").state == "CLOSED"  # replayed history: nobody knows what came after
+    await engine._on_venue_event("paper", fill)
+    await settle(engine, paper)
+    assert engine.get("b1").state == "BRACKETS_ACTIVE"
+    assert [b.order_id for b in engine.active()] == ["b1"]
+    await engine._on_venue_event("paper", fill)
+    assert engine.get("b1").progress.position == pytest.approx(0.4)
+    await engine.stop()
+
+
+async def test_the_outbox_survives_a_database_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = Clock()
+    paper = paper_venue(clock, tmp_path)
+    market = Market(paper, clock)
+    engine = await running(tmp_path, paper, clock)
+    await market.quote(99.5, 100.5)
+    commit = engine.store.commit
+    failures = 1
+
+    def flaky_commit(b: ManagedBracket, event: Event, commands: Any) -> None:
+        nonlocal failures
+        if failures and event.kind == "accepted":
+            failures -= 1
+            raise sqlite3.OperationalError("database is locked")
+        commit(b, event, commands)
+
+    monkeypatch.setattr(engine.store, "commit", flaky_commit)
+    await engine.submit(bracket_order(), BracketPolicy())
+    await settle(engine, paper)
+    assert failures == 0
+    await market.trade(100.0)
+    await settle(engine, paper)
+    b = engine.get("b1")
+    assert b.state == "BRACKETS_ACTIVE"
+    assert (await at_paper(paper, b, "STOP")).status == "OPEN"
+    await engine.stop()
+
+
+async def test_a_refused_flatten_is_sent_again_without_any_price(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(machine, "RETRY_BASE_MS", 20)
+    clock = Clock()
+    paper = paper_venue(clock, tmp_path)
+    flaky = Flaky(paper)
+    flaky.refuse["FLATTEN"] = machine.MAX_REJECTIONS + 2
+    market = Market(paper, clock)
+    engine = await running(tmp_path, flaky, clock)
+    await market.quote(99.5, 100.5)
+    await engine.submit(bracket_order(), BracketPolicy())
+    await settle(engine, paper)
+    await market.trade(100.0)
+    await settle(engine, paper)
+    await engine.request(FlattenRequested(ts=clock(), order_id="b1"))
+    b = await until(engine, "b1", "CLOSED")
+    assert b.progress.close_reason == "flattened"
+    assert flaky.refuse["FLATTEN"] == 0
+    assert any("keeps rejecting the FLATTEN order" in alert for alert in b.progress.alerts)
+    [position] = await engine.positions("acct")
+    assert position.net_qty == 0.0
+    await engine.stop()
+
+
+async def test_prices_are_subscribed_once_the_venue_is_back(tmp_path: Path) -> None:
+    clock = Clock()
+    paper = paper_venue(clock, tmp_path, spot=True)  # the stop lives here: it needs prices
+    flaky = Flaky(paper)
+    flaky.fail_subscribes = 3
+    engine = await running(tmp_path, flaky, clock)
+    await Market(paper, clock).quote(99.5, 100.5)
+    b = await engine.submit(bracket_order(), BracketPolicy())  # the entry went out: no error
+    assert b.state == "ENTRY_SUBMITTED"
+    for _ in range(200):
+        await asyncio.sleep(0.01)
+        if engine._subscribed:
+            break
+    assert engine._subscribed == {("paper", "BTC-USDT")}
+    assert flaky.fail_subscribes == 0
+    await engine.stop()
+
+
+async def test_one_failing_bracket_does_not_hide_the_price_from_the_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = Clock()
+    paper = paper_venue(clock, tmp_path, spot=True)
+    market = Market(paper, clock)
+    engine = await running(tmp_path, paper, clock)
+    await market.quote(99.5, 100.5)
+    await engine.submit(bracket_order(), BracketPolicy())
+    await engine.submit(bracket_order(order_id="b2", oco_group_id="g2"), BracketPolicy())
+    await settle(engine, paper)
+    await market.trade(100.0)
+    await settle(engine, paper)
+    commit = engine.store.commit
+
+    def broken_commit(b: ManagedBracket, event: Event, commands: Any) -> None:
+        if b.order_id == "b1" and event.kind == "price":
+            raise sqlite3.OperationalError("disk I/O error")
+        commit(b, event, commands)
+
+    monkeypatch.setattr(engine.store, "commit", broken_commit)
+    await market.quote(94.0, 94.5)
+    await market.trade(94.5)
+    await settle(engine, paper)
+    assert engine.get("b2").progress.close_reason == "stopped out"
+    assert engine.get("b1").state == "BRACKETS_ACTIVE"  # stored state is intact, retried next price
+    monkeypatch.undo()
+    await market.trade(94.5)
+    await settle(engine, paper)
+    assert engine.get("b1").progress.close_reason == "stopped out"
     await engine.stop()

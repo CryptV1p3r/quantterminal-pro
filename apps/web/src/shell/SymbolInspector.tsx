@@ -2,10 +2,14 @@ import type { NormalizedBar } from '@quantterminal/sdk';
 import { Star } from 'lucide-react';
 import { useContext, useEffect, useState } from 'react';
 
+import { PairMark } from '../coins/PairMark.tsx';
+import { compactNumber } from '../chart/compactNumber.ts';
+import { venueLabel } from '../live/markets.ts';
 import { formatPct, formatUsd, marketTitle } from '../live/browse.ts';
 import { cn } from '../ui/cn.ts';
-import { DAY_MS, dayRange, formatChange, formatChangePct, formatQuote, performance, PERFORMANCE_PERIODS, QuoteContext, spanRange, toneOf, useQuote } from './quotes.ts';
-import { SymbolMark, useDescription } from './Watchlist.tsx';
+import { DAY_MS, formatChange, formatChangePct, formatQuote, formatSpread, performance, PERFORMANCE_PERIODS, QuoteContext, spanRange, toneOf, useQuote } from './quotes.ts';
+import { Technicals } from './Technicals.tsx';
+import { useDescription } from './Watchlist.tsx';
 
 const YEAR_MS = 365 * DAY_MS;
 
@@ -13,6 +17,8 @@ interface SymbolInspectorProps {
   instrument: string | null;
   /** Daily bars, for the 52-week range, when the lake has them. */
   daily: readonly NormalizedBar[] | null;
+  /** The bars of the chart it is on, for the technical rating. */
+  chart: readonly NormalizedBar[] | null;
   /** Best bid and ask of the instrument's live book, when it streams one. */
   best: (() => { bid: number | null; ask: number | null }) | null;
   streaming: boolean;
@@ -22,10 +28,10 @@ interface SymbolInspectorProps {
 
 /**
  * The selected symbol: last price and 24 h change, best bid and ask, the day's range and the
- * 52-week range as bars with the price marked, performance over 1W to 1Y, and key figures (24 h volume; funding, open
+ * 52-week range as bars with the price marked, performance over 1W to 1Y, the technical rating on the chart's timeframe, and key figures (24 h volume; funding, open
  * interest and leverage for perps; what the lake holds).
  */
-export function SymbolInspector({ instrument, daily, best, streaming, starred, onStar }: SymbolInspectorProps) {
+export function SymbolInspector({ instrument, daily, chart, best, streaming, starred, onStar }: SymbolInspectorProps) {
   const quote = useQuote(instrument);
   const source = useContext(QuoteContext);
   const description = useDescription(instrument ?? '');
@@ -46,7 +52,7 @@ export function SymbolInspector({ instrument, daily, best, streaming, starred, o
 
   if (instrument === null) {
     return (
-      <section data-testid="symbol-inspector" className="shrink-0 border-t border-panel-edge px-3 py-4 text-[12px] text-ink-muted">
+      <section data-testid="symbol-inspector" className="shrink-0 border-t border-panel-edge px-3.5 py-4 text-[12px] text-ink-muted">
         Pick a symbol to see its quote.
       </section>
     );
@@ -54,26 +60,25 @@ export function SymbolInspector({ instrument, daily, best, streaming, starred, o
   const [symbol = '', venue = ''] = instrument.split('@');
   const bars = source.barsOf(instrument);
   const market = source.marketOf(instrument);
-  const newest = bars?.at(-1) ?? null;
-  const day = bars === null ? null : dayRange(bars, newest);
+  const summary = source.summaryOf(instrument);
+  const day = summary?.day ?? null;
   const yearSource = daily ?? bars;
   const year = yearSource === null ? null : spanRange(yearSource, YEAR_MS);
   const fullYear = year !== null && year.coveredMs >= YEAR_MS - 7 * DAY_MS;
   const price = quote.price;
-  const dayVolume = bars === null || newest === null ? null : bars.filter((b) => b.ts_open > newest.ts_open - DAY_MS).reduce((sum, b) => sum + b.quote_volume, 0);
   const spread = book !== null && book.bid !== null && book.ask !== null ? book.ask - book.bid : null;
   const alias = market === null ? null : marketTitle(market);
   const perf = yearSource === null ? null : performance(yearSource, price);
   const hasPerf = perf !== null && PERFORMANCE_PERIODS.some((p) => perf[p] !== null);
 
   return (
-    <section data-testid="symbol-inspector" data-instrument={instrument} className="shrink-0 border-t border-panel-edge px-3 pt-3 pb-3">
-      <div className="flex items-center gap-2">
-        <SymbolMark symbol={symbol} size="size-6" />
+    <section data-testid="symbol-inspector" data-instrument={instrument} className="shrink-0 border-t border-panel-edge px-3.5 pt-3.5 pb-3.5">
+      <div className="flex items-center gap-2.5">
+        <PairMark instrument={instrument} size={30} />
         <div className="min-w-0 flex-1 leading-tight">
           <div className="flex items-baseline gap-1.5">
             <span className="truncate text-[15px] font-semibold text-ink">{symbol}</span>
-            <span className="text-[11px] text-ink-faint">{venue}</span>
+            {!description.includes(venueLabel(venue)) && <span className="text-[11px] text-ink-faint">{venueLabel(venue)}</span>}
           </div>
           <div className="truncate text-[11.5px] text-ink-muted" title={alias?.note}>
             {description}
@@ -95,7 +100,7 @@ export function SymbolInspector({ instrument, daily, best, streaming, starred, o
       </div>
 
       <div className="mt-3 flex items-baseline gap-2">
-        <span data-testid="inspector-price" className="tnum text-[26px] leading-none font-semibold tracking-tight text-ink">
+        <span data-testid="inspector-price" className="tnum text-[28px] leading-none font-medium tracking-tight text-ink">
           {formatQuote(price)}
         </span>
         <span className={cn('tnum text-[13px] font-medium', toneOf(quote.change))}>
@@ -104,19 +109,19 @@ export function SymbolInspector({ instrument, daily, best, streaming, starred, o
       </div>
       <div className="mt-1 flex items-center gap-1.5 text-[11px] text-ink-faint">
         <span className={cn('size-1.5 rounded-full', streaming ? 'bg-up' : 'bg-ink-faint')} />
-        {streaming ? 'Streaming' : newest === null ? 'No bars loaded' : `Last bar ${new Date(newest.ts_open).toISOString().slice(0, 16).replace('T', ' ')} UTC`}
+        {streaming ? 'Streaming' : summary === null ? 'No bars loaded' : `Last bar ${new Date(summary.lastMs).toISOString().slice(0, 16).replace('T', ' ')} UTC`}
         <span className="ml-auto">24 h change</span>
       </div>
 
       {book !== null && (
         <div data-testid="inspector-book" className="tnum mt-3 grid grid-cols-[1fr_auto_1fr] items-center gap-1.5 text-[12px]">
-          <span className="rounded bg-down/12 px-2 py-1 text-down">
-            <span className="text-[10.5px] text-down/70">Bid </span>
+          <span className="text-up">
+            <span className="text-[11px] text-ink-faint">Bid </span>
             {formatQuote(book.bid)}
           </span>
-          <span className="text-[11px] text-ink-faint">{spread === null ? '' : formatQuote(spread)}</span>
-          <span className="rounded bg-up/12 px-2 py-1 text-right text-up">
-            <span className="text-[10.5px] text-up/70">Ask </span>
+          <span className="text-[11px] text-ink-faint">{spread === null ? '' : formatSpread(spread)}</span>
+          <span className="text-right text-down">
+            <span className="text-[11px] text-ink-faint">Ask </span>
             {formatQuote(book.ask)}
           </span>
         </div>
@@ -146,8 +151,8 @@ export function SymbolInspector({ instrument, daily, best, streaming, starred, o
                   data-period={period}
                   data-value={v ?? ''}
                   className={cn(
-                    'flex flex-col items-center rounded py-1 leading-tight',
-                    v === null ? 'bg-panel-raised text-ink-faint' : v > 0 ? 'bg-up/10 text-up' : v < 0 ? 'bg-down/10 text-down' : 'bg-panel-raised text-ink-muted',
+                    'flex flex-col items-center rounded-md bg-panel-raised py-1.5 leading-tight',
+                    v === null ? 'text-ink-faint' : v > 0 ? 'text-up' : v < 0 ? 'text-down' : 'text-ink-muted',
                   )}
                 >
                   <span className="text-[12px] font-medium">{v === null ? '—' : formatChangePct(v * 100)}</span>
@@ -159,13 +164,15 @@ export function SymbolInspector({ instrument, daily, best, streaming, starred, o
         </div>
       )}
 
+      {chart?.[0] !== undefined && <Technicals bars={chart} timeframe={chart[0].timeframe} />}
+
       <dl className="tnum mt-3 grid grid-cols-2 gap-x-4 text-[12px]">
-        <Stat label="Volume 24 h" value={market?.volumeUsd != null ? formatUsd(market.volumeUsd) : dayVolume !== null && dayVolume > 0 ? formatQuote(dayVolume, 0) : '—'} />
+        <Stat label="Volume 24h" value={market?.volumeUsd != null ? formatUsd(market.volumeUsd) : day !== null && day.traded > 0 ? compactNumber(day.traded) : '—'} />
         {market?.funding != null && <Stat label="Funding / h" value={formatPct(market.funding * 100, 4)} />}
         {market?.openInterestUsd != null && <Stat label="Open interest" value={formatUsd(market.openInterestUsd)} />}
         {market?.maxLeverage != null && <Stat label="Max leverage" value={`${market.maxLeverage}×`} />}
-        <Stat label="Bars loaded" value={bars === null ? '—' : bars.length.toLocaleString('en-US')} />
-        <Stat label="Interval" value={newest?.timeframe ?? '—'} />
+        <Stat label="Bars" value={summary === null ? '—' : summary.bars.toLocaleString('en-US')} />
+        <Stat label="Interval" value={summary?.timeframe ?? '—'} />
       </dl>
     </section>
   );
@@ -173,9 +180,11 @@ export function SymbolInspector({ instrument, daily, best, streaming, starred, o
 
 function Stat({ label, value }: { label: string; value: string }) {
   return (
-    <div className="flex items-baseline justify-between gap-2 border-b border-panel-edge/80 py-1.5">
-      <dt className="text-ink-faint">{label}</dt>
-      <dd className="text-ink">{value}</dd>
+    <div className="flex items-baseline justify-between gap-2 py-1">
+      <dt className="whitespace-nowrap text-ink-faint">{label}</dt>
+      <dd className="truncate text-ink" title={value}>
+        {value}
+      </dd>
     </div>
   );
 }

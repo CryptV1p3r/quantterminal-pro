@@ -6,7 +6,7 @@
 import { useEffect, useRef, useState } from 'react';
 
 import type { Me } from '../collab/api.ts';
-import { DrawingSync } from '../collab/drawingSync.ts';
+import { DrawingSync, extrasOf } from '../collab/drawingSync.ts';
 import type { Drawing } from '../drawings/model.ts';
 import type { OmsConnection } from '../screener/omsAlerts.ts';
 import type { WorkspaceAction } from '../workspace/state.ts';
@@ -69,7 +69,7 @@ export function useOfflineWorkspace(args: {
           anchors: s.anchors,
           instrument: s.chart,
           paneId: s.pane ?? 'p0',
-          ...(s.text === undefined ? {} : { text: s.text }),
+          ...extrasOf(s),
         }),
         apply: (change) => dispatch({ type: 'merge-drawings', upsert: change.upsert, remove: change.remove }),
         writable: () => true,

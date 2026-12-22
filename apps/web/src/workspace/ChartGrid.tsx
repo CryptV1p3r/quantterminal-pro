@@ -7,6 +7,8 @@ interface ChartGridProps {
   cols: readonly number[];
   rows: readonly number[];
   active: number;
+  /** Shows only the active chart; the others stay behind it, so they come back as they were. */
+  maximized: boolean;
   renderPane: (index: number) => ReactNode;
   onResize: (axis: 'cols' | 'rows', index: number, delta: number) => void;
 }
@@ -20,8 +22,10 @@ function offset(tracks: readonly number[], index: number): number {
  * The split-pane grid: panes placed on the layout's tracks, with a splitter on every boundary
  * between tracks that resizes the two tracks beside it.
  */
-export function ChartGrid({ layout, cols, rows, active, renderPane, onResize }: ChartGridProps) {
+export function ChartGrid({ layout, cols, rows, active, maximized, renderPane, onResize }: ChartGridProps) {
   const gridRef = useRef<HTMLDivElement>(null);
+  const single = layout.cells.length === 1;
+  const alone = maximized && !single;
 
   function startDrag(axis: 'cols' | 'rows', index: number, event: React.PointerEvent<HTMLDivElement>) {
     const grid = gridRef.current;
@@ -53,7 +57,8 @@ export function ChartGrid({ layout, cols, rows, active, renderPane, onResize }: 
       data-testid="chart-grid"
       data-layout={layout.id}
       data-pane-count={layout.cells.length}
-      className="relative grid h-full w-full gap-px bg-panel-edge"
+      data-maximized={alone}
+      className="relative grid h-full w-full gap-1.5"
       style={{ gridTemplateColumns: template(cols), gridTemplateRows: template(rows) }}
     >
       {layout.cells.map((cell, i) => (
@@ -62,36 +67,33 @@ export function ChartGrid({ layout, cols, rows, active, renderPane, onResize }: 
           key={`pane-${i}`}
           data-testid="grid-cell"
           data-active={i === active}
-          className={`relative min-h-0 min-w-0 bg-panel ${i === active && layout.cells.length > 1 ? 'outline outline-1 -outline-offset-1 outline-accent/70' : ''}`}
-          style={{
-            gridColumn: `${cell.col + 1} / span ${cell.colSpan}`,
-            gridRow: `${cell.row + 1} / span ${cell.rowSpan}`,
-          }}
+          className={`min-h-0 min-w-0 overflow-hidden rounded-xl bg-panel ${alone && i === active ? 'absolute inset-0 z-30' : 'relative'} ${i === active && !single && !alone ? 'ring-1 ring-ink-faint' : ''}`}
+          style={alone && i === active ? undefined : { gridColumn: `${cell.col + 1} / span ${cell.colSpan}`, gridRow: `${cell.row + 1} / span ${cell.rowSpan}` }}
         >
           {renderPane(i)}
         </div>
       ))}
-      {boundaries(cols, 100).flatMap((at, i) =>
+      {!alone && boundaries(cols, 100).flatMap((at, i) =>
         splitterSegments(layout, 'cols', i).map(([from, to]) => (
           <div
             key={`col-${i}-${from}`}
             data-testid="splitter-col"
             role="separator"
             aria-orientation="vertical"
-            className="absolute z-20 w-1.5 -translate-x-1/2 cursor-col-resize hover:bg-accent/40"
+            className="absolute z-20 w-1.5 -translate-x-1/2 cursor-col-resize rounded-full hover:bg-edge-strong"
             style={{ left: `${at}%`, top: `${offset(rows, from)}%`, height: `${offset(rows, to) - offset(rows, from)}%` }}
             onPointerDown={(e) => startDrag('cols', i, e)}
           />
         )),
       )}
-      {boundaries(rows, 100).flatMap((at, i) =>
+      {!alone && boundaries(rows, 100).flatMap((at, i) =>
         splitterSegments(layout, 'rows', i).map(([from, to]) => (
           <div
             key={`row-${i}-${from}`}
             data-testid="splitter-row"
             role="separator"
             aria-orientation="horizontal"
-            className="absolute z-20 h-1.5 -translate-y-1/2 cursor-row-resize hover:bg-accent/40"
+            className="absolute z-20 h-1.5 -translate-y-1/2 cursor-row-resize rounded-full hover:bg-edge-strong"
             style={{ top: `${at}%`, left: `${offset(cols, from)}%`, width: `${offset(cols, to) - offset(cols, from)}%` }}
             onPointerDown={(e) => startDrag('rows', i, e)}
           />

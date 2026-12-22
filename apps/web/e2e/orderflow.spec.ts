@@ -65,6 +65,7 @@ test('footprint candles, imbalances, stacked zones, CVD and the DOM ladder from 
   expect(Number(await chart.getAttribute('data-cells'))).toBeGreaterThan(15);
 
   // The second reference case: 15-second bars, two ticks per row, horizontal 2.5:1 imbalances.
+  await page.getByTestId('orderflow-settings').click();
   await page.getByTestId('orderflow-timeframe').selectOption('15000');
   await page.getByTestId('orderflow-row-ticks').fill('2');
   await page.getByTestId('orderflow-imbalance').selectOption('horizontal');
