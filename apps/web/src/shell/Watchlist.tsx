@@ -25,8 +25,8 @@ export function describe(source: QuoteSource, instrument: string): string {
     if (alias !== null) return alias.title;
     return market.venue === 'hyperliquid' ? `${market.base} perpetual${market.dex === null ? '' : `, ${market.dex} dex`}` : `${market.base} / ${market.quote}`;
   }
-  const bar = source.barsOf(instrument)?.[0];
-  if (bar !== undefined) return `${ASSET_LABELS[bar.asset_class] ?? bar.asset_class}, ${venue}`;
+  const assetClass = source.summaryOf(instrument)?.assetClass;
+  if (assetClass !== undefined) return `${ASSET_LABELS[assetClass] ?? assetClass}, ${venue}`;
   if (venue === 'hyperliquid') return `${symbol} perpetual`;
   return venue;
 }
@@ -49,7 +49,7 @@ export function SymbolMark({ symbol, size = 'size-5' }: { symbol: string; size?:
 
 interface WatchlistProps {
   favorites: readonly string[];
-  /** Loaded instruments that are not in the watchlist. */
+  /** Instruments of the lake that are not in the watchlist. */
   lake: readonly string[];
   active: string | null;
   onPick: (instrument: string) => void;

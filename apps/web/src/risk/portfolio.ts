@@ -26,11 +26,15 @@ export interface HoldingRow {
   convexity: number | null;
 }
 
-/** What the panel needs from the loaded data. */
+/** What the panel needs from the data. */
 export interface BarSource {
   instruments: readonly string[];
-  /** Daily bars of `instrument` (native or resampled), `null` when it has none. */
+  /** Daily bars of `instrument` (native or resampled), `null` when it has none or they are still being read. */
   daily(instrument: string): readonly NormalizedBar[] | null;
+  /** The newest daily close, known without reading the bars; `null` when `instrument` has no daily bars. */
+  last(instrument: string): { close: number; assetClass: string } | null;
+  /** Whether the daily bars of `instrument` are being read from the lake. */
+  loading(instrument: string): boolean;
 }
 
 /** The ticker an instrument tracks: `BTCUSDT@binance` -> BTC, `SPY@arca` -> SPY. */
@@ -110,14 +114,20 @@ export function rowId(): string {
   return `h${nextId}`;
 }
 
+/** The instruments whose bars the report needs: the holdings and the mapped factors. */
+export function neededInstruments(rows: readonly HoldingRow[], factors: Partial<Record<FactorName, string | null>>): string[] {
+  if (rows.length === 0) return [];
+  const mapped = FACTORS.flatMap((f) => factors[f] ?? []);
+  return [...new Set([...rows.map((r) => r.instrument), ...mapped])].sort();
+}
+
 /** A holding row for `instrument`, its class taken from its bars. */
 export function holdingRow(instrument: string, quantity: number, source: BarSource): HoldingRow {
-  const bars = source.daily(instrument);
   return {
     id: rowId(),
     instrument,
     quantity,
-    assetClass: bars?.[bars.length - 1]?.asset_class ?? 'EQUITY',
+    assetClass: source.last(instrument)?.assetClass ?? 'EQUITY',
     price: null,
     duration: null,
     convexity: null,
@@ -132,9 +142,8 @@ export function equalWeight(source: BarSource, factors: Partial<Record<FactorNam
   const benchmarks = new Set([factors.SPY, factors.QQQ].filter((v): v is string => v !== null && v !== undefined));
   const rows: HoldingRow[] = [];
   for (const instrument of source.instruments) {
-    const bars = source.daily(instrument);
-    const last = bars?.[bars.length - 1];
-    if (last === undefined || last.close === 0 || benchmarks.has(instrument)) continue;
+    const last = source.last(instrument);
+    if (last === null || last.close === 0 || benchmarks.has(instrument)) continue;
     rows.push(holdingRow(instrument, Number((notional / Math.abs(last.close)).toPrecision(6)), source));
   }
   return rows;

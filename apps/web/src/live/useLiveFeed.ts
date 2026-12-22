@@ -247,7 +247,7 @@ export function useLiveFeed({ enabled, wants, tapeMarket, recordBook, lake, pers
         if (seeded.current.has(key)) continue;
         seeded.current.add(key);
         opened
-          .fetch('NormalizedBar', { symbols: [w.symbol], venues: [w.venue], where: 'timeframe = ?', params: [tf] })
+          .fetchBars(w.symbol, w.venue, tf)
           .then((bars) => {
             if (bars.length > 0) {
               store.seed(key, bars);
@@ -255,7 +255,10 @@ export function useLiveFeed({ enabled, wants, tapeMarket, recordBook, lake, pers
               stitchHole(key);
             }
           })
-          .catch((e: unknown) => setError(`lake: ${message(e)}`));
+          .catch((e: unknown) => {
+            seeded.current.delete(key); // read again when the charts change
+            setError(`lake: ${message(e)}`);
+          });
       }
     }
   }, [wantsKey, enabled, store, publish, lake]);

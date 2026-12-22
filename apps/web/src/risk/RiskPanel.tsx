@@ -23,6 +23,7 @@ import {
   guessFactor,
   holdingRow,
   holdingsFromPositions,
+  neededInstruments,
   parseField,
   riskInput,
   type BarSource,
@@ -33,6 +34,8 @@ import {
 interface RiskPanelProps {
   coreReady: boolean;
   source: BarSource;
+  /** Tells the app whose daily bars the report needs, so it reads them from the lake. */
+  onNeed: (instruments: readonly string[]) => void;
   /** Shows an instrument in the active pane. */
   onSelect: (instrument: string) => void;
 }
@@ -476,7 +479,7 @@ function StressRow({ s, open, onToggle }: { s: ScenarioResult; open: boolean; on
   );
 }
 
-export function RiskPanel({ coreReady, source, onSelect }: RiskPanelProps) {
+export function RiskPanel({ coreReady, source, onNeed, onSelect }: RiskPanelProps) {
   const oms = useOms().session.connection;
   const omsReady = useOmsReady();
   const instruments = source.instruments;
@@ -505,8 +508,12 @@ export function RiskPanel({ coreReady, source, onSelect }: RiskPanelProps) {
 
   const scenarios = useMemo(() => [...builtins.filter((s) => active.has(s.id)), ...custom], [builtins, active, custom]);
 
+  const needed = useMemo(() => neededInstruments(rows, factorMap), [rows, factorMap]);
+  useEffect(() => onNeed(needed), [onNeed, needed]);
+  const loading = needed.some((i) => source.loading(i));
+
   const computed = useMemo((): { report: RiskReport; ms: number } | { error: string } | null => {
-    if (!coreReady || rows.length === 0) return null;
+    if (!coreReady || rows.length === 0 || loading) return null;
     try {
       const data = riskInput(rows, factorMap, source);
       const started = performance.now();
@@ -515,7 +522,7 @@ export function RiskPanel({ coreReady, source, onSelect }: RiskPanelProps) {
     } catch (e) {
       return { error: message(e) };
     }
-  }, [coreReady, rows, factorMap, source, settings, scenarios]);
+  }, [coreReady, rows, factorMap, source, loading, settings, scenarios]);
   const report = computed !== null && 'report' in computed ? computed.report : null;
 
   const update = (id: string, patch: Partial<HoldingRow>) => setRows((rs) => rs.map((r) => (r.id === id ? { ...r, ...patch } : r)));
@@ -739,6 +746,11 @@ export function RiskPanel({ coreReady, source, onSelect }: RiskPanelProps) {
 
       <main className="flex min-h-0 flex-col gap-2 overflow-auto">
         {!coreReady && <div className="text-ink-muted">Loading the risk engine…</div>}
+        {coreReady && loading && (
+          <div data-testid="risk-loading-bars" className="text-ink-muted">
+            Loading daily bars…
+          </div>
+        )}
         {computed !== null && 'error' in computed && (
           <div data-testid="risk-error" className="rounded border border-down/60 bg-down/10 p-2 text-down">
             {computed.error}

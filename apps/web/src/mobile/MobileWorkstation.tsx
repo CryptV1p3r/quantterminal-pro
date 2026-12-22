@@ -2,7 +2,8 @@
  * The touch-first workstation for phones and small tablets. It runs the same Rust/WASM core
  * and browser lake as the desktop layout:
  *
- * * **Charts**: a swipeable deck of full-width charts (one per loaded series, scroll-snapped),
+ * * **Charts**: a swipeable deck of full-width charts (one per series, scroll-snapped; the card
+ *   on screen and its neighbours read their bars from the lake),
  *   with Rust/WASM indicators toggled by chips and the workspace's drawings. A swipe on a card's
  *   title strip (or a tap on the dots) changes card; on the chart itself a drag pans and a
  *   pinch zooms, as on any chart;
@@ -18,7 +19,7 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 
 import { pushSupported, subscribeToPush } from '../alerts/smartAlerts.ts';
 import { ChartPane, type ChartIndicator } from '../chart/ChartPane.tsx';
-import type { BarSeries } from '../data/loadBars.ts';
+import { isStored, type CatalogSeries } from '../data/lakeSeries.ts';
 import type { Drawing } from '../drawings/model.ts';
 import { toBarArrays } from '../indicators/series.ts';
 import { OmsSignInForm } from '../oms/SignInForm.tsx';
@@ -31,10 +32,13 @@ import { LineChart } from '../ui/charts.tsx';
 import { formatNumber, formatPercent } from '../ui/format.ts';
 import { input } from '../ui/panelStyles.ts';
 import { BrandMark } from '../shell/icons.tsx';
+import { instrumentOf, summaryOf } from '../workspace/catalog.ts';
 import { CodeEditor } from './CodeEditor.tsx';
 
 interface MobileWorkstationProps {
-  series: readonly BarSeries[];
+  series: readonly CatalogSeries[];
+  /** Tells the app which series' bars the deck shows, so it reads them from the lake. */
+  onNeed: (keys: readonly string[]) => void;
   catalog: readonly IndicatorSpec[] | null;
   indicatorsFor: (bars: readonly NormalizedBar[], ids: readonly string[]) => ChartIndicator[];
   drawings: readonly Drawing[];
@@ -50,12 +54,16 @@ const CHIPS = ['ema', 'sma', 'bbands', 'rsi', 'macd', 'vwap', 'atr'];
 const MAX_CARDS = 16;
 const big = 'min-h-10 rounded-lg border border-panel-edge px-3 text-sm active:bg-panel-edge disabled:opacity-40';
 
-export function MobileWorkstation({ series, catalog, indicatorsFor, drawings, onFile, status, offline }: MobileWorkstationProps) {
+export function MobileWorkstation({ series, onNeed, catalog, indicatorsFor, drawings, onFile, status, offline }: MobileWorkstationProps) {
   const [tab, setTab] = useState<Tab>('charts');
   const [card, setCard] = useState(0);
   const [chips, setChips] = useState<string[]>(['ema']);
   const deck = useRef<HTMLDivElement>(null);
   const cards = series.slice(0, MAX_CARDS);
+  const isNear = (i: number) => Math.abs(i - card) <= 1; // only nearby cards keep a live chart
+  const near = cards.filter((_, i) => isNear(i)).map((s) => s.key);
+  const nearKey = JSON.stringify(near);
+  useEffect(() => onNeed(JSON.parse(nearKey) as string[]), [onNeed, nearKey]);
   const current = cards[Math.min(card, cards.length - 1)];
   const known = useMemo(() => new Set((catalog ?? []).map((s) => s.id)), [catalog]);
   const chipIds = CHIPS.filter((id) => known.has(id));
@@ -106,20 +114,23 @@ export function MobileWorkstation({ series, catalog, indicatorsFor, drawings, on
                 style={{ scrollbarWidth: 'none', overscrollBehaviorX: 'contain' }}
               >
                 {cards.map((s, i) => {
-                  const first = s.bars[0];
-                  const last = s.bars.at(-1);
-                  const instrument = first === undefined ? null : `${first.symbol}@${first.venue}`;
-                  const change = first !== undefined && last !== undefined && first.open !== 0 ? last.close / first.open - 1 : null;
-                  const near = Math.abs(i - card) <= 1; // only nearby cards keep a live chart
+                  const summary = summaryOf(s);
+                  const instrument = summary === null ? null : instrumentOf(summary);
+                  const change = summary !== null && summary.firstOpen !== 0 ? summary.lastClose / summary.firstOpen - 1 : null;
                   return (
                     <section key={s.key} data-testid="mobile-card" data-key={s.key} className="flex h-full w-full shrink-0 snap-center snap-always flex-col">
                       <div data-testid="mobile-card-header" className="flex min-h-11 items-center gap-2 px-3">
                         <span className="font-semibold">{s.key}</span>
-                        <span className="tabular-nums">{formatNumber(last?.close, 2)}</span>
+                        <span className="tabular-nums">{formatNumber(summary?.lastClose, 2)}</span>
                         <span className={`text-xs ${change !== null && change < 0 ? 'text-down' : 'text-up'}`}>{formatPercent(change, 2, true)}</span>
                       </div>
                       <div className="min-h-0 flex-1">
-                        {near && (
+                        {isNear(i) && s.bars === null && (
+                          <div data-testid="mobile-loading" className="flex h-full items-center justify-center p-6 text-center text-sm text-ink-muted">
+                            {isStored(s) && s.error !== null ? `The saved bars could not be read: ${s.error}` : 'Loading bars…'}
+                          </div>
+                        )}
+                        {isNear(i) && s.bars !== null && (
                           <ChartPane
                             paneId={`m${i}`}
                             instrument={instrument}

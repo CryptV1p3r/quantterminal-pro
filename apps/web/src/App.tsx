@@ -11,13 +11,14 @@ import {
 } from '@quantterminal/sdk';
 import { liveIntervals, supportsInterval, type LiveMarketInfo, type LiveVenue, type LiveWant } from '@quantterminal/sdk/live';
 import { BellRing } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ChangeEvent, type ReactNode } from 'react';
 
 import { ChartPane, type ChartIndicator, type ChartMarker, type ChartPriceLine, type CompareSeries, type NewDrawing, type RangeRequest } from './chart/ChartPane.tsx';
 import type { LegendStatus } from './chart/ChartLegend.tsx';
 import type { BrowserLake } from './data/browserLake.ts';
 import { downloadFile } from './data/download.ts';
-import { groupSeries, loadBars, type BarSeries, type LoadResult } from './data/loadBars.ts';
+import { lakeSeriesOf, type CatalogSeries, type LakeSeries, type StoredSeries } from './data/lakeSeries.ts';
+import { loadBars, type LoadResult } from './data/loadBars.ts';
 import { DRAWING_KINDS, DRAWING_LABELS, TOOL_LABELS, type ChartTool, type Drawing } from './drawings/model.ts';
 import { toBarArrays } from './indicators/series.ts';
 import { eventMarkers } from './market/calendar.ts';
@@ -145,6 +146,9 @@ function loadTimeZone(): string {
   }
 }
 
+const NO_STORED: readonly StoredSeries[] = [];
+const noStored = () => NO_STORED;
+const neverChanges = () => () => undefined;
 const NO_COMPARE: readonly CompareSeries[] = [];
 const NO_STRINGS: readonly string[] = [];
 const NO_SPECS: readonly IndicatorSpec[] = [];
@@ -271,8 +275,7 @@ function loadSessionSetup(): SessionSetup {
 }
 
 /** Safe file name for a series export, e.g. `ESZ6_cme_1m.csv.gz`. */
-function exportName(series: BarSeries, sdkFileName: string): string {
-  const bar = series.bars[0] as NormalizedBar;
+function exportName(bar: NormalizedBar, sdkFileName: string): string {
   const stem = [bar.symbol, bar.venue, bar.timeframe].map((part) => part.replace(/[^A-Za-z0-9._-]+/g, '_')).join('_');
   return `${stem}${sdkFileName.slice(sdkFileName.indexOf('.'))}`;
 }
@@ -286,7 +289,11 @@ function exportName(series: BarSeries, sdkFileName: string): string {
  */
 
 export function App() {
-  const [result, setResult] = useState<LoadResult>(EMPTY);
+  // The charts show the lake's series, or those of the JSON file opened last.
+  const [stored, setStored] = useState<LakeSeries | null>(null);
+  const storedSeries = useSyncExternalStore(stored?.subscribe ?? neverChanges, stored?.snapshot ?? noStored);
+  const [opened, setOpened] = useState<LoadResult>(EMPTY);
+  const baseSeries: readonly CatalogSeries[] = opened.series.length > 0 ? opened.series : storedSeries;
   const [fileName, setFileName] = useState<string | null>(null);
   const [core, setCore] = useState<CoreState>({ status: 'loading' });
   const [workspace, dispatch] = useReducer(workspaceReducer, undefined, () => initialWorkspace());
@@ -354,14 +361,12 @@ export function App() {
   useEffect(() => {
     let live = true;
     (async () => {
-      const opened = await openBrowserLake();
-      const stored = await opened.lake.fetch('NormalizedBar');
+      const browserLake = await openBrowserLake();
+      const series = lakeSeriesOf(browserLake.lake);
+      await series.refresh();
       if (!live) return;
-      setLakeState({ status: 'ready', ...opened, storedBars: stored.length });
-      if (stored.length > 0) {
-        const series = groupSeries(stored);
-        setResult((current) => (current.series.length > 0 ? current : { series, rejected: [] }));
-      }
+      setStored(series);
+      setLakeState({ status: 'ready', ...browserLake, storedBars: series.snapshot().reduce((sum, s) => sum + s.summary.bars, 0) });
     })().catch((error: unknown) => live && setLakeState({ status: 'failed', error: message(error) }));
     return () => {
       live = false;
@@ -448,18 +453,26 @@ export function App() {
   });
   const liveKeys = useMemo(() => new Set(feed.series.map((s) => s.key)), [feed.series]);
   const allSeries = useMemo(
-    () => (feed.series.length === 0 ? result.series : [...result.series.filter((s) => !liveKeys.has(s.key)), ...feed.series]),
-    [result.series, feed.series, liveKeys],
+    () => (feed.series.length === 0 ? baseSeries : [...baseSeries.filter((s) => !liveKeys.has(s.key)), ...feed.series]),
+    [baseSeries, feed.series, liveKeys],
   );
   const pendingLive = useMemo(() => liveWants.map((w) => `${w.symbol}@${w.venue}`), [liveWants]);
   const seriesCatalog = useMemo(() => new SeriesCatalog(allSeries), [allSeries]);
   useEffect(() => dispatch({ type: 'data', available: seriesCatalog.available, keep: pendingLive }), [seriesCatalog, pendingLive]);
-  // Daily closes for the risk cockpit (native 1d, or resampled from a finer series).
-  const riskSource = useMemo<BarSource>(() => {
+  // Daily bars for the risk cockpit and seasonals (native 1d, or resampled from a finer series).
+  const dailySource = useMemo<BarSource>(() => {
     const instruments = seriesCatalog.instruments;
     return {
       instruments,
-      daily: (instrument) => (seriesCatalog.timeframes(instrument).includes('1d') ? (seriesCatalog.resolve(instrument, '1d')?.bars ?? null) : null),
+      daily: (instrument) => seriesCatalog.resolve(instrument, '1d')?.bars ?? null,
+      last: (instrument) => {
+        const summary = seriesCatalog.summary(instrument, '1d');
+        return summary === null ? null : { close: summary.lastClose, assetClass: summary.assetClass };
+      },
+      loading: (instrument) => {
+        const source = seriesCatalog.stored(instrument, '1d');
+        return source !== null && source.bars === null && source.error === null;
+      },
     };
   }, [seriesCatalog]);
 
@@ -471,6 +484,33 @@ export function App() {
   );
   const activePane = panes[workspace.active];
   const active = resolved[workspace.active] ?? undefined;
+
+  // The lake series on screen: only their bars are read. The live feed reads the ones it streams.
+  const [riskInstruments, setRiskInstruments] = useState<readonly string[]>(NO_STRINGS);
+  const [deckKeys, setDeckKeys] = useState<readonly string[]>(NO_STRINGS);
+  const wantedSeries = useMemo(() => {
+    const streamed = new Set(liveWants.flatMap((w) => w.timeframes.map((tf) => `${w.symbol}@${w.venue} ${tf}`)));
+    const keys = new Set<string>();
+    const want = (instrument: string | null, timeframe: string | null) => {
+      const source = seriesCatalog.stored(instrument, timeframe);
+      if (source !== null && (source.bars !== null || !streamed.has(`${instrument} ${timeframe ?? source.summary.timeframe}`))) keys.add(source.key);
+    };
+    for (const pane of panes) {
+      want(pane.instrument, pane.timeframe);
+      for (const other of pane.compare) want(other, pane.timeframe !== null && seriesCatalog.has(other, pane.timeframe) ? pane.timeframe : null);
+    }
+    if (rightPanel === 'watchlist' || rightPanel === 'seasonals') want(activePane?.instrument ?? null, '1d');
+    if (rightPanel === 'risk') for (const instrument of riskInstruments) want(instrument, '1d');
+    if (mobile) for (const key of deckKeys) keys.add(key);
+    return [...keys].sort();
+  }, [seriesCatalog, panes, activePane?.instrument, liveWants, rightPanel, riskInstruments, mobile, deckKeys]);
+  const wantedKey = JSON.stringify(wantedSeries);
+  useEffect(() => stored?.want(JSON.parse(wantedKey) as string[]), [stored, wantedKey]);
+  const activeStored = seriesCatalog.stored(activePane?.instrument ?? null, activePane?.timeframe ?? null);
+  const readError = useMemo(() => {
+    const failed = storedSeries.find((s) => s.error !== null);
+    return failed === undefined ? null : `${failed.key} could not be read: ${failed.error}`;
+  }, [storedSeries]);
   const activeTimeframe = active?.bars[0]?.timeframe ?? null;
   const chartContext = useMemo<ChartContext>(() => {
     const [symbol, venue] = (activePane?.instrument ?? '').split('@');
@@ -717,34 +757,33 @@ export function App() {
     return list;
   }, [workspace.active, workspace.layoutId, workspace.sync, activePane, seriesCatalog, indicatorSpecs, sessionSetup, setRightPanel]);
 
-  const seasonalBars = useMemo(() => {
-    const instrument = activePane?.instrument ?? null;
-    if (instrument === null || !seriesCatalog.timeframes(instrument).includes('1d')) return null;
-    return seriesCatalog.resolve(instrument, '1d')?.bars ?? null;
-  }, [activePane?.instrument, seriesCatalog]);
   const priceOf = useCallback(
     (symbol: string) => {
       const instrument = seriesCatalog.instruments.find((i) => i.split('@')[0] === symbol);
-      const bars = instrument === undefined ? undefined : seriesCatalog.resolve(instrument, null)?.bars;
-      return bars?.[bars.length - 1]?.close ?? null;
+      return instrument === undefined ? null : (seriesCatalog.summary(instrument, null)?.lastClose ?? null);
     },
     [seriesCatalog],
   );
 
   const indicatorError = activeIndicators.errors[0] ?? (core.status === 'failed' ? core.error : null);
 
-  /** Runs a lake write (waiting for the lake to open), makes it durable, and refreshes the count. */
-  async function writeLake(write: (lake: DataLake) => Promise<string>): Promise<void> {
+  /** Runs a lake write (waiting for the lake to open), makes it durable, and reads the list of series again. */
+  async function writeLake(write: (lake: DataLake) => Promise<string>): Promise<boolean> {
     setLakeError(null);
     try {
-      const opened = await openBrowserLake();
-      const note = await write(opened.lake);
-      if (opened.persistent) await opened.lake.checkpoint();
-      const storedBars = await opened.lake.count('NormalizedBar');
-      setLakeState({ status: 'ready', ...opened, storedBars });
+      const browserLake = await openBrowserLake();
+      const note = await write(browserLake.lake);
+      if (browserLake.persistent) await browserLake.lake.checkpoint();
+      const series = lakeSeriesOf(browserLake.lake);
+      await series.refresh();
+      setStored(series);
+      const storedBars = await browserLake.lake.count('NormalizedBar');
+      setLakeState({ status: 'ready', ...browserLake, storedBars });
       setActivity(note);
+      return true;
     } catch (error) {
       setLakeError(message(error));
+      return false;
     }
   }
 
@@ -753,8 +792,8 @@ export function App() {
     event.target.value = '';
     if (file === undefined) return;
     const loaded = loadBars(await file.text());
-    setFileName(file.name);
-    setResult(loaded);
+    setFileName(loaded.series.length > 0 ? file.name : null);
+    setOpened(loaded);
     const bars = loaded.series.flatMap((s) => s.bars);
     if (bars.length > 0) {
       await writeLake(async (lake) => `Saved ${await lake.ingest('NormalizedBar', bars)} bars from ${file.name}`);
@@ -766,13 +805,10 @@ export function App() {
     event.target.value = '';
     if (file === undefined) return;
     const bytes = new Uint8Array(await file.arrayBuffer());
-    await writeLake(async (lake) => {
-      const imported = await lake.importFile('NormalizedBar', bytes, { fileName: file.name });
-      const series = groupSeries(await lake.fetch('NormalizedBar'));
-      setFileName(file.name);
-      setResult({ series, rejected: [] });
-      return `Imported ${imported} bars from ${file.name}`;
-    });
+    const imported = await writeLake(async (lake) => `Imported ${await lake.importFile('NormalizedBar', bytes, { fileName: file.name })} bars from ${file.name}`);
+    if (!imported) return;
+    setFileName(file.name);
+    setOpened(EMPTY);
   }
 
   async function onExport() {
@@ -788,7 +824,7 @@ export function App() {
         where: 'timeframe = ?',
         params: [bar.timeframe],
       });
-      const name = exportName(active, file.fileName);
+      const name = exportName(bar, file.fileName);
       downloadFile(file.bytes, name, file.mimeType);
       setActivity(`Exported ${file.rows} bars to ${name}`);
     } catch (error) {
@@ -850,10 +886,12 @@ export function App() {
     () => ({
       tap: feed.tap,
       liveKeyOf: (i) => liveKeyByInstrument.get(i) ?? null,
-      barsOf: (i) => seriesCatalog.resolve(i, null)?.bars ?? null,
+      // A streamed series stands in while a finer one is only in the lake.
+      barsOf: (i) => seriesCatalog.resolve(i, null)?.bars ?? feed.series.find((s) => s.key === liveKeyByInstrument.get(i))?.bars ?? null,
+      summaryOf: (i) => seriesCatalog.summary(i, null),
       marketOf: (i) => marketIndex.get(i) ?? null,
     }),
-    [feed.tap, liveKeyByInstrument, seriesCatalog, marketIndex],
+    [feed.tap, feed.series, liveKeyByInstrument, seriesCatalog, marketIndex],
   );
 
   const activeInstrument = activePane?.instrument ?? null;
@@ -906,7 +944,7 @@ export function App() {
         if (pane.compare.length === 0) return NO_COMPARE;
         const tf = resolved[i]?.bars[0]?.timeframe ?? null;
         return pane.compare.flatMap((instrument) => {
-          const bars = (seriesCatalog.resolve(instrument, tf) ?? seriesCatalog.resolve(instrument, null))?.bars;
+          const bars = seriesCatalog.resolve(instrument, tf !== null && seriesCatalog.has(instrument, tf) ? tf : null)?.bars;
           return bars === undefined ? [] : [{ instrument, bars }];
         });
       }),
@@ -938,10 +976,8 @@ export function App() {
     setDock('trade');
   }, []);
   const toastBadges = useMemo(() => new Set<ModuleId>(alertToast === null ? [] : [alertToast.panel]), [alertToast]);
-  const dailyOfActive = useMemo(() => {
-    if (activeInstrument === null || !seriesCatalog.timeframes(activeInstrument).includes('1d')) return null;
-    return seriesCatalog.resolve(activeInstrument, '1d')?.bars ?? null;
-  }, [activeInstrument, seriesCatalog]);
+  // Daily bars of the active instrument (native, or resampled from a finer series).
+  const dailyOfActive = useMemo(() => seriesCatalog.resolve(activeInstrument, '1d')?.bars ?? null, [activeInstrument, seriesCatalog]);
 
   /** The status dot of a pane's legend. */
   const legendStatus = (key: string, replaying: boolean, venue: string): LegendStatus => {
@@ -967,11 +1003,12 @@ export function App() {
       <OmsProvider session={omsSession} openMenu={openOmsMenu}>
         <MobileWorkstation
         series={allSeries}
+        onNeed={setDeckKeys}
         catalog={indicatorSpecs}
         indicatorsFor={(bars, ids) => (indicatorSpecs === null ? [] : computeIndicators(indicatorSpecs, bars, ids).indicators)}
         drawings={workspace.drawings}
         onFile={onFile}
-        status={active ? `${allSeries.length} series · ${lakeState.status === 'ready' && lakeState.persistent ? 'saved on this device' : 'in memory'}` : 'No data loaded'}
+        status={allSeries.length > 0 ? `${allSeries.length} series · ${lakeState.status === 'ready' && lakeState.persistent ? 'saved on this device' : 'in memory'}` : 'No data loaded'}
         offline={!offline.online}
         />
       </OmsProvider>
@@ -982,12 +1019,14 @@ export function App() {
   const favorites = liveSettings.favorites;
   const activeIsLiveMarket = activeInstrument !== null && liveMarketOf(activeInstrument) !== null;
   const persistedAny = feed.persisted.bars + feed.persisted.ticks + feed.persisted.book > 0;
-  const dataAlert = lakeError !== null || result.rejected.length > 0 || indicatorError !== null || lakeState.status === 'failed';
+  const dataAlert = lakeError !== null || readError !== null || opened.rejected.length > 0 || indicatorError !== null || lakeState.status === 'failed';
 
   const statusLines = (
     <>
-      <p data-testid="status">{active ? `${active.bars.length} bars · ${active.key}${fileName ? ` · ${fileName}` : ''}` : 'No data loaded'}</p>
-      <p data-testid="lake-status" title={lakeState.status === 'ready' ? (lakeState.notice ?? '') : ''}>
+      <p data-testid="status">
+        {active ? `${active.bars.length} bars · ${active.key}${fileName ? ` · ${fileName}` : ''}` : activeStored === null ? 'No data loaded' : `Loading ${activeStored.key}…`}
+      </p>
+      <p data-testid="lake-status" data-loaded-bars={storedSeries.reduce((sum, s) => sum + (s.bars?.length ?? 0), 0)} title={lakeState.status === 'ready' ? (lakeState.notice ?? '') : ''}>
         {lakeState.status === 'opening' && 'Opening lake…'}
         {lakeState.status === 'failed' && `Lake unavailable: ${lakeState.error}`}
         {lakeState.status === 'ready' &&
@@ -1004,14 +1043,14 @@ export function App() {
         </p>
       )}
       {activity !== null && <p data-testid="lake-activity">{activity}</p>}
-      {lakeError !== null && (
+      {(lakeError ?? readError) !== null && (
         <p data-testid="lake-error" className="text-down">
-          {lakeError}
+          {lakeError ?? readError}
         </p>
       )}
-      {result.rejected.length > 0 && (
-        <p data-testid="rejected" className="text-down" title={result.rejected.map((r) => `#${r.index}: ${r.reason}`).join('\n')}>
-          {result.rejected.length} rejected
+      {opened.rejected.length > 0 && (
+        <p data-testid="rejected" className="text-down" title={opened.rejected.map((r) => `#${r.index}: ${r.reason}`).join('\n')}>
+          {opened.rejected.length} rejected
         </p>
       )}
       {activeIndicators.indicators.length > 0 && (
@@ -1126,7 +1165,12 @@ export function App() {
                       const pane = panes[i];
                       const shown = resolved[i];
                       if (pane === undefined || shown === null || shown === undefined) {
-                        return <div className="flex h-full items-center justify-center text-xs text-ink-faint">No bars for this pane</div>;
+                        const source = seriesCatalog.stored(pane?.instrument ?? null, pane?.timeframe ?? null);
+                        return (
+                          <div data-testid="pane-empty" className="flex h-full items-center justify-center text-xs text-ink-faint">
+                            {source === null ? 'No bars for this pane' : source.error === null ? 'Loading bars…' : 'The saved bars could not be read'}
+                          </div>
+                        );
                       }
                       const replaying = i === replayPane ? replayView : null;
                       const sessions = sessionsByPane[i] ?? NO_PANE_SESSIONS;
@@ -1284,7 +1328,7 @@ export function App() {
               )}
               {rightPanel === 'seasonals' && (
                 <Scroll>
-                  <SeasonalsPanel instrument={activeInstrument} bars={seasonalBars} coreReady={core.status === 'ready'} />
+                  <SeasonalsPanel instrument={activeInstrument} bars={dailyOfActive} loading={activeInstrument !== null && dailySource.loading(activeInstrument)} coreReady={core.status === 'ready'} />
                 </Scroll>
               )}
               {rightPanel === 'fundamentals' && (
@@ -1334,7 +1378,7 @@ export function App() {
               )}
               {rightPanel === 'risk' && (
                 <Fill>
-                  <RiskPanel coreReady={core.status === 'ready'} source={riskSource} onSelect={(instrument) => showInstrument(instrument)} />
+                  <RiskPanel coreReady={core.status === 'ready'} source={dailySource} onNeed={setRiskInstruments} onSelect={(instrument) => showInstrument(instrument)} />
                 </Fill>
               )}
               {rightPanel === 'workspace' && (

@@ -2,7 +2,7 @@ import { coinGeckoMarketsUrl, parseCoinGeckoMarkets, type MarketStore, type Snap
 import { LayoutGrid } from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
-import type { BarSeries } from '../data/loadBars.ts';
+import type { CatalogSeries } from '../data/lakeSeries.ts';
 import { cn } from '../ui/cn.ts';
 import { EMPTY_ACTION, EmptyState } from '../ui/EmptyState.tsx';
 import { formatCompact, formatNumber, formatPercent, formatTime } from '../ui/format.ts';
@@ -13,8 +13,8 @@ import { groupedTreemap } from './treemap.ts';
 
 interface HeatmapPanelProps {
   store: MarketStore | null;
-  /** Loaded series, for the heatmap of the lake's own instruments. */
-  series: readonly BarSeries[];
+  /** Every series, for the heatmap of the lake's own instruments. */
+  series: readonly CatalogSeries[];
   /** Instruments that can be charted (`symbol@venue`). */
   instruments: readonly string[];
   /** Shows an instrument in the active pane. */

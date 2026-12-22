@@ -4,7 +4,7 @@ import { useContext, useEffect, useState } from 'react';
 
 import { formatPct, formatUsd, marketTitle } from '../live/browse.ts';
 import { cn } from '../ui/cn.ts';
-import { DAY_MS, dayRange, formatChange, formatChangePct, formatQuote, performance, PERFORMANCE_PERIODS, QuoteContext, spanRange, toneOf, useQuote } from './quotes.ts';
+import { DAY_MS, formatChange, formatChangePct, formatQuote, performance, PERFORMANCE_PERIODS, QuoteContext, spanRange, toneOf, useQuote } from './quotes.ts';
 import { SymbolMark, useDescription } from './Watchlist.tsx';
 
 const YEAR_MS = 365 * DAY_MS;
@@ -54,13 +54,12 @@ export function SymbolInspector({ instrument, daily, best, streaming, starred, o
   const [symbol = '', venue = ''] = instrument.split('@');
   const bars = source.barsOf(instrument);
   const market = source.marketOf(instrument);
-  const newest = bars?.at(-1) ?? null;
-  const day = bars === null ? null : dayRange(bars, newest);
+  const summary = source.summaryOf(instrument);
+  const day = summary?.day ?? null;
   const yearSource = daily ?? bars;
   const year = yearSource === null ? null : spanRange(yearSource, YEAR_MS);
   const fullYear = year !== null && year.coveredMs >= YEAR_MS - 7 * DAY_MS;
   const price = quote.price;
-  const dayVolume = bars === null || newest === null ? null : bars.filter((b) => b.ts_open > newest.ts_open - DAY_MS).reduce((sum, b) => sum + b.quote_volume, 0);
   const spread = book !== null && book.bid !== null && book.ask !== null ? book.ask - book.bid : null;
   const alias = market === null ? null : marketTitle(market);
   const perf = yearSource === null ? null : performance(yearSource, price);
@@ -104,7 +103,7 @@ export function SymbolInspector({ instrument, daily, best, streaming, starred, o
       </div>
       <div className="mt-1 flex items-center gap-1.5 text-[11px] text-ink-faint">
         <span className={cn('size-1.5 rounded-full', streaming ? 'bg-up' : 'bg-ink-faint')} />
-        {streaming ? 'Streaming' : newest === null ? 'No bars loaded' : `Last bar ${new Date(newest.ts_open).toISOString().slice(0, 16).replace('T', ' ')} UTC`}
+        {streaming ? 'Streaming' : summary === null ? 'No bars loaded' : `Last bar ${new Date(summary.lastMs).toISOString().slice(0, 16).replace('T', ' ')} UTC`}
         <span className="ml-auto">24 h change</span>
       </div>
 
@@ -160,12 +159,12 @@ export function SymbolInspector({ instrument, daily, best, streaming, starred, o
       )}
 
       <dl className="tnum mt-3 grid grid-cols-2 gap-x-4 text-[12px]">
-        <Stat label="Volume 24 h" value={market?.volumeUsd != null ? formatUsd(market.volumeUsd) : dayVolume !== null && dayVolume > 0 ? formatQuote(dayVolume, 0) : '—'} />
+        <Stat label="Volume 24 h" value={market?.volumeUsd != null ? formatUsd(market.volumeUsd) : day !== null && day.traded > 0 ? formatQuote(day.traded, 0) : '—'} />
         {market?.funding != null && <Stat label="Funding / h" value={formatPct(market.funding * 100, 4)} />}
         {market?.openInterestUsd != null && <Stat label="Open interest" value={formatUsd(market.openInterestUsd)} />}
         {market?.maxLeverage != null && <Stat label="Max leverage" value={`${market.maxLeverage}×`} />}
-        <Stat label="Bars loaded" value={bars === null ? '—' : bars.length.toLocaleString('en-US')} />
-        <Stat label="Interval" value={newest?.timeframe ?? '—'} />
+        <Stat label="Bars" value={summary === null ? '—' : summary.bars.toLocaleString('en-US')} />
+        <Stat label="Interval" value={summary?.timeframe ?? '—'} />
       </dl>
     </section>
   );

@@ -2,8 +2,8 @@ import { readFile } from 'node:fs/promises';
 
 import { expect, test, type Page } from '@playwright/test';
 
-import { bars } from './fixtures.ts';
-import { closeDataMenu, openDataMenu, pickSymbol } from './shell.ts';
+import { bars, walk } from './fixtures.ts';
+import { closeDataMenu, openDataMenu, openPanel, pickLayout, pickSymbol, pickTimeframe } from './shell.ts';
 
 const SERIES = bars(120);
 
@@ -50,6 +50,91 @@ test('keeps loaded bars in the browser across reloads', async ({ page }) => {
   await openJson(page, SERIES);
   await expect(page.getByTestId('lake-activity')).toHaveText('Saved 120 bars from esz6.json');
   await expect(page.getByTestId('lake-status')).toHaveText('Lake: 120 bars saved in this browser');
+});
+
+test('reads only the saved bars that a chart or panel shows', async ({ page }) => {
+  await page.goto('/');
+  await lakeReady(page);
+  const named = (symbol: string, count: number, scale: number) =>
+    bars(count).map((b) => ({ ...b, symbol, open: b.open * scale, high: b.high * scale, low: b.low * scale, close: b.close * scale }));
+  const nq = named('NQZ6', 300, 2);
+  const ym = named('YMZ6', 500, 3);
+  await openJson(page, [...SERIES, ...nq, ...ym]);
+  const status = page.getByTestId('lake-status');
+  await expect(status).toHaveText('Lake: 920 bars saved in this browser');
+
+  // After a reload every series is listed and quoted, but only the chart's 120 bars are read.
+  await page.reload();
+  await expect(status).toHaveText('Lake: 920 bars saved in this browser', { timeout: LAKE_OPEN_TIMEOUT });
+  await expect(page.getByTestId('status')).toHaveText('120 bars · ESZ6@cme 1m');
+  await expect(status).toHaveAttribute('data-loaded-bars', '120');
+  const row = (instrument: string) => page.locator(`[data-testid="watchlist-row"][data-instrument="${instrument}"]`);
+  const priced = (price: number) => price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  await expect(row('NQZ6@cme')).toContainText(priced(nq.at(-1)!.close));
+  await expect(row('YMZ6@cme')).toContainText(priced(ym.at(-1)!.close));
+  await openPanel(page, 'heatmap');
+  await expect(page.getByTestId('heatmap-tile')).toHaveCount(3);
+  await expect(status).toHaveAttribute('data-loaded-bars', '120');
+
+  // Another symbol reads its bars; the first stays in memory for the way back.
+  await pickSymbol(page, 'NQZ6@cme');
+  await expect(page.getByTestId('status')).toHaveText('300 bars · NQZ6@cme 1m');
+  await expect(status).toHaveAttribute('data-loaded-bars', '420');
+
+  // Bars imported into a series on screen show at once.
+  const more = named('NQZ6', 310, 2).slice(300);
+  const columns = ['symbol', 'venue', 'asset_class', 'timeframe', 'ts_open', 'open', 'high', 'low', 'close', 'volume', 'quote_volume', 'trades_count'] as const;
+  const csv = [columns.join(','), ...more.map((b) => columns.map((c) => (c === 'ts_open' ? new Date(b.ts_open).toISOString() : b[c])).join(','))].join('\n');
+  await page.getByTestId('import-input').setInputFiles({ name: 'more.csv', mimeType: 'text/csv', buffer: Buffer.from(csv) });
+  await expect(status).toHaveText('Lake: 930 bars saved in this browser');
+  await expect(page.getByTestId('status')).toHaveText('310 bars · NQZ6@cme 1m · more.csv');
+
+  // A second pane reads its own series.
+  await pickLayout(page, '2v');
+  await page.getByTestId('chart-pane').nth(1).click();
+  await pickSymbol(page, 'YMZ6@cme');
+  await expect(page.getByTestId('status')).toHaveText(/^500 bars · YMZ6@cme 1m/);
+  await expect(page.getByTestId('chart-pane')).toHaveCount(2);
+  await expect(page.getByTestId('lake-error')).toHaveCount(0);
+});
+
+test('panels and the phone deck read the saved bars they need', async ({ page }) => {
+  test.setTimeout(60_000);
+  const daily = (symbol: string, venue: string, seed: number) => walk({ symbol, venue, timeframe: '1d', stepMs: 86_400_000, count: 200, price: 100, seed, start: Date.UTC(2025, 0, 1) });
+  await page.goto('/');
+  await lakeReady(page);
+  await openJson(page, [...SERIES, ...daily('ESZ6', 'cme', 1), ...daily('AAPL', 'nasdaq', 2), ...daily('MSFT', 'nasdaq', 3), ...daily('NVDA', 'nasdaq', 4)]);
+  const status = page.getByTestId('lake-status');
+  await expect(status).toHaveText('Lake: 920 bars saved in this browser');
+  await openPanel(page, 'seasonals');
+  await page.reload();
+  await expect(status).toHaveText('Lake: 920 bars saved in this browser', { timeout: LAKE_OPEN_TIMEOUT });
+
+  // Seasonals read the daily series beside the minutes on the chart.
+  await pickSymbol(page, 'ESZ6@cme');
+  await pickTimeframe(page, '1m');
+  await expect(page.getByTestId('status')).toHaveText('120 bars · ESZ6@cme 1m');
+  await expect(page.getByTestId('seasonals-matrix')).toBeVisible();
+  const counts = await page.getByTestId('seasonals-weekday').evaluateAll((els) => els.map((e) => Number(e.getAttribute('data-count'))));
+  expect(counts.reduce((a, b) => a + b, 0)).toBe(199);
+
+  // The risk report reads every holding's daily bars, then computes.
+  await openPanel(page, 'risk');
+  await page.getByTestId('risk-equal-weight').click();
+  await expect(page.getByTestId('risk-holding')).toHaveCount(4);
+  await expect(page.getByTestId('risk-position')).toHaveCount(4);
+  await expect(page.getByTestId('risk-error')).toHaveCount(0);
+  await expect(status).toHaveAttribute('data-loaded-bars', '920');
+
+  // On a phone the card on screen and its neighbours are read, the rest when swiped to.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload();
+  await expect(page.getByTestId('mobile-card')).toHaveCount(5, { timeout: LAKE_OPEN_TIMEOUT });
+  const card = (i: number) => page.getByTestId('mobile-card').nth(i);
+  await expect(card(0).getByTestId('chart-pane')).toHaveAttribute('data-bars', '200');
+  await page.getByRole('button', { name: /^Chart 5:/ }).click();
+  await expect(card(4)).toHaveAttribute('data-key', 'NVDA@nasdaq 1d');
+  await expect(card(4).getByTestId('chart-pane')).toHaveAttribute('data-bars', '200');
 });
 
 test('works offline: DuckDB and its extensions come from this app', async ({ context, page }) => {
