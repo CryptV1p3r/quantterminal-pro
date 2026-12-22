@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { mergeBars, newestHole, type HistorySource, type TimedPage } from '../src/live/backfill.ts';
+import { HttpError, mergeBars, newestHole, type HistorySource, type TimedPage } from '../src/live/backfill.ts';
 import { parseBinanceKlines } from '../src/live/binance.ts';
 import type { BarUpdate } from '../src/live/candles.ts';
 import { parseHyperliquidCandles } from '../src/live/hyperliquid.ts';
@@ -246,6 +246,109 @@ describe('newestHole', () => {
     expect(newestHole(holed.slice(0, 5), '1m')).toEqual({ afterOpenMs: T0 + 2 * MINUTE, beforeOpenMs: T0 + 5 * MINUTE, missing: 2 });
     expect(newestHole(bars, '1m')).toBeNull();
     expect(newestHole([], '1m')).toBeNull();
+  });
+});
+
+describe('LiveHub when requests fail', () => {
+  const trade = (id: number, tsMs: number): string =>
+    JSON.stringify({ stream: 'btcusdt@aggTrade', data: { e: 'aggTrade', E: tsMs, s: 'BTCUSDT', a: id, p: '100.5', q: '0.1', f: id, l: id, T: tsMs, m: false, M: true } });
+
+  /** 3,000 minutes of history whose requests fail while `errors` has any left. */
+  class Unsteady extends SyntheticHistory {
+    readonly errors: Error[] = [];
+    override latest(symbol: string, timeframe: string, limit?: number): Promise<TimedPage> {
+      const page = super.latest(symbol, timeframe, limit);
+      const error = this.errors.shift();
+      return error === undefined ? page : Promise.reject(error);
+    }
+    override from(symbol: string, timeframe: string, fromOpenMs: number, limit?: number): Promise<TimedPage> {
+      const page = super.from(symbol, timeframe, fromOpenMs, limit);
+      const error = this.errors.shift();
+      return error === undefined ? page : Promise.reject(error);
+    }
+  }
+
+  function unsteady(errors: Error[]) {
+    const history = new Unsteady(
+      'binance',
+      candles(3_000).map((b) => ({ ...b, symbol: 'BTCUSDT', venue: 'binance' })),
+      1_000,
+    );
+    history.errors.push(...errors);
+    const timers = new FakeTimers(T0 + 3_000 * MINUTE);
+    const { factory, sockets } = fakeSockets();
+    const events: HistoryUpdate[] = [];
+    const trades: string[] = [];
+    const hub = new LiveHub(
+      { sockets: factory, history: { binance: history }, timers, random: () => 1 },
+      { history: (_k, u) => events.push(u), trades: (_v, _s, list) => trades.push(...list.map((t) => t.tradeId)) },
+    );
+    hub.setWants([{ venue: 'binance', symbol: 'BTCUSDT', timeframes: ['1m'] }]);
+    return { hub, history, timers, sockets, events, trades };
+  }
+
+  it('asks for the first page again after growing waits, unless the venue refuses the symbol', async () => {
+    const { hub, history, timers, events } = unsteady([new TypeError('Failed to fetch'), new HttpError(503, 'x')]);
+    await flush();
+    expect(events).toEqual([]);
+    timers.advance(1_999);
+    await flush();
+    expect(history.calls.length).toBe(1);
+    timers.advance(1);
+    await flush();
+    expect(history.calls.length).toBe(2);
+    timers.advance(4_000);
+    await flush();
+    expect(events.map((e) => [e.reason, e.bars.length])).toEqual([['initial', 1_000]]);
+    hub.stop();
+
+    const unknown = unsteady([new HttpError(400, 'x')]);
+    await flush();
+    unknown.timers.advance(600_000);
+    await flush();
+    expect(unknown.history.calls).toEqual(['latest']);
+    unknown.hub.stop();
+  });
+
+  it('keeps asking for a gap until it is filled, from where it began', async () => {
+    const { hub, history, timers, sockets, events } = unsteady([]);
+    await flush();
+    sockets[0]?.open();
+    sockets[0]?.push(trade(1, timers.now()));
+    history.errors.push(new TypeError('Failed to fetch'), new TypeError('Failed to fetch'));
+    sockets[0]?.drop();
+    timers.advance(1_000);
+    sockets[1]?.open();
+    await flush();
+    timers.advance(2_000);
+    await flush();
+    // Bars that close meanwhile must not hide the hole before them.
+    const open = T0 + 3_001 * MINUTE;
+    const k = { t: open, T: open + MINUTE - 1, s: 'BTCUSDT', i: '1m', f: 2, L: 3, o: '1', c: '1', h: '1', l: '1', v: '1', n: 2, x: true, q: '1', V: '1', Q: '1', B: '0' };
+    sockets[1]?.push(JSON.stringify({ stream: 'btcusdt@kline_1m', data: { e: 'kline', E: open + MINUTE, s: 'BTCUSDT', k } }));
+    timers.advance(4_000);
+    await flush();
+    const lastClosed = T0 + 2_999 * MINUTE;
+    expect(history.calls).toEqual(['latest', `from ${lastClosed}`, `from ${lastClosed}`, `from ${lastClosed}`]);
+    expect(events.map((e) => e.reason)).toEqual(['initial', 'gap']);
+    timers.advance(600_000);
+    await flush();
+    expect(history.calls.length).toBe(4);
+    hub.stop();
+  });
+
+  it('passes on a trade once when two sockets deliver it', async () => {
+    const { hub, timers, sockets, trades } = unsteady([]);
+    await flush();
+    sockets[0]?.open();
+    sockets[0]?.push(trade(1, timers.now()));
+    sockets[0]?.push(JSON.stringify({ stream: '!serverShutdown', data: { e: 'serverShutdown', E: 10, T: 300_000 } }));
+    sockets[1]?.open();
+    sockets[0]?.push(trade(2, timers.now()));
+    sockets[1]?.push(trade(2, timers.now()));
+    sockets[1]?.push(trade(3, timers.now()));
+    expect(trades).toEqual(['1', '2', '3']);
+    hub.stop();
   });
 });
 

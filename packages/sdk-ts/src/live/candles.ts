@@ -118,19 +118,42 @@ function apply(agg: Agg, trade: LiveTrade, mode: Mode): void {
   }
 }
 
+/** The newest `capacity` ids seen, to drop a trade that arrives twice. */
+export class RecentIds {
+  private readonly capacity: number;
+  private readonly seen = new Set<string>();
+  private readonly order: string[] = [];
+  private head = 0;
+
+  constructor(capacity = 8192) {
+    this.capacity = capacity;
+  }
+
+  /** Remembers `id`; false when it was already here. */
+  add(id: string): boolean {
+    if (this.seen.has(id)) return false;
+    this.seen.add(id);
+    if (this.order.length < this.capacity) {
+      this.order.push(id);
+    } else {
+      this.seen.delete(this.order[this.head] as string);
+      this.order[this.head] = id;
+      this.head = (this.head + 1) % this.capacity;
+    }
+    return true;
+  }
+}
+
 export class CandleBuilder {
   readonly venue: LiveVenue;
   readonly symbol: string;
   readonly timeframe: string;
   private readonly finalizeOnRoll: boolean;
-  private readonly dedupeWindow: number;
   private readonly bufferLimit: number;
   private anchor: number | null = null;
   private lastFinal: number | null = null;
   private readonly buckets = new Map<number, Bucket>();
-  private readonly seen = new Set<string>();
-  private readonly seenOrder: string[] = [];
-  private seenHead = 0;
+  private readonly seen: RecentIds;
   private buffer: LiveTrade[] = [];
   /** Trades dropped because the buffer was full before any bar open was known. */
   droppedTrades = 0;
@@ -140,7 +163,7 @@ export class CandleBuilder {
     this.symbol = options.symbol;
     this.timeframe = options.timeframe;
     this.finalizeOnRoll = options.finalizeOnRoll ?? false;
-    this.dedupeWindow = options.dedupeWindow ?? 8192;
+    this.seen = new RecentIds(options.dedupeWindow);
     this.bufferLimit = options.bufferLimit ?? 20_000;
   }
 
@@ -166,19 +189,6 @@ export class CandleBuilder {
     const open = this.openBuckets().at(-1);
     if (open === undefined) return null;
     return this.barOf(this.buckets.get(open) as Bucket);
-  }
-
-  private remember(id: string): boolean {
-    if (this.seen.has(id)) return false;
-    this.seen.add(id);
-    if (this.seenOrder.length < this.dedupeWindow) {
-      this.seenOrder.push(id);
-    } else {
-      this.seen.delete(this.seenOrder[this.seenHead] as string);
-      this.seenOrder[this.seenHead] = id;
-      this.seenHead = (this.seenHead + 1) % this.dedupeWindow;
-    }
-    return true;
   }
 
   private bucket(openMs: number): Bucket {
@@ -270,7 +280,7 @@ export class CandleBuilder {
   /** One trade; returns the bars it changed. */
   onTrade(trade: LiveTrade): BarUpdate[] {
     if (trade.venue !== this.venue || trade.symbol !== this.symbol) return [];
-    if (!this.remember(trade.tradeId)) return [];
+    if (!this.seen.add(trade.tradeId)) return [];
     if (this.anchor === null) {
       if (this.buffer.length < this.bufferLimit) this.buffer.push(trade);
       else this.droppedTrades += 1;

@@ -99,7 +99,8 @@ export class LiveSeriesStore implements LiveTap {
   /** A REST page (initial backfill, older page, gap fill, close confirmation). */
   history(key: string, update: HistoryUpdate): Change {
     const e = this.entry(key);
-    e.bars = mergeBars(e.bars, update.bars);
+    // After a gap too long to fill, only the newest page counts: older bars page in on scroll.
+    e.bars = update.reason === 'reset' && update.bars.length > 0 ? mergeBars([], update.bars) : mergeBars(e.bars, update.bars);
     if (update.forming !== null && (e.forming === null || update.forming >= e.forming)) e.forming = update.forming;
     const newest = e.bars.at(-1)?.ts_open ?? null;
     if (e.forming !== null && newest !== null && newest > e.forming) e.forming = null;

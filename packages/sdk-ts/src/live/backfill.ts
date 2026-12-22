@@ -80,8 +80,11 @@ function retryAfterMs(response: FetchResponseLike): number {
   return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : 60_000;
 }
 
+/** A request without an answer for this long failed (`fetch` itself waits for minutes). */
+export const REQUEST_TIMEOUT_MS = 20_000;
+
 export async function readJson(fetcher: FetchLike, url: string, init?: Parameters<FetchLike>[1]): Promise<unknown> {
-  const response = await fetcher(url, init);
+  const response = await fetcher(url, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), ...init });
   if (response.status === 429 || response.status === 418) throw new RateLimitedError(response.status, retryAfterMs(response));
   if (!response.ok) throw new HttpError(response.status, url);
   return response.json();

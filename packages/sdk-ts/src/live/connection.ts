@@ -11,7 +11,7 @@
  * - Make-before-break rotation: before the venue's connection lifetime ends (Binance 24 h) and
  *   when the venue announces a shutdown (`serverShutdown`), a second socket opens with the same
  *   streams and replaces the first on its first frame, so no message is lost. Both sockets'
- *   events pass through meanwhile; the candle builder and the book state drop duplicates.
+ *   events pass through meanwhile; the hub, the candle builder and the book state drop duplicates.
  * - When a socket died and a new one took over, `opened` reports when frames stopped, so the
  *   hub can backfill the gap over REST.
  * - Liveness: Hyperliquid gets `{"method":"ping"}` on a fixed period. Binance pings at the
@@ -20,6 +20,9 @@
  *   `LIST_SUBSCRIPTIONS`; no frame at all for `deadAfterMs` closes the socket and reconnects.
  * - Control messages go through a sliding-window limiter (Binance: 4 a second, leaving room for
  *   the pong within the 5 a second limit; Hyperliquid: 30 a second and 1,900 a minute).
+ * - A socket that never opens is given up on after `deadAfterMs` too (browsers wait minutes for a
+ *   handshake that hangs), and streams added or dropped while it was opening are subscribed or
+ *   unsubscribed as soon as it opens.
  * - A connection carries at most `maxStreamsPerSocket` streams; `ConnectionPool` spreads more
  *   over several connections.
  */
@@ -410,15 +413,19 @@ export class LiveConnection {
       this.emit({ state: 'idle', nextAttemptMs: null, connectedAtMs: null });
       return;
     }
-    for (const slot of [this.active, this.standby]) {
-      if (slot === null || !slot.opened) continue;
-      const removed = [...slot.streams].filter((s) => !next.includes(s));
-      const added = next.filter((s) => !slot.streams.has(s));
-      if (removed.length > 0) for (const m of this.protocol.unsubscribe(removed, () => this.nextControlId++)) this.enqueue(slot, m);
-      if (added.length > 0) for (const m of this.protocol.subscribe(added, () => this.nextControlId++)) this.enqueue(slot, m);
-      slot.streams = new Set(next);
-    }
+    // A socket still opening is brought in line when it opens (`onOpen`).
+    for (const slot of [this.active, this.standby]) if (slot !== null && slot.opened) this.align(slot);
     if (this.active === null && this.retryTimer === null && this.online) this.connect();
+  }
+
+  /** Subscribes and unsubscribes an open socket until it carries exactly the wanted streams. */
+  private align(slot: Slot): void {
+    const wanted = new Set(this.wanted);
+    const removed = [...slot.streams].filter((s) => !wanted.has(s));
+    const added = this.wanted.filter((s) => !slot.streams.has(s));
+    if (removed.length > 0) for (const m of this.protocol.unsubscribe(removed, () => this.nextControlId++)) this.enqueue(slot, m);
+    if (added.length > 0) for (const m of this.protocol.subscribe(added, () => this.nextControlId++)) this.enqueue(slot, m);
+    slot.streams = wanted;
   }
 
   private clearRetry(): void {
@@ -475,6 +482,7 @@ export class LiveConnection {
       slot.closed = true;
       return slot;
     }
+    this.watch(slot);
     slot.socket = this.factory(url, {
       open: () => this.onOpen(slot),
       message: (data) => this.onFrame(slot, data),
@@ -494,7 +502,7 @@ export class LiveConnection {
     slot.openedAt = this.timers.now();
     slot.lastFrame = slot.openedAt;
     for (const m of this.protocol.onOpen([...slot.streams])) this.enqueue(slot, m);
-    this.watch(slot);
+    this.align(slot);
     if (this.protocol.keepalive !== null) {
       const every = this.protocol.keepalive.everyMs;
       const message = this.protocol.keepalive.message;
@@ -527,12 +535,12 @@ export class LiveConnection {
       const now = this.timers.now();
       const idle = now - slot.lastFrame;
       if (idle >= this.protocol.deadAfterMs) {
-        this.emit({ lastError: `no frame for ${Math.round(idle / 1000)} s` });
+        this.emit({ lastError: `${slot.opened ? 'no frame' : 'no connection'} for ${Math.round(idle / 1000)} s` });
         this.onClose(slot, 'liveness timeout');
         return;
       }
       const probe = this.protocol.probe;
-      if (probe !== null && idle >= probe.afterIdleMs && slot.probeId === null) {
+      if (probe !== null && slot.opened && idle >= probe.afterIdleMs && slot.probeId === null) {
         slot.probeId = this.nextControlId++;
         slot.probeSentAt = now;
         this.enqueue(slot, probe.message(slot.probeId));

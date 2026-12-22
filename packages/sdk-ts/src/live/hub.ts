@@ -11,7 +11,10 @@
  * - After a socket failure the hub fills the gap over REST from the newest closed bar of every
  *   series of that venue. Buckets that never got their closing kline (a close that fell between
  *   the backfill and the subscription, or a Hyperliquid bucket finalized on roll) are confirmed
- *   from REST too.
+ *   from REST too. A backfill or a fill that fails is asked for again with growing waits, from the
+ *   oldest bar still owed, so one lost request never leaves a hole in the chart or the lake.
+ * - Each trade comes out once: sockets that overlap during a rotation, and the recent trades
+ *   Hyperliquid replays on every subscription, would otherwise count twice in the CVD.
  * - `loadOlder` pages backward through REST history when the chart scrolls past its first bar.
  * - `stitch` fills a hole between bars the caller already holds and the first REST page (cached
  *   lake bars from an earlier session end hours before the newest 1,000 bars start).
@@ -20,11 +23,11 @@
  *   publishes no server clock, so it reports the ping round trip.
  */
 
-import { BinanceHistory, fillGap, HyperliquidHistory, mergeBars, RateLimitedError, type HistorySource } from './backfill.ts';
+import { BinanceHistory, fillGap, HttpError, HyperliquidHistory, mergeBars, RateLimitedError, type HistorySource } from './backfill.ts';
 import { binanceStreams, type BinanceTradeStream } from './binance.ts';
 import { BookState } from './book.ts';
-import { CandleBuilder, type BarUpdate } from './candles.ts';
-import { binanceProtocol, ConnectionPool, hyperliquidProtocol, systemTimers, type ConnectionState, type ConnectionStatus, type SocketFactory, type Timers, type VenueProtocol } from './connection.ts';
+import { CandleBuilder, RecentIds, type BarUpdate } from './candles.ts';
+import { backoffDelay, binanceProtocol, ConnectionPool, hyperliquidProtocol, systemTimers, type ConnectionState, type ConnectionStatus, type SocketFactory, type Timers, type VenueProtocol } from './connection.ts';
 import { hyperliquidStreams } from './hyperliquid.ts';
 import { nextBucketOpen } from './timeframes.ts';
 import { LIVE_VENUES, type BookLevel, type BookRow, type LiveEvent, type LiveTrade, type LiveVenue } from './types.ts';
@@ -89,6 +92,14 @@ export interface LiveHubOptions {
 
 /** How long the first connection waits for the server clock before it goes ahead without it. */
 const CLOCK_SYNC_WAIT_MS = 5_000;
+/** Waits before a failed backfill or gap fill is tried again: doubling, with jitter. */
+const RETRY_BASE_MS = 2_000;
+const RETRY_CAP_MS = 60_000;
+
+/** The venue refuses the request itself (an unknown symbol): asking again cannot help. */
+function refused(error: unknown): boolean {
+  return error instanceof HttpError && error.status >= 400 && error.status < 500 && error.status !== 408;
+}
 
 /** Series key, the same `symbol@venue timeframe` the web workspace uses. */
 export function liveKey(venue: LiveVenue, symbol: string, timeframe: string): string {
@@ -110,7 +121,12 @@ interface Series {
   oldest: number | null;
   exhausted: boolean;
   initial: 'pending' | 'loading' | 'done';
-  confirming: boolean;
+  /** Bars to fetch again, from this open on: a gap after a reconnect or an unconfirmed close. */
+  owed: { from: number; reason: 'gap' | 'confirm' } | null;
+  filling: boolean;
+  /** Requests failed in a row, and the timer of the next one. */
+  failures: number;
+  retry: unknown;
 }
 
 export class LiveHub {
@@ -122,8 +138,10 @@ export class LiveHub {
   private readonly initialBars: number;
   private readonly maxGapPages: number;
   private readonly confirmDelayMs: number;
+  private readonly random: () => number;
   private readonly series = new Map<string, Series>();
   private readonly books = new Map<string, BookState>();
+  private readonly tradeIds = new Map<string, RecentIds>();
   private wants: LiveWant[] = [];
   private latency: Record<LiveVenue, number | null> = { binance: null, hyperliquid: null };
   private started = false;
@@ -139,6 +157,7 @@ export class LiveHub {
     this.initialBars = options.initialBars ?? 1000;
     this.maxGapPages = options.maxGapPages ?? 20;
     this.confirmDelayMs = options.confirmDelayMs ?? 1_500;
+    this.random = options.random ?? Math.random;
     const binanceSource = options.history?.binance ?? new BinanceHistory();
     this.sources = { binance: binanceSource, hyperliquid: options.history?.hyperliquid ?? new HyperliquidHistory() };
     const protocols: Record<LiveVenue, VenueProtocol> = {
@@ -184,7 +203,10 @@ export class LiveHub {
             oldest: null,
             exhausted: false,
             initial: 'pending',
-            confirming: false,
+            owed: null,
+            filling: false,
+            failures: 0,
+            retry: null,
           });
         }
       }
@@ -192,9 +214,18 @@ export class LiveHub {
       const mk = marketKey(w.venue, w.symbol);
       keepBooks.add(mk);
       if (!this.books.has(mk)) this.books.set(mk, new BookState(w.venue, w.symbol));
+      if (!this.tradeIds.has(mk)) this.tradeIds.set(mk, new RecentIds());
     }
-    for (const key of [...this.series.keys()]) if (!keep.has(key)) this.series.delete(key);
-    for (const mk of [...this.books.keys()]) if (!keepBooks.has(mk)) this.books.delete(mk);
+    for (const [key, s] of [...this.series]) {
+      if (keep.has(key)) continue;
+      this.clearRetry(s);
+      this.series.delete(key);
+    }
+    for (const mk of [...this.books.keys()]) {
+      if (keepBooks.has(mk)) continue;
+      this.books.delete(mk);
+      this.tradeIds.delete(mk);
+    }
     for (const venue of LIVE_VENUES) this.pools[venue].setStreams(this.streamsOf(venue));
     if (!this.started) this.start();
     else this.loadInitial();
@@ -259,15 +290,19 @@ export class LiveHub {
     if (this.clockTimer !== null) this.timers.clearTimeout(this.clockTimer);
     this.clockTimer = null;
     for (const venue of LIVE_VENUES) this.pools[venue].stop();
+    for (const s of this.series.values()) this.clearRetry(s);
     this.series.clear();
     this.books.clear();
+    this.tradeIds.clear();
     this.wants = [];
   }
 
   setNetwork(online: boolean): void {
     this.online = online;
     for (const venue of LIVE_VENUES) this.pools[venue].setNetwork(online);
-    if (online && this.started) this.loadInitial();
+    if (!online || !this.started) return;
+    this.loadInitial();
+    for (const s of this.series.values()) void this.fill(s);
   }
 
   venueStatus(venue: LiveVenue): LiveVenueStatus {
@@ -325,6 +360,8 @@ export class LiveHub {
       const page = await this.withRetry(s.venue, () => this.sources[s.venue].latest(s.symbol, s.timeframe, this.initialBars));
       if (this.series.get(s.key) !== s) return;
       s.initial = 'done';
+      s.failures = 0;
+      this.clearRetry(s);
       s.oldest = page.bars[0]?.ts_open ?? null;
       s.exhausted = page.bars.length === 0;
       const updates = s.builder.applyHistory(page, page.window);
@@ -333,6 +370,7 @@ export class LiveHub {
     } catch (error) {
       s.initial = 'pending';
       this.events.error?.(`${s.key} history: ${error instanceof Error ? error.message : String(error)}`);
+      if (!refused(error)) this.retryLater(s, () => this.loadInitial());
     }
   }
 
@@ -386,35 +424,81 @@ export class LiveHub {
     this.loadInitial();
     if (gapSinceMs === null) return;
     for (const s of this.series.values()) {
-      if (s.venue === venue && s.initial === 'done') void this.fill(s, 'gap');
+      if (s.venue !== venue || s.initial !== 'done') continue;
+      this.owe(s, 'gap', s.builder.lastFinalOpen);
+      void this.fill(s);
     }
   }
 
-  private async fill(s: Series, reason: 'gap' | 'confirm'): Promise<void> {
-    if (s.confirming) return;
-    const fromOpen = reason === 'confirm' ? (s.builder.unconfirmed()[0] ?? s.builder.lastFinalOpen) : s.builder.lastFinalOpen;
-    if (fromOpen === null) return;
-    s.confirming = true;
+  /** Notes that the bars of a series from `from` on must be fetched again. */
+  private owe(s: Series, reason: 'gap' | 'confirm', from: number | null): void {
+    if (from === null) return;
+    if (s.owed === null) s.owed = { from, reason };
+    else s.owed = { from: Math.min(s.owed.from, from), reason: s.owed.reason === 'gap' ? 'gap' : reason };
+  }
+
+  /** Fetches what a series is owed; whatever becomes due meanwhile, or fails, is fetched after. */
+  private async fill(s: Series): Promise<void> {
+    if (s.filling || s.owed === null) return;
+    this.clearRetry(s);
+    const { from, reason } = s.owed;
+    s.owed = null;
+    s.filling = true;
+    let failed: unknown = null;
     try {
       const source = this.sources[s.venue];
       const now = this.timers.now() + source.clockOffsetMs;
-      const gap = await this.withRetry(s.venue, () => fillGap(source, s.symbol, s.timeframe, fromOpen, now, this.maxGapPages));
+      const gap = await this.withRetry(s.venue, () => fillGap(source, s.symbol, s.timeframe, from, now, this.maxGapPages));
       if (this.series.get(s.key) !== s) return;
+      s.failures = 0;
       const updates = s.builder.applyHistory({ bars: gap.bars, forming: gap.forming }, gap.window);
       if (gap.reset) s.oldest = gap.bars[0]?.ts_open ?? null;
       this.events.history?.(s.key, { reason: gap.reset ? 'reset' : reason, bars: gap.bars, forming: gap.forming });
       if (updates.length > 0) this.events.bars?.(s.key, updates);
     } catch (error) {
+      failed = error;
       this.events.error?.(`${s.key} ${reason}: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
-      s.confirming = false;
+      s.filling = false;
     }
+    if (this.series.get(s.key) !== s) return;
+    if (failed !== null) {
+      this.owe(s, reason, from);
+      if (!refused(failed)) this.retryLater(s, () => void this.fill(s));
+      return;
+    }
+    const due = s.owed as Series['owed'];
+    if (due?.reason === 'gap') void this.fill(s);
+    else if (due !== null) this.confirmLater(s);
   }
 
+  private clearRetry(s: Series): void {
+    if (s.retry !== null) this.timers.clearTimeout(s.retry);
+    s.retry = null;
+  }
+
+  /** Runs `again` after a wait that grows with the failures in a row; at once when back online. */
+  private retryLater(s: Series, again: () => void): void {
+    if (this.series.get(s.key) !== s) return;
+    this.clearRetry(s);
+    const wait = backoffDelay(s.failures, RETRY_BASE_MS, RETRY_CAP_MS, this.random);
+    s.failures += 1;
+    s.retry = this.timers.setTimeout(() => {
+      s.retry = null;
+      if (this.online) again();
+    }, wait);
+  }
+
+  /** Confirms the closes a venue never sent, once the venue had time to publish them. */
   private scheduleConfirm(s: Series): void {
-    if (s.confirming) return;
-    this.timers.setTimeout(() => {
-      if (this.series.get(s.key) === s) void this.fill(s, 'confirm');
+    this.owe(s, 'confirm', s.builder.unconfirmed()[0] ?? s.builder.lastFinalOpen);
+    if (!s.filling && s.retry === null) this.confirmLater(s);
+  }
+
+  private confirmLater(s: Series): void {
+    s.retry = this.timers.setTimeout(() => {
+      s.retry = null;
+      void this.fill(s);
     }, this.confirmDelayMs);
   }
 
@@ -422,6 +506,7 @@ export class LiveHub {
     switch (event.kind) {
       case 'trade': {
         const t = event.trade;
+        if (this.tradeIds.get(marketKey(venue, t.symbol))?.add(t.tradeId) !== true) return;
         if (venue === 'binance') {
           const age = event.recvMs + this.sources.binance.clockOffsetMs - t.eventMs;
           const prev = this.latency.binance;
