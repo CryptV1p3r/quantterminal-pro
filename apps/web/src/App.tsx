@@ -10,7 +10,7 @@ import {
   type NormalizedBar,
 } from '@quantterminal/sdk';
 import { liveIntervals, supportsInterval, type LiveMarketInfo, type LiveVenue, type LiveWant } from '@quantterminal/sdk/live';
-import { BellRing } from 'lucide-react';
+import { BellRing, BookOpen } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ChangeEvent, type ReactNode } from 'react';
 
 import { ChartPane, type ChartIndicator, type ChartMarker, type ChartPriceLine, type CompareSeries, type NewDrawing, type RangeRequest } from './chart/ChartPane.tsx';
@@ -26,6 +26,7 @@ import { CalendarPanel } from './market/CalendarPanel.tsx';
 import { FundamentalsPanel } from './market/FundamentalsPanel.tsx';
 import { HeatmapPanel } from './market/HeatmapPanel.tsx';
 import { SeasonalsPanel } from './market/SeasonalsPanel.tsx';
+import { OrderBook } from './orderflow/OrderBook.tsx';
 import { OrderFlowPanel } from './orderflow/OrderFlowPanel.tsx';
 import { CommandPalette } from './palette/CommandPalette.tsx';
 import type { Command } from './palette/commands.ts';
@@ -71,6 +72,7 @@ import { AccountMenu } from './shell/AccountMenu.tsx';
 import { TopToolbar } from './shell/TopToolbar.tsx';
 import { Watchlist, describe } from './shell/Watchlist.tsx';
 import { SocialPanel } from './social/SocialPanel.tsx';
+import { EMPTY_ACTION, EmptyState as PanelEmpty } from './ui/EmptyState.tsx';
 import { MarketplacePanel } from './marketplace/MarketplacePanel.tsx';
 import { StrategyTester } from './tester/StrategyTester.tsx';
 import { TradePanel, type TicketDraft } from './trade/TradePanel.tsx';
@@ -90,6 +92,7 @@ import {
   workspaceReducer,
 } from './workspace/state.ts';
 import { SyncHub } from './workspace/sync.ts';
+import { PALETTE } from './ui/palette.ts';
 
 const EMPTY: LoadResult = { series: [], rejected: [] };
 
@@ -222,7 +225,7 @@ function computeIndicators(
 
 
 
-const FILL_COLORS = { BUY: '#26a69a', SELL: '#ef5350' } as const;
+const FILL_COLORS = { BUY: PALETTE.up, SELL: PALETTE.down } as const;
 
 /** Fill arrows for the replay pane. */
 function replayMarkers(snapshot: ReplaySnapshot): ChartMarker[] {
@@ -240,15 +243,15 @@ function replayPriceLines(snapshot: ReplaySnapshot): ChartPriceLine[] {
   const lines: ChartPriceLine[] = [];
   for (const view of snapshot.orders) {
     if (view.state === 'working' && view.order.price !== undefined) {
-      lines.push({ price: view.order.price, color: '#f5a623', title: `${view.order.side} ${view.order.type} ${view.order.qty}`, dashed: true });
+      lines.push({ price: view.order.price, color: PALETTE.warn, title: `${view.order.side} ${view.order.type} ${view.order.qty}`, dashed: true });
     }
     for (const exit of view.exits) {
       if (exit.state !== 'working') continue;
-      lines.push({ price: exit.price, color: exit.role === 'take_profit' ? '#26a69a' : '#ef5350', title: exit.role === 'take_profit' ? 'TP' : 'SL', dashed: true });
+      lines.push({ price: exit.price, color: exit.role === 'take_profit' ? PALETTE.up : PALETTE.down, title: exit.role === 'take_profit' ? 'TP' : 'SL', dashed: true });
     }
   }
   if (snapshot.account.netQty !== 0) {
-    lines.push({ price: snapshot.account.avgPrice, color: '#4fc3f7', title: `Pos ${snapshot.account.netQty}` });
+    lines.push({ price: snapshot.account.avgPrice, color: PALETTE.mark, title: `Pos ${snapshot.account.netQty}` });
   }
   return lines;
 }
@@ -417,6 +420,8 @@ export function App() {
     activeLiveMarket === null ? null : { ...activeLiveMarket, timeframe: shownPanes[workspace.active]?.timeframe ?? liveSettings.timeframe };
   // The active live market keeps a rolling tape (trades, best bid/ask); its depth streams while the order flow panel is open.
   const tapeMarket = liveSettings.enabled && activeLiveMarket !== null ? `${activeLiveMarket.symbol}@${activeLiveMarket.venue}` : null;
+  const showBook = tapeMarket !== null && (rightPanel === 'orderflow' || rightPanel === 'book');
+  // Only the order flow panel's footprint looks back at saved books.
   const recordBook = tapeMarket !== null && rightPanel === 'orderflow';
   const liveWants = useMemo((): LiveWant[] => {
     if (!liveSettings.enabled) return [];
@@ -429,11 +434,11 @@ export function App() {
       const id = `${m.symbol}@${m.venue}`;
       const entry = byMarket.get(id) ?? { venue: m.venue, symbol: m.symbol, timeframes: new Set<string>(), book: false };
       entry.timeframes.add(tf);
-      if (recordBook && id === tapeMarket) entry.book = true;
+      if (showBook && id === tapeMarket) entry.book = true;
       byMarket.set(id, entry);
     }
     return [...byMarket.values()].map((e) => ({ venue: e.venue, symbol: e.symbol, timeframes: [...e.timeframes].sort(), book: e.book }));
-  }, [liveSettings.enabled, liveSettings.timeframe, shownPanes, tapeMarket, recordBook]);
+  }, [liveSettings.enabled, liveSettings.timeframe, shownPanes, tapeMarket, showBook]);
   const liveLake = lakeState.status === 'ready' ? lakeState.lake : null;
   const onLiveBarsSaved = useCallback(() => {
     if (liveLake === null) return;
@@ -835,6 +840,7 @@ export function App() {
   // ---- Shell: live switch, quotes, tabs, timeframes, compare, ranges ----
   const liveControls = controlsOf(liveSettings, activeLiveChart);
   const liveVenueStatus = liveControls.streaming ? feed.status[liveControls.venue] : undefined;
+  const bookConnected = feed.online && activeLiveMarket !== null && feed.status[activeLiveMarket.venue]?.state === 'live';
   const badge = badgeOf(liveSettings.enabled, feed.online, liveControls.streaming, liveVenueStatus);
   const liveDetail =
     feed.error ??
@@ -1008,7 +1014,7 @@ export function App() {
         indicatorsFor={(bars, ids) => (indicatorSpecs === null ? [] : computeIndicators(indicatorSpecs, bars, ids).indicators)}
         drawings={workspace.drawings}
         onFile={onFile}
-        status={allSeries.length > 0 ? `${allSeries.length} series · ${lakeState.status === 'ready' && lakeState.persistent ? 'saved on this device' : 'in memory'}` : 'No data loaded'}
+        status={allSeries.length > 0 ? `${allSeries.length} series, ${lakeState.status === 'ready' && lakeState.persistent ? 'saved on this device' : 'in memory'}` : 'No data loaded'}
         offline={!offline.online}
         />
       </OmsProvider>
@@ -1249,7 +1255,7 @@ export function App() {
                     type="button"
                     data-testid="alert-toast"
                     data-panel={alertToast.panel}
-                    className="animate-pop-in absolute right-4 bottom-4 z-30 flex max-w-[min(420px,80%)] items-center gap-2 rounded-md border border-accent/40 bg-panel-raised px-3 py-2 text-left text-[12.5px] text-ink shadow-[0_8px_24px_rgb(0_0_0/0.45)] hover:border-accent"
+                    className="animate-pop-in absolute right-4 bottom-4 z-30 flex max-w-[min(420px,80%)] items-center gap-2 rounded-lg border border-edge-strong bg-panel-raised px-3 py-2 text-left text-[12.5px] text-ink shadow-[0_8px_24px_rgb(0_0_0/0.45)] hover:bg-panel-hover"
                     onClick={() => {
                       setAlertToast(null);
                       setRightPanel(alertToast.panel);
@@ -1314,6 +1320,26 @@ export function App() {
                   />
                 </div>
               )}
+              {rightPanel === 'book' &&
+                (feed.tape !== null ? (
+                  <Fill>
+                    <OrderBook key={feed.tape.market} source={feed.tape} connected={bookConnected} />
+                  </Fill>
+                ) : (
+                  <PanelEmpty
+                    icon={BookOpen}
+                    testId="order-book-empty"
+                    className="flex-1"
+                    title={liveSettings.enabled ? 'This chart is not a live market' : 'Live data is off'}
+                    action={
+                      <button type="button" className={EMPTY_ACTION} onClick={liveSettings.enabled ? () => setSymbolSearchOpen(true) : toggleLive}>
+                        {liveSettings.enabled ? 'Pick a crypto market' : 'Turn on Live'}
+                      </button>
+                    }
+                  >
+                    The order book shows the resting bids and asks of a Binance or Hyperliquid market.
+                  </PanelEmpty>
+                ))}
               {rightPanel === 'heatmap' && (
                 <Scroll>
                   <HeatmapPanel
@@ -1412,7 +1438,7 @@ export function App() {
               )}
               {rightPanel === 'orderflow' && (
                 <Fill>
-                  <OrderFlowPanel lake={openedLake} coreReady={core.status === 'ready'} onWritten={onLakeWritten} live={feed.tape} />
+                  <OrderFlowPanel lake={openedLake} coreReady={core.status === 'ready'} onWritten={onLakeWritten} live={feed.tape} connected={bookConnected} />
                 </Fill>
               )}
             </RightDock>
@@ -1495,10 +1521,10 @@ function EmptyState({ live, ready, onLive, onSearch, onFile }: EmptyStateProps) 
               <button type="button" data-testid="empty-live" className="h-8 rounded-md bg-accent px-3 text-[13px] font-medium text-canvas hover:bg-accent-strong" onClick={onLive}>
                 Turn on Live
               </button>
-              <button type="button" className="h-8 rounded-md border border-edge-strong px-3 text-[13px] text-ink hover:bg-panel-hover" onClick={onSearch}>
+              <button type="button" className="h-8 rounded-md bg-panel-raised px-3 text-[13px] text-ink hover:bg-panel-hover" onClick={onSearch}>
                 Search symbols
               </button>
-              <label className="flex h-8 cursor-pointer items-center rounded-md border border-edge-strong px-3 text-[13px] text-ink hover:bg-panel-hover">
+              <label className="flex h-8 cursor-pointer items-center rounded-md bg-panel-raised px-3 text-[13px] text-ink hover:bg-panel-hover">
                 Open bars (JSON)
                 <input type="file" accept="application/json,.json" className="sr-only" onChange={onFile} />
               </label>

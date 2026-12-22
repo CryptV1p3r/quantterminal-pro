@@ -2,6 +2,8 @@ import type { NormalizedBar } from '@quantterminal/sdk';
 import { X } from 'lucide-react';
 import { useImperativeHandle, useRef, type ReactNode, type Ref } from 'react';
 
+import { PairMark } from '../coins/PairMark.tsx';
+import { venueLabel } from '../live/markets.ts';
 import { cn } from '../ui/cn.ts';
 
 /** Where the pane's data comes from, shown as a dot beside the symbol. */
@@ -35,7 +37,7 @@ const STATUS: Record<Exclude<LegendStatus, null>, { color: string; label: string
   connecting: { color: 'bg-warn', label: 'Connecting' },
   reconnecting: { color: 'bg-warn', label: 'Reconnecting' },
   offline: { color: 'bg-down', label: 'Offline' },
-  replay: { color: 'bg-accent', label: 'Replay' },
+  replay: { color: 'bg-mark', label: 'Replay' },
 };
 
 /** `1.23K`, `4.5M`, `6.78B`: volume in at most four significant figures. */
@@ -52,8 +54,8 @@ export function compactNumber(value: number): string {
   return abs >= 100 ? value.toFixed(0) : value.toFixed(abs >= 1 ? 2 : 4);
 }
 
-/** Price figures take the colour of the bar's change. */
-const VALUE = 'group-data-[tone=up]/legend:text-up group-data-[tone=down]/legend:text-down';
+/** The change takes the colour of its direction; the prices stay neutral. */
+const CHANGE = 'group-data-[tone=up]/legend:text-up group-data-[tone=down]/legend:text-down';
 
 const formatPrice = (value: number, decimals: number) =>
   value.toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
@@ -120,15 +122,16 @@ export function ChartLegend({ info, indicators, onRemoveIndicator, children, ref
       ref={rootRef}
       data-testid="chart-legend"
       data-tone="flat"
-      className="group/legend pointer-events-none absolute top-1.5 left-2 z-[2] flex max-w-[calc(100%-5rem)] flex-col gap-0.5 text-[12px] leading-[18px] select-none"
+      className="group/legend pointer-events-none absolute top-2.5 left-3 z-[2] flex max-w-[calc(100%-5rem)] flex-col gap-0.5 text-[12px] leading-[18px] select-none"
     >
       <div className="flex min-w-0 flex-wrap items-center gap-x-2">
         <span className="flex items-center gap-1.5 font-medium text-ink" title={info.title ?? undefined}>
-          <span data-testid="legend-symbol" className="text-[13px] font-semibold tracking-[0.01em]">
+          <PairMark instrument={`${info.symbol}@${info.venue}`} size={18} className="mr-0.5" />
+          <span data-testid="legend-symbol" className="text-[13px] font-semibold">
             {info.symbol}
           </span>
           {info.timeframe !== null && <span className="text-ink-muted">{info.timeframe}</span>}
-          <span className="text-ink-muted">{info.venue}</span>
+          <span className="text-ink-muted">{venueLabel(info.venue)}</span>
           {status !== null && (
             <span
               data-testid="legend-status"
@@ -141,18 +144,18 @@ export function ChartLegend({ info, indicators, onRemoveIndicator, children, ref
         </span>
         <span className="tnum flex items-center gap-x-2 text-ink-muted">
           <span>
-            <b className="font-normal text-ink-faint">O</b> <span className={VALUE} ref={(el) => void (fields.current.o = el)} />
+            <b className="font-normal text-ink-faint">O</b> <span className="text-ink" ref={(el) => void (fields.current.o = el)} />
           </span>
           <span>
-            <b className="font-normal text-ink-faint">H</b> <span className={VALUE} ref={(el) => void (fields.current.h = el)} />
+            <b className="font-normal text-ink-faint">H</b> <span className="text-ink" ref={(el) => void (fields.current.h = el)} />
           </span>
           <span>
-            <b className="font-normal text-ink-faint">L</b> <span className={VALUE} ref={(el) => void (fields.current.l = el)} />
+            <b className="font-normal text-ink-faint">L</b> <span className="text-ink" ref={(el) => void (fields.current.l = el)} />
           </span>
           <span>
-            <b className="font-normal text-ink-faint">C</b> <span className={VALUE} data-testid="legend-close" ref={(el) => void (fields.current.c = el)} />
+            <b className="font-normal text-ink-faint">C</b> <span className="text-ink" data-testid="legend-close" ref={(el) => void (fields.current.c = el)} />
           </span>
-          <span className={VALUE} data-testid="legend-change" ref={(el) => void (fields.current.d = el)} />
+          <span className={CHANGE} data-testid="legend-change" ref={(el) => void (fields.current.d = el)} />
           <span>
             <b className="font-normal text-ink-faint">Vol</b> <span ref={(el) => void (fields.current.v = el)} className="text-ink-muted" />
           </span>

@@ -24,24 +24,30 @@
   --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
-  /* Surfaces: the canvas the charts sit on, raised layers (menus, panels' headers), hover fills. */
-  --color-canvas: #0f0f0f;
-  --color-panel: #0f0f0f;
-  --color-panel-raised: #14161c;
-  --color-panel-hover: #1e222d;
-  /* Hairlines between regions, and the stronger edge of inputs and focusable controls. */
-  --color-panel-edge: #1e222d;
-  --color-edge-strong: #2a2e39;
-  /* Text: primary, secondary, and faint (decorative only, never body copy). */
-  --color-ink: #d1d4dc;
-  --color-ink-muted: #8a8f9c;
-  --color-ink-faint: #5d606b;
-  /* QuantTerminal cyan: state only (active tool, focus, live, the Trade action). */
-  --color-accent: #4fc3f7;
-  --color-accent-strong: #29b6f6;
-  --color-up: #26a69a;
-  --color-down: #ef5350;
-  --color-warn: #f5a623;
+  /*
+   * The interface is neutral so that colour always means the market: price direction, coin icons
+   * and what is drawn on a chart. The canvas and chart copies live in `ui/palette.ts`.
+   */
+  /* Surfaces: the ground between panels, panels and charts, raised layers (menus, inputs), hover. */
+  --color-canvas: #08090a;
+  --color-panel: #101113;
+  --color-panel-raised: #1a1c1f;
+  --color-panel-hover: #212327;
+  /* Hairlines inside a panel, and the stronger edge of floating layers. */
+  --color-panel-edge: #1c1e21;
+  --color-edge-strong: #2c2f34;
+  /* Text: primary, secondary, and faint (labels of a value next to them, never body copy). */
+  --color-ink: #e6e8ea;
+  --color-ink-muted: #8d9299;
+  --color-ink-faint: #5e636a;
+  /* Selection, focus and the primary action: the brightest neutral. */
+  --color-accent: #f4f5f6;
+  --color-accent-strong: #ffffff;
+  --color-up: #2fb98a;
+  --color-down: #ee5d6c;
+  --color-warn: #eba53a;
+  /* Drawings, positions, icebergs: marks put on the market. */
+  --color-mark: #5ab0f2;
 
   --animate-pop-in: pop-in 120ms ease-out;
   --animate-slide-in-right: slide-in-right 160ms ease-out;
@@ -83,6 +89,11 @@ body {
   text-rendering: optimizeLegibility;
 }
 
+/* Ticked boxes and sliders are neutral like every other control. */
+input {
+  accent-color: var(--color-ink);
+}
+
 /* Numbers line up in columns everywhere: quotes, tables, axes' neighbours, timers. */
 .tnum,
 input[type="number"],
@@ -93,6 +104,15 @@ table {
 :focus-visible {
   outline: 1px solid var(--color-accent);
   outline-offset: 1px;
+}
+
+/*
+ * A control inside a raised card is raised once more, or it would vanish into the card: whatever a
+ * `bg-panel-raised` surface holds sees the next two steps under the same names.
+ */
+.bg-panel-raised > * {
+  --color-panel-raised: #26292d;
+  --color-panel-hover: #2f3338;
 }
 
 /* Quiet scrollbars that match the dark surfaces. */
@@ -111,6 +131,18 @@ table {
   *::after {
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
+  }
+}
+
+/* Selects and number fields: a filled well without an outline, brighter while used. */
+@utility field {
+  height: 28px;
+  border-radius: 6px;
+  padding-inline: 8px;
+  background: var(--color-panel-raised);
+  color: var(--color-ink);
+  &:hover {
+    background: var(--color-panel-hover);
   }
 }
 

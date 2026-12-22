@@ -14,12 +14,15 @@ import {
 } from 'lightweight-charts';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
-import { groupedPriceFormat } from '../chart/priceFormat.ts';
+import { groupedPriceFormat, priceFormatter } from '../chart/priceFormat.ts';
 import { FootprintSeries, type FootprintData, type FootprintOptions, type FootprintPaintStats } from './footprintSeries.ts';
 import { footprintItems, formatSize, type FootprintItem } from './model.ts';
 import { OrderflowOverlay } from './overlay.ts';
+import { CANVAS_SANS, PALETTE } from '../ui/palette.ts';
 
 interface Props {
+  /** What the bars are of (market and bar length): another one shows its whole tape again. */
+  tape: string;
   footprint: Footprint | null;
   delta: DeltaBars | null;
   profile: PriceProfile | null;
@@ -45,13 +48,15 @@ const decimalsOf = (step: number) => Math.max(0, Math.min(10, Math.ceil(-Math.lo
  * Footprint candles over the loaded tape with stacked imbalance zones and the composite profile,
  * and the cumulative volume delta as candles in a pane below.
  */
-export function FootprintChart({ footprint, delta, profile, showZones, showProfile, onPickTime, cursorMs = null }: Props) {
+export function FootprintChart({ tape, footprint, delta, profile, showZones, showProfile, onPickTime, cursorMs = null }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const handlesRef = useRef<Handles | null>(null);
   const [stats, setStats] = useState<FootprintPaintStats>({ bars: 0, cells: 0, imbalances: 0, text: false });
   const [hover, setHover] = useState<FootprintItem | null>(null);
   const items = useMemo(() => (footprint === null ? [] : footprintItems(footprint)), [footprint]);
   const live = useRef({ items, onPickTime, timeframeMs: 60_000 });
+  /** The user zoomed or panned: new bars no longer refit the chart. A double click shows everything again. */
+  const moved = useRef(false);
   live.current = { items, onPickTime, timeframeMs: footprint === null || items.length < 2 ? 60_000 : ((items[1]?.time ?? 0) - (items[0]?.time ?? 0)) * 1000 };
 
   useEffect(() => {
@@ -59,8 +64,8 @@ export function FootprintChart({ footprint, delta, profile, showZones, showProfi
     if (container === null) return undefined;
     const chart = createChart(container, {
       autoSize: true,
-      layout: { background: { type: ColorType.Solid, color: '#0f0f0f' }, textColor: '#8a8f9c', fontFamily: '"IBM Plex Sans", ui-sans-serif, system-ui, sans-serif', fontSize: 11, attributionLogo: false, panes: { separatorColor: '#1e222d' } },
-      grid: { vertLines: { color: '#17191f' }, horzLines: { color: '#17191f' } },
+      layout: { background: { type: ColorType.Solid, color: PALETTE.panel }, textColor: PALETTE.muted, fontFamily: CANVAS_SANS, fontSize: 11, attributionLogo: false, panes: { separatorColor: PALETTE.line } },
+      grid: { vertLines: { color: '#17191b' }, horzLines: { color: '#17191b' } },
       timeScale: { timeVisible: true, secondsVisible: true, barSpacing: 64, minBarSpacing: 2 },
       rightPriceScale: { scaleMargins: { top: 0.04, bottom: 0.06 } },
     });
@@ -71,12 +76,12 @@ export function FootprintChart({ footprint, delta, profile, showZones, showProfi
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => setStats(s));
     };
-    const footprintSeries = chart.addCustomSeries(view, {});
+    const footprintSeries = chart.addCustomSeries(view, { color: PALETTE.edge, priceLineColor: PALETTE.muted });
     const overlay = new OrderflowOverlay();
     footprintSeries.attachPrimitive(overlay);
     const cvd = chart.addSeries(
       CandlestickSeries,
-      { upColor: '#26a69a', downColor: '#ef5350', wickUpColor: '#26a69a', wickDownColor: '#ef5350', borderVisible: false, title: 'CVD' },
+      { upColor: PALETTE.up, downColor: PALETTE.down, wickUpColor: PALETTE.up, wickDownColor: PALETTE.down, borderVisible: false, title: 'CVD' },
       1,
     );
     chart.panes()[1]?.setStretchFactor(0.28);
@@ -92,14 +97,34 @@ export function FootprintChart({ footprint, delta, profile, showZones, showProfi
     };
     chart.subscribeCrosshairMove(onMove);
     chart.subscribeClick(onClick);
+    const onZoom = () => {
+      moved.current = true;
+    };
+    const onDrag = (e: PointerEvent) => {
+      if (e.buttons !== 0) moved.current = true;
+    };
+    const onShowAll = () => {
+      moved.current = false;
+      chart.timeScale().fitContent();
+    };
+    container.addEventListener('wheel', onZoom, { passive: true, capture: true });
+    container.addEventListener('pointermove', onDrag, true);
+    container.addEventListener('dblclick', onShowAll);
     return () => {
       cancelAnimationFrame(frame);
+      container.removeEventListener('wheel', onZoom, true);
+      container.removeEventListener('pointermove', onDrag, true);
+      container.removeEventListener('dblclick', onShowAll);
       chart.unsubscribeCrosshairMove(onMove);
       chart.unsubscribeClick(onClick);
       handlesRef.current = null;
       chart.remove();
     };
   }, []);
+
+  useEffect(() => {
+    moved.current = false;
+  }, [tape]);
 
   useEffect(() => {
     const h = handlesRef.current;
@@ -109,7 +134,7 @@ export function FootprintChart({ footprint, delta, profile, showZones, showProfi
       const precision = decimalsOf(footprint.tick_size);
       h.footprint.applyOptions({ priceFormat: groupedPriceFormat(precision, footprint.tick_size) });
     }
-    h.chart.timeScale().fitContent();
+    if (!moved.current) h.chart.timeScale().fitContent();
   }, [items, footprint]);
 
   useEffect(() => {
@@ -143,7 +168,28 @@ export function FootprintChart({ footprint, delta, profile, showZones, showProfi
   const shown = hover ?? cursorBar ?? items[items.length - 1] ?? null;
   const zones = footprint?.zones ?? [];
   return (
-    <div className="relative h-full min-h-0">
+    <div className="flex h-full min-h-0 flex-col">
+      {shown !== null && (
+        <div data-testid="footprint-legend" className="flex h-6 shrink-0 items-center gap-3 overflow-hidden px-2 text-[11px] whitespace-nowrap tabular-nums text-ink-muted">
+          <span className="text-ink">{new Date(shown.time * 1000).toISOString().slice(11, 19)}</span>
+          <span>
+            Close <span className="text-ink">{priceFormatter(decimalsOf(footprint?.tick_size ?? 0.01))(shown.close)}</span>
+          </span>
+          <span>
+            Volume <span className="text-ink">{formatSize(shown.volume)}</span>
+          </span>
+          <span>
+            Delta{' '}
+            <span className={shown.delta >= 0 ? 'text-up' : 'text-down'}>
+              {shown.delta >= 0 ? '+' : ''}
+              {formatSize(shown.delta)}
+            </span>
+          </span>
+          <span>
+            Trades <span className="text-ink">{shown.trades}</span>
+          </span>
+        </div>
+      )}
       <div
         ref={containerRef}
         data-testid="footprint-chart"
@@ -154,14 +200,8 @@ export function FootprintChart({ footprint, delta, profile, showZones, showProfi
         data-text={stats.text ? 'yes' : 'no'}
         data-zones={zones.length}
         data-open-zones={zones.filter((z) => z.mitigated_ts_ms === null).length}
-        className="h-full w-full"
+        className="min-h-0 w-full flex-1"
       />
-      {shown !== null && (
-        <div data-testid="footprint-legend" className="pointer-events-none absolute left-2 top-1 z-10 rounded bg-panel/80 px-2 py-0.5 font-mono text-[11px] text-ink-muted">
-          {new Date(shown.time * 1000).toISOString().slice(11, 19)} · O {shown.open} H {shown.high} L {shown.low} C {shown.close} · vol {formatSize(shown.volume)} ·{' '}
-          <span className={shown.delta >= 0 ? 'text-up' : 'text-down'}>Δ {shown.delta >= 0 ? '+' : ''}{formatSize(shown.delta)}</span> · {shown.trades} trades · POC {shown.poc ?? '—'}
-        </div>
-      )}
     </div>
   );
 }

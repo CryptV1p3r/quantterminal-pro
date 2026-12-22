@@ -32,10 +32,10 @@ const describe = (t: SessionTemplate) =>
 const time = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
 const price = (x: number | null) => (x === null ? '—' : formatPrice(x));
 
-const CARD = 'flex min-w-0 flex-col gap-2.5 rounded-md border border-panel-edge p-3';
+const CARD = 'flex min-w-0 flex-col gap-2.5 rounded-md bg-panel-raised p-3';
 const HEADING = 'text-[12px] font-semibold text-ink';
 const LABEL = 'flex min-w-0 flex-col gap-1 text-ink-muted';
-const FIELD = 'h-7 w-full rounded border border-panel-edge bg-panel px-1.5 text-ink';
+const FIELD = 'h-7 w-full rounded-md bg-panel-raised px-1.5 text-ink';
 
 /**
  * The session template manager: which sessions shade the charts (built-in templates and the
@@ -180,7 +180,7 @@ export function SessionsPanel({ setup, onSetup, active, activeLabel, fired, onCl
                         key={d}
                         type="button"
                         aria-pressed={on}
-                        className={`h-7 flex-1 rounded border ${on ? 'border-accent/50 bg-accent/15 text-accent' : 'border-panel-edge text-ink-muted hover:bg-panel-edge'}`}
+                        className={`h-7 flex-1 rounded-md ${on ? 'bg-edge-strong text-ink' : 'bg-panel-raised text-ink-muted hover:text-ink'}`}
                         onClick={() => setForm({ ...form, weekdays: on ? form.weekdays.filter((x) => x !== i + 1) : [...form.weekdays, i + 1] })}
                       >
                         {d.slice(0, 2)}
@@ -200,7 +200,7 @@ export function SessionsPanel({ setup, onSetup, active, activeLabel, fired, onCl
                     onChange={(e) => setForm({ ...form, color: e.target.value })}
                   />
                 </label>
-                <button type="submit" data-testid="session-add" className="ml-auto h-7 rounded-md bg-accent px-3 font-semibold text-[#0b1218] hover:bg-accent-strong">
+                <button type="submit" data-testid="session-add" className="ml-auto h-7 rounded-md bg-accent px-3 font-semibold text-canvas hover:bg-accent-strong">
                   Add session
                 </button>
               </div>
@@ -220,7 +220,7 @@ export function SessionsPanel({ setup, onSetup, active, activeLabel, fired, onCl
               Session
               <select
                 data-testid="session-analytics"
-                className="rounded border border-panel-edge bg-panel px-1 py-0.5 text-ink"
+                className="rounded-md bg-panel-raised px-1 py-0.5 text-ink"
                 value={setup.analytics ?? ''}
                 onChange={(e) => update({ analytics: e.target.value === '' ? null : e.target.value })}
               >
@@ -237,7 +237,7 @@ export function SessionsPanel({ setup, onSetup, active, activeLabel, fired, onCl
                 σ bands
                 <input
                   data-testid="session-bands"
-                  className="w-16 rounded border border-panel-edge bg-panel px-1 py-0.5 text-ink"
+                  className="w-16 rounded-md bg-panel-raised px-1 py-0.5 text-ink"
                   value={bandsText}
                   onChange={(e) => onBands(e.target.value)}
                 />
@@ -249,7 +249,7 @@ export function SessionsPanel({ setup, onSetup, active, activeLabel, fired, onCl
                   type="number"
                   min={1}
                   max={1440}
-                  className="w-14 rounded border border-panel-edge bg-panel px-1 py-0.5 text-ink"
+                  className="w-14 rounded-md bg-panel-raised px-1 py-0.5 text-ink"
                   value={setup.ibMinutes}
                   onChange={(e) => update({ ibMinutes: Math.min(1440, Math.max(1, Math.round(Number(e.target.value) || 1))) })}
                 />
@@ -260,7 +260,7 @@ export function SessionsPanel({ setup, onSetup, active, activeLabel, fired, onCl
                   type="number"
                   min={4}
                   max={200}
-                  className="w-14 rounded border border-panel-edge bg-panel px-1 py-0.5 text-ink"
+                  className="w-14 rounded-md bg-panel-raised px-1 py-0.5 text-ink"
                   value={setup.profileRows}
                   onChange={(e) => update({ profileRows: Math.min(200, Math.max(4, Math.round(Number(e.target.value) || 4))) })}
                 />
@@ -282,7 +282,7 @@ export function SessionsPanel({ setup, onSetup, active, activeLabel, fired, onCl
                 </label>
               ))}
             </div>
-            <div data-testid="session-summary" className="rounded border border-panel-edge p-2 text-ink-muted">
+            <div data-testid="session-summary" className="rounded-md bg-panel-raised p-2 text-ink-muted">
               {active === null || activeLabel === null ? (
                 'No chart selected.'
               ) : active.note !== null ? (

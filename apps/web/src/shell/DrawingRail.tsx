@@ -52,7 +52,7 @@ export const TOOL_GROUPS: readonly { id: string; label: string; tools: readonly 
 const KEYS: Partial<Record<ChartTool, string>> = { trendline: 'Alt+T', hline: 'Alt+H', vline: 'Alt+V', fib: 'Alt+F', brush: 'Alt+B' };
 
 const RAIL_BUTTON =
-  'relative grid size-9 place-items-center rounded-md text-ink-muted transition-colors hover:bg-panel-hover hover:text-ink aria-pressed:bg-accent/12 aria-pressed:text-accent';
+  'relative grid size-9 shrink-0 place-items-center rounded-lg text-ink-muted transition-colors hover:bg-panel-hover hover:text-ink aria-pressed:bg-panel-raised aria-pressed:text-ink';
 
 function ToolIcon({ tool, className = 'size-[18px]' }: { tool: ChartTool; className?: string }) {
   const I = ICONS[tool];
@@ -81,7 +81,7 @@ export function DrawingRail({ tool, prefs, drawingCount, onTool, onPref, onClear
     onTool(tool === t ? null : t);
   };
   return (
-    <nav data-testid="drawing-rail" aria-label="Drawing tools" className="flex w-11 shrink-0 flex-col items-center gap-0.5 border-r border-panel-edge bg-panel py-1.5">
+    <nav data-testid="drawing-rail" aria-label="Drawing tools" className="no-scrollbar flex w-11 shrink-0 flex-col items-center gap-0.5 overflow-y-auto">
       <Tip label="Cross" side="right" shortcut="Esc">
         <button type="button" data-testid="tool-cursor" aria-label="Cross" aria-pressed={tool === null} className={RAIL_BUTTON} onClick={() => onTool(null)}>
           <Crosshair className="size-[18px]" strokeWidth={1.5} />
@@ -180,7 +180,7 @@ export function DrawingRail({ tool, prefs, drawingCount, onTool, onPref, onClear
 }
 
 function Divider() {
-  return <span aria-hidden="true" className="my-1 h-px w-6 bg-panel-edge" />;
+  return <span aria-hidden="true" className="h-2 shrink-0" />;
 }
 
 function Toggle({ testId, label, on, onChange, children }: { testId: string; label: string; on: boolean; onChange: (on: boolean) => void; children: ReactNode }) {

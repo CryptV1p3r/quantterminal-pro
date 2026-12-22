@@ -8,7 +8,7 @@ export const IMPORT_BARS_INPUT = 'qt-import-bars';
 
 /** Primary action style for an empty state (a button, or a label that opens a file input). */
 export const EMPTY_ACTION =
-  'inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-accent/15 px-3 text-[12.5px] font-medium text-accent ring-1 ring-accent/30 ring-inset hover:bg-accent/25 disabled:cursor-default disabled:opacity-45';
+  'inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-accent px-3 text-[12.5px] font-semibold text-canvas hover:bg-accent-strong disabled:cursor-default disabled:opacity-45';
 
 interface EmptyStateProps {
   icon: LucideIcon;
@@ -52,7 +52,7 @@ function CliDisclosure({ command, testId }: { command: string; testId: string })
         <ChevronRight className="size-3 transition-transform group-open:rotate-90" />
         Advanced: CLI command
       </summary>
-      <div className="mt-2 flex items-start gap-2 rounded-md border border-panel-edge bg-panel-raised px-2.5 py-2">
+      <div className="mt-2 flex items-start gap-2 rounded-lg bg-panel-raised px-2.5 py-2">
         <code className="min-w-0 flex-1 font-mono text-[11.5px] leading-relaxed break-all text-ink-muted">{command}</code>
         <button
           type="button"

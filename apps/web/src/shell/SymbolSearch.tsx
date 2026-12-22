@@ -2,12 +2,12 @@ import type { LiveMarketInfo, LiveVenue } from '@quantterminal/sdk/live';
 import { LayoutList, Search } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
+import { PairMark } from '../coins/PairMark.tsx';
 import { filterMarkets, formatPct, formatPrice, marketTitle } from '../live/browse.ts';
-import { VENUE_LABELS } from '../live/markets.ts';
+import { VENUE_LABELS, venueLabel } from '../live/markets.ts';
 import { useMarketList } from '../live/useMarketList.ts';
 import { cn } from '../ui/cn.ts';
 import { Dialog, DialogContent, Tip } from '../ui/primitives.tsx';
-import { SymbolMark } from './Watchlist.tsx';
 
 type Source = 'all' | 'lake' | LiveVenue;
 const SOURCES: readonly { id: Source; label: string }[] = [
@@ -75,7 +75,7 @@ export function SymbolSearch({ open, onOpenChange, lake, current, onPick, onBrow
         if (q !== '' && !instrument.toUpperCase().includes(q)) continue;
         const market = quotes.get(instrument) ?? null;
         const alias = market === null ? null : marketTitle(market);
-        const description = market === null ? timeframes.join(' · ') : (alias?.title ?? (market.venue === 'hyperliquid' ? `${market.base} perpetual` : `${market.base} / ${market.quote}`));
+        const description = market === null ? timeframes.join(', ') : (alias?.title ?? (market.venue === 'hyperliquid' ? `${market.base} perpetual` : `${market.base} / ${market.quote}`));
         out.push({ instrument, symbol, venue, description, live: false, market, lake: timeframes });
         seen.add(instrument);
       }
@@ -118,7 +118,7 @@ export function SymbolSearch({ open, onOpenChange, lake, current, onPick, onBrow
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent title="Symbol search" className="w-[min(720px,calc(100vw-2rem))]" data-testid="symbol-search-dialog">
-        <div className="flex items-center gap-2 border-b border-panel-edge px-4">
+        <div className="flex items-center gap-2.5 px-4">
           <Search className="size-4 text-ink-muted" />
           <input
             data-testid="symbol-search-input"
@@ -143,14 +143,14 @@ export function SymbolSearch({ open, onOpenChange, lake, current, onPick, onBrow
             }}
           />
         </div>
-        <div className="flex items-center gap-1 border-b border-panel-edge px-3 py-2">
+        <div className="flex items-center gap-1 px-3 pb-2">
           {SOURCES.map((s) => (
             <button
               key={s.id}
               type="button"
               data-testid={`symbol-source-${s.id}`}
               aria-pressed={source === s.id}
-              className="h-7 rounded-full px-3 text-[12px] text-ink-muted hover:bg-panel-hover hover:text-ink aria-pressed:bg-ink aria-pressed:text-canvas"
+              className="h-7 rounded-md px-2.5 text-[12px] text-ink-muted hover:bg-panel-hover hover:text-ink aria-pressed:bg-edge-strong aria-pressed:text-ink"
               onClick={() => setSource(s.id)}
             >
               {s.label}
@@ -173,17 +173,17 @@ export function SymbolSearch({ open, onOpenChange, lake, current, onPick, onBrow
               data-index={i}
               data-testid="symbol-option"
               data-instrument={row.instrument}
-              className={cn('flex h-10 cursor-pointer items-center gap-3 px-4', i === highlight ? 'bg-panel-hover' : 'hover:bg-panel-hover', row.instrument === current && 'shadow-[inset_2px_0_0_var(--color-accent)]')}
+              className={cn('mx-1.5 flex h-11 cursor-pointer items-center gap-3 rounded-lg px-2.5', i === highlight ? 'bg-panel-hover' : 'hover:bg-panel-hover', row.instrument === current && 'bg-edge-strong/60')}
               onMouseMove={() => setHighlight(i)}
               onClick={() => pick(row)}
             >
-              <SymbolMark symbol={row.symbol} />
+              <PairMark instrument={row.instrument} size={24} />
               <span className="w-32 shrink-0 truncate text-[13px] font-semibold text-ink">{row.symbol}</span>
               <span className="flex min-w-0 flex-1 items-center gap-2">
                 {row.lake !== null && (
                   <Tip label={`In the lake: ${row.lake.join(', ')}`}>
-                    <span data-testid="symbol-lake-chip" className="shrink-0 rounded border border-accent/40 px-1 py-px text-[10px] leading-none font-semibold text-accent">
-                      LAKE
+                    <span data-testid="symbol-lake-chip" className="shrink-0 rounded bg-edge-strong px-1.5 py-0.5 text-[10.5px] leading-none text-ink-muted">
+                      Saved
                     </span>
                   </Tip>
                 )}
@@ -199,7 +199,7 @@ export function SymbolSearch({ open, onOpenChange, lake, current, onPick, onBrow
                   </>
                 )}
               </span>
-              <span className="w-24 shrink-0 text-right text-[11px] text-ink-muted">{Object.hasOwn(VENUE_LABELS, row.venue) ? VENUE_LABELS[row.venue as LiveVenue] : row.venue}</span>
+              <span className="w-24 shrink-0 text-right text-[11px] text-ink-muted">{venueLabel(row.venue)}</span>
             </div>
           ))}
         </div>

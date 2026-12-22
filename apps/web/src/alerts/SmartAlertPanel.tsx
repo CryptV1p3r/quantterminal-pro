@@ -11,6 +11,7 @@ import type { NormalizedBar } from '@quantterminal/sdk';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { ChartMarker } from '../chart/ChartPane.tsx';
+import { PairMark } from '../coins/PairMark.tsx';
 import { toBarArrays } from '../indicators/series.ts';
 import { useOms } from '../oms/session.tsx';
 import { ConnectOms, useOmsReady } from '../ui/ConnectOms.tsx';
@@ -30,6 +31,7 @@ import {
   type SmartAlertEvent,
   type TargetRule,
 } from './smartAlerts.ts';
+import { PALETTE } from '../ui/palette.ts';
 
 export const EXAMPLE_RULE = 'alert me if BTC reclaims 68k with volume > 2x 20-bar average and funding is positive';
 
@@ -46,13 +48,13 @@ interface SmartAlertPanelProps {
   onMarkers: (paneId: string | null, markers: ChartMarker[]) => void;
 }
 
-const input = 'rounded border border-panel-edge bg-panel px-2 py-0.5';
-const button = 'rounded border border-panel-edge px-2 py-0.5 hover:bg-panel-edge disabled:opacity-40';
+const input = 'rounded-md bg-panel-raised px-2 py-0.5';
+const button = 'rounded-md bg-panel-raised px-2 py-0.5 hover:bg-panel-hover disabled:opacity-40';
 const POLL_MS = 3_000;
 
 function Truth({ value }: { value: boolean | null }) {
   const [text, tone] = value === true ? ['true', 'bg-up/20 text-up'] : value === false ? ['false', 'bg-down/20 text-down'] : ['unknown', 'bg-panel-edge text-ink-muted'];
-  return <span className={`rounded px-1 text-[10px] font-bold uppercase ${tone}`}>{text}</span>;
+  return <span className={`rounded px-1 text-[10px] font-semibold ${tone}`}>{text}</span>;
 }
 
 /** The rule tree with each node's value on the last bar. */
@@ -62,7 +64,7 @@ function Tree({ node, depth = 0 }: { node: AlertNodeState; depth?: number }) {
     <li data-testid="alert-node" data-op={node.op} data-value={String(node.value)} className="flex flex-col gap-0.5">
       <div className="flex items-center gap-1.5" style={{ paddingLeft: depth * 14 }}>
         {composite ? (
-          <span className="rounded bg-accent/15 px-1 font-mono text-[10px] font-bold uppercase text-accent">{node.op}</span>
+          <span className="rounded bg-accent/15 px-1 font-mono text-[10px] font-semibold text-accent">{node.op}</span>
         ) : (
           <span className="font-mono text-[10px] text-ink-muted">{node.op}</span>
         )}
@@ -179,7 +181,7 @@ export function SmartAlertPanel({ coreReady, target, onMarkers }: SmartAlertPane
     if (target === null || evaluation === null) return;
     onMarkers(
       target.paneId,
-      evaluation.fired_ts.map((time) => ({ time, position: 'aboveBar', shape: 'arrowDown', color: '#ffb74d', text: 'alert' })),
+      evaluation.fired_ts.map((time) => ({ time, position: 'aboveBar', shape: 'arrowDown', color: PALETTE.warn, text: 'alert' })),
     );
   }, [evaluation, target, onMarkers]);
 
@@ -255,7 +257,7 @@ export function SmartAlertPanel({ coreReady, target, onMarkers }: SmartAlertPane
   };
 
   return (
-    <div data-testid="alerts-panel" className="grid h-full grid-cols-1 gap-3 overflow-auto p-3 text-xs xl:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
+    <div data-testid="alerts-panel" className="grid h-full grid-cols-1 content-start gap-4 overflow-auto p-3 text-xs @[640px]:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
       <section className="flex min-w-0 flex-col gap-2">
         <label className="flex flex-col gap-1">
           <span className="font-semibold">Rule in plain English</span>
@@ -275,7 +277,7 @@ export function SmartAlertPanel({ coreReady, target, onMarkers }: SmartAlertPane
           </div>
         )}
         {rule !== null && (
-          <div className="flex flex-col gap-1.5 rounded border border-panel-edge bg-panel p-2">
+          <div className="flex flex-col gap-1.5 rounded-md bg-panel-raised p-2">
             <div data-testid="alert-explain" className="font-mono text-[11px]">
               {rule.explain}
             </div>
@@ -321,30 +323,30 @@ export function SmartAlertPanel({ coreReady, target, onMarkers }: SmartAlertPane
             <input type="checkbox" checked={push} onChange={(e) => setPush(e.target.checked)} /> push
           </label>
         </div>
-        <fieldset data-testid="bracket-form" className="flex flex-col gap-1.5 rounded border border-panel-edge p-2">
+        <fieldset data-testid="bracket-form" className="flex min-w-0 flex-col gap-1.5 rounded-md bg-panel-raised p-2">
           <legend className="px-1">
             <label className="flex items-center gap-1 font-semibold">
               <input data-testid="bracket-enabled" type="checkbox" checked={withBracket} onChange={(e) => setWithBracket(e.target.checked)} />
               Alert → Bracket order
             </label>
           </legend>
-          <div className={`grid grid-cols-[auto_1fr_auto_1fr] items-center gap-x-2 gap-y-1 ${withBracket ? '' : 'opacity-40'}`}>
+          <div className={`grid grid-cols-[auto_minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-x-2 gap-y-1 ${withBracket ? '' : 'opacity-40'}`}>
             <span className="text-ink-muted">Account</span>
-            <input value={action.account_id} onChange={(e) => setAction({ ...action, account_id: e.target.value })} className={input} />
+            <input value={action.account_id} onChange={(e) => setAction({ ...action, account_id: e.target.value })} className={`${input} w-full min-w-0`} />
             <span className="text-ink-muted">Venue</span>
-            <input data-testid="bracket-venue" value={action.venue} onChange={(e) => setAction({ ...action, venue: e.target.value })} className={input} />
+            <input data-testid="bracket-venue" value={action.venue} onChange={(e) => setAction({ ...action, venue: e.target.value })} className={`${input} w-full min-w-0`} />
             <span className="text-ink-muted">Symbol</span>
-            <input data-testid="bracket-symbol" value={symbol} placeholder="as the venue names it" onChange={(e) => setAction({ ...action, symbol: e.target.value })} className={input} />
+            <input data-testid="bracket-symbol" value={symbol} placeholder="as the venue names it" onChange={(e) => setAction({ ...action, symbol: e.target.value })} className={`${input} w-full min-w-0`} />
             <span className="text-ink-muted">Side / qty</span>
-            <span className="flex gap-1">
+            <span className="flex min-w-0 gap-1">
               <select data-testid="bracket-side" value={action.side} onChange={(e) => setAction({ ...action, side: e.target.value as 'BUY' | 'SELL' })} className={input}>
                 <option value="BUY">Buy</option>
                 <option value="SELL">Sell</option>
               </select>
-              <input data-testid="bracket-qty" type="number" min={0} step="any" value={action.qty} onChange={(e) => setAction({ ...action, qty: Number(e.target.value) })} className={`${input} w-24`} />
+              <input data-testid="bracket-qty" type="number" min={0} step="any" value={action.qty} onChange={(e) => setAction({ ...action, qty: Number(e.target.value) })} className={`${input} w-24 min-w-0 flex-1`} />
             </span>
             <span className="text-ink-muted">Entry</span>
-            <span className="flex gap-1">
+            <span className="flex min-w-0 gap-1">
               <select value={action.entry_type} onChange={(e) => setAction({ ...action, entry_type: e.target.value as 'MARKET' | 'LIMIT' })} className={input}>
                 <option value="MARKET">Market</option>
                 <option value="LIMIT">Limit</option>
@@ -354,7 +356,7 @@ export function SmartAlertPanel({ coreReady, target, onMarkers }: SmartAlertPane
               )}
             </span>
             <span className="text-ink-muted">Stop</span>
-            <span className="flex gap-1">
+            <span className="flex min-w-0 gap-1">
               <input data-testid="bracket-stop" type="number" min={0} step="any" value={action.stop.value} onChange={(e) => setAction({ ...action, stop: { ...action.stop, value: Number(e.target.value) } })} className={`${input} w-16`} />
               <select value={action.stop.kind} onChange={(e) => setAction({ ...action, stop: { ...action.stop, kind: e.target.value as 'percent' | 'atr' } })} className={input}>
                 <option value="percent">% of entry</option>
@@ -364,7 +366,7 @@ export function SmartAlertPanel({ coreReady, target, onMarkers }: SmartAlertPane
             <span className="text-ink-muted">Targets</span>
             <span className="col-span-3 flex flex-wrap items-center gap-1">
               {action.targets.map((t, i) => (
-                <span key={i} className="flex items-center gap-0.5 rounded border border-panel-edge px-1">
+                <span key={i} className="flex items-center gap-0.5 rounded-md bg-panel-raised px-1">
                   <input type="number" min={0} step="any" value={t.r} onChange={(e) => setTarget(i, { r: Number(e.target.value) })} className={`${input} w-14`} />R
                   <input type="number" min={0} max={100} value={Math.round(t.qty_fraction * 100)} onChange={(e) => setTarget(i, { qty_fraction: Number(e.target.value) / 100 })} className={`${input} w-14`} />%
                   <button type="button" className="px-1 text-ink-muted hover:text-down" aria-label="Remove target" disabled={action.targets.length === 1} onClick={() => setAction({ ...action, targets: action.targets.filter((_, j) => j !== i) })}>
@@ -400,7 +402,7 @@ export function SmartAlertPanel({ coreReady, target, onMarkers }: SmartAlertPane
           <button
             type="button"
             data-testid="alert-create"
-            className={`${button} border-accent text-accent`}
+            className="rounded-md px-2 py-1 bg-ink font-medium text-canvas hover:bg-ink/85 disabled:opacity-40"
             disabled={busy || rule === null || target === null || !connected || (withBracket && (Math.abs(fractions - 1) > 1e-9 || symbol === '' || action.qty <= 0))}
             onClick={() => void create()}
           >
@@ -438,13 +440,14 @@ export function SmartAlertPanel({ coreReady, target, onMarkers }: SmartAlertPane
         <div className="flex flex-col gap-1">
           <span className="font-semibold">Alerts on the OMS ({alerts.length})</span>
           {alerts.map((a) => (
-            <div key={a.alert_id} data-testid="smart-alert" data-armed={a.action?.armed ?? false} className="flex flex-col gap-1 rounded border border-panel-edge bg-panel p-2">
+            <div key={a.alert_id} data-testid="smart-alert" data-armed={a.action?.armed ?? false} className="flex flex-col gap-1 rounded-md bg-panel-raised p-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="truncate font-semibold" title={a.text}>
                   {a.name}
                 </span>
-                <span className="shrink-0 text-ink-muted">
-                  {a.symbol}@{a.venue} {a.timeframe} · {a.fired_count} fired
+                <span className="flex shrink-0 items-center gap-1.5 text-ink-muted">
+                  <PairMark instrument={`${a.symbol}@${a.venue}`} size={16} />
+                  {a.symbol}@{a.venue} {a.timeframe}, fired {a.fired_count} times
                 </span>
               </div>
               <span className="font-mono text-[11px] text-ink-muted">{a.explain}</span>
@@ -476,7 +479,7 @@ export function SmartAlertPanel({ coreReady, target, onMarkers }: SmartAlertPane
           <span className="font-semibold">Events</span>
           {events.length === 0 && <span className="text-ink-muted">None yet.</span>}
           {events.map((e) => (
-            <div key={e.seq} data-testid="smart-alert-event" data-kind={e.kind} data-action={e.action?.status ?? ''} className="flex flex-col rounded border border-panel-edge px-2 py-1">
+            <div key={e.seq} data-testid="smart-alert-event" data-kind={e.kind} data-action={e.action?.status ?? ''} className="flex flex-col rounded-md bg-panel-raised px-2 py-1">
               <span className={e.kind === 'error' ? 'text-down' : ''}>{smartEventText(e)}</span>
               <span className="text-[10px] text-ink-muted">
                 {formatTime(e.ts)} UTC{e.bar_ts === null ? '' : ` · bar ${formatTime(e.bar_ts)}`}

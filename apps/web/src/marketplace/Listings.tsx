@@ -183,7 +183,7 @@ function Detail({ ctx, listing, badge, entitled }: { ctx: MarketContext; listing
       <BadgeView state={badge} />
 
       {listing.kind === 'strategy' && (
-        <div className="flex flex-col gap-0.5 rounded border border-panel-edge p-1.5">
+        <div className="flex flex-col gap-0.5 rounded-md bg-panel-raised p-1.5">
           <span className="font-semibold">
             Graduation: <span data-testid="market-stage">{listing.stage}</span>
           </span>
@@ -225,7 +225,7 @@ function Detail({ ctx, listing, badge, entitled }: { ctx: MarketContext; listing
         </div>
       )}
 
-      <div className="flex flex-col gap-0.5 rounded border border-panel-edge p-1.5">
+      <div className="flex flex-col gap-0.5 rounded-md bg-panel-raised p-1.5">
         <span className="font-semibold">Verified track records</span>
         {linked.length === 0 && <span className="text-ink-muted">None linked.</span>}
         {linked.map(({ view, ok }) => (
@@ -254,7 +254,7 @@ function Detail({ ctx, listing, badge, entitled }: { ctx: MarketContext; listing
         )}
       </div>
 
-      <div className="flex flex-col gap-1 rounded border border-panel-edge p-1.5">
+      <div className="flex flex-col gap-1 rounded-md bg-panel-raised p-1.5">
         <div className="flex items-center gap-1">
           <span className="font-semibold">Run on the server</span>
           {!mine && entitled?.active !== true && (
@@ -356,7 +356,7 @@ export function Listings({ ctx }: { ctx: MarketContext }) {
                 data-badge={b?.status ?? 'pending'}
                 data-passed={b?.status === 'verified' ? b.payload.passed : ''}
                 data-stage={l.stage ?? ''}
-                className={`flex flex-col items-start rounded border p-1.5 text-left ${selected === l.listing_id ? 'border-accent' : 'border-panel-edge hover:bg-panel-edge'}`}
+                className={`flex flex-col items-start rounded-md p-2 text-left ${selected === l.listing_id ? 'bg-edge-strong' : 'bg-panel-raised hover:bg-panel-hover'}`}
                 onClick={() => setSelected(l.listing_id)}
               >
                 <span className="font-semibold">{l.title}</span>

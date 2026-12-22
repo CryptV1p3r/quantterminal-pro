@@ -19,17 +19,17 @@ import {
   type Point,
   TimeIndex,
 } from './model.ts';
+import { alpha, CANVAS_SANS, PALETTE } from '../ui/palette.ts';
 
-const COLOR = '#4fc3f7';
-const SELECTED = '#ffd54f';
-const UP_FILL = 'rgba(38, 166, 154, 0.18)';
-const DOWN_FILL = 'rgba(239, 83, 80, 0.18)';
-const RANGE_FILL = 'rgba(79, 195, 247, 0.14)';
-const ZOOM_FILL = 'rgba(79, 195, 247, 0.10)';
+const COLOR = PALETTE.mark;
+const SELECTED = PALETTE.ink;
+const UP_FILL = alpha(PALETTE.up, 0.16);
+const DOWN_FILL = alpha(PALETTE.down, 0.16);
+const RANGE_FILL = alpha(PALETTE.mark, 0.14);
+const ZOOM_FILL = alpha(PALETTE.ink, 0.08);
 const FIB_COLORS = ['#787b86', '#f23645', '#ff9800', '#4caf50', '#089981', '#00bcd4', '#787b86'];
-const FAMILY = '"IBM Plex Sans", ui-sans-serif, system-ui, sans-serif';
-const FONT = `11px ${FAMILY}`;
-const NOTE_FONT = `12px ${FAMILY}`;
+const FONT = `11px ${CANVAS_SANS}`;
+const NOTE_FONT = `12px ${CANVAS_SANS}`;
 const widths = createTextWidthCache();
 
 function textWidth(font: string, text: string): number {
@@ -179,7 +179,7 @@ export class DrawingsPrimitive extends PluginBase {
     const up = price.change >= 0;
     ctx.fillStyle = up ? UP_FILL : DOWN_FILL;
     ctx.fillRect(left, top, w, h);
-    ctx.strokeStyle = up ? '#26a69a' : '#ef5350';
+    ctx.strokeStyle = up ? PALETTE.up : PALETTE.down;
     ctx.setLineDash([]);
     ctx.beginPath();
     ctx.moveTo(ax, ay);
@@ -193,7 +193,7 @@ export class DrawingsPrimitive extends PluginBase {
     const boxW = Math.max(...lines.map((l) => textWidth(FONT, l))) + 16;
     const boxX = left + w / 2 - boxW / 2;
     const boxY = up ? top - 44 : top + h + 6;
-    ctx.fillStyle = up ? 'rgba(38, 166, 154, 0.92)' : 'rgba(239, 83, 80, 0.92)';
+    ctx.fillStyle = up ? alpha(PALETTE.up, 0.92) : alpha(PALETTE.down, 0.92);
     ctx.fillRect(boxX, boxY, boxW, 38);
     ctx.fillStyle = '#ffffff';
     ctx.textAlign = 'center';
@@ -321,7 +321,7 @@ export class DrawingsPrimitive extends PluginBase {
         ctx.fillRect(box.x, box.y, box.width, box.height);
         ctx.strokeRect(box.x, box.y, box.width, box.height);
         ctx.font = NOTE_FONT;
-        ctx.fillStyle = '#e3e5ea';
+        ctx.fillStyle = PALETTE.ink;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
         ctx.fillText(drawing.text ?? '', box.x + 6, box.y + box.height / 2);

@@ -1,3 +1,4 @@
+import { PALETTE } from './palette.ts';
 /** Small SVG charts for the panels: a line, a histogram and paired bars. */
 
 interface LineChartProps {
@@ -22,14 +23,14 @@ function extent(values: readonly number[], extra: readonly number[] = []): [numb
   return lo === hi ? [lo - 1, hi + 1] : [lo, hi];
 }
 
-export function LineChart({ values, width = 320, height = 90, color = '#4fc3f7', baseline, testId }: LineChartProps) {
+export function LineChart({ values, width = 320, height = 90, color = PALETTE.ink, baseline, testId }: LineChartProps) {
   const [lo, hi] = extent(values, baseline === undefined ? [] : [baseline]);
   const x = (i: number) => (values.length <= 1 ? 0 : (i / (values.length - 1)) * width);
   const y = (v: number) => height - ((v - lo) / (hi - lo)) * (height - 4) - 2;
   const points = values.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' ');
   return (
     <svg data-testid={testId} width="100%" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" className="block" style={{ height }}>
-      {baseline !== undefined && <line x1={0} x2={width} y1={y(baseline)} y2={y(baseline)} stroke="#2a2e39" strokeDasharray="3 3" />}
+      {baseline !== undefined && <line x1={0} x2={width} y1={y(baseline)} y2={y(baseline)} stroke={PALETTE.edge} strokeDasharray="3 3" />}
       <polyline points={points} fill="none" stroke={color} strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
     </svg>
   );
@@ -45,7 +46,7 @@ interface HistogramProps {
   testId?: string;
 }
 
-export function Histogram({ counts, width = 320, height = 70, color = () => '#4fc3f7', markers = [], testId }: HistogramProps) {
+export function Histogram({ counts, width = 320, height = 70, color = () => PALETTE.ink, markers = [], testId }: HistogramProps) {
   const max = Math.max(1, ...counts);
   const w = width / Math.max(counts.length, 1);
   return (
@@ -75,7 +76,7 @@ interface PairedBarsProps {
 }
 
 /** Two bars per group around a zero line (for example in-sample and out-of-sample Sharpe). */
-export function PairedBars({ pairs, width = 320, height = 80, colors = ['#8a8f9c', '#4fc3f7'], testId }: PairedBarsProps) {
+export function PairedBars({ pairs, width = 320, height = 80, colors = [PALETTE.faint, PALETTE.ink], testId }: PairedBarsProps) {
   const values = pairs.flatMap(([a, b]) => [a ?? 0, b ?? 0]);
   const [lo, hi] = extent(values, [0]);
   const y = (v: number) => height - ((v - lo) / (hi - lo)) * (height - 4) - 2;
@@ -83,7 +84,7 @@ export function PairedBars({ pairs, width = 320, height = 80, colors = ['#8a8f9c
   const bar = Math.max(group / 2 - 2, 1);
   return (
     <svg data-testid={testId} width="100%" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" className="block" style={{ height }}>
-      <line x1={0} x2={width} y1={y(0)} y2={y(0)} stroke="#2a2e39" />
+      <line x1={0} x2={width} y1={y(0)} y2={y(0)} stroke={PALETTE.edge} />
       {pairs.map(([a, b], i) =>
         [a, b].map((v, j) => {
           if (v === null) return null;

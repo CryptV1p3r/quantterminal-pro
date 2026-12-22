@@ -155,7 +155,7 @@ export function CollabPanel({ collab, activePane }: CollabPanelProps) {
               </div>
               <ul className="flex flex-wrap gap-1" data-testid="collab-presence">
                 {collab.presence.map((p) => (
-                  <li key={p.clientId} data-testid="collab-person" data-name={p.name} className="flex items-center gap-1 rounded border border-panel-edge px-1.5 py-0.5">
+                  <li key={p.clientId} data-testid="collab-person" data-name={p.name} className="flex items-center gap-1 rounded-md bg-panel-raised px-1.5 py-0.5">
                     <span className="inline-block h-2 w-2 rounded-full" style={{ background: p.color }} />
                     {p.name}
                     {p.self ? ' (you)' : ''} <span className="text-ink-muted">{ROLE_LABEL[p.role]}</span>
@@ -292,11 +292,11 @@ export function CollabPanel({ collab, activePane }: CollabPanelProps) {
                 data-price={t.price}
                 data-time={t.ts}
                 data-resolved={t.resolved}
-                className={`rounded border p-1.5 ${t.id === collab.selectedThread ? 'border-accent' : 'border-panel-edge'} ${t.resolved ? 'opacity-60' : ''}`}
+                className={`rounded-md p-2 ${t.id === collab.selectedThread ? 'bg-panel-hover ring-1 ring-edge-strong' : 'bg-panel-raised'} ${t.resolved ? 'opacity-60' : ''}`}
                 onClick={() => collab.selectThread(t.id)}
               >
                 <div className="flex items-center gap-1 text-ink-muted">
-                  <span className="rounded-full bg-accent/20 px-1.5 text-accent">{i + 1}</span>
+                  <span className="rounded-full bg-edge-strong px-1.5 text-ink">{i + 1}</span>
                   <span className="flex-1">
                     {t.price.toFixed(4)} · {formatTime(t.ts)}
                   </span>

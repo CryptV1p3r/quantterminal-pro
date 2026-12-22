@@ -89,5 +89,7 @@ describe('breakAtGaps', () => {
       { time: 5, value: 5 },
       { time: 6, value: 6 },
     ]);
+    // A gap with nothing after it needs no break.
+    expect(breakAtGaps(data.slice(0, 4), 'none')).toEqual([{ time: 1, value: 1 }, { time: 2, value: 2 }, { time: 3 }, { time: 4 }]);
   });
 });

@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { deflateRawSync, inflateRawSync } from 'node:zlib';
 
 import { expect, test, type Page, type Route, type WebSocketRoute } from '@playwright/test';
 
@@ -21,6 +22,8 @@ interface Rest {
   '1m': RestPage;
   '3m': RestPage;
   gap_1m: RestPage & { from_ms: number };
+  /** Order book snapshots, `GET /api/v3/depth`. */
+  depth: { at_ms: number; body: { lastUpdateId: number; bids: [string, string][]; asks: [string, string][] } }[];
 }
 interface Frame {
   recv_ms: number;
@@ -39,6 +42,18 @@ interface MarketsFixture {
   truth: Record<'binance' | 'hyperliquid', { symbol: string; base: string; quote: string; dex?: string | null }[]>;
 }
 const MARKETS = JSON.parse(readFileSync(new URL('markets.json', FIXTURES), 'utf8')) as MarketsFixture;
+/** Hyperliquid's `l2` messages: a whole book, then changes by position, some of them deflated. */
+interface L2Diff {
+  c: string;
+  t: number;
+  l: { p: string; s: string }[][];
+  r: number[][];
+}
+interface L2Book {
+  coin: string;
+  time: number;
+  levels: { px: string; sz: string; n: number }[][];
+}
 interface CandleRow {
   t: number;
   T: number;
@@ -71,6 +86,7 @@ function olderRows(endTime: number, limit: number): unknown[][] {
 class Replay {
   anchor: number | null = null;
   readonly klineQueries: URLSearchParams[] = [];
+  readonly bookQueries: URLSearchParams[] = [];
   readonly sockets: { route: WebSocketRoute; streams: Set<string>; open: boolean }[] = [];
   private cursor = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -105,6 +121,10 @@ class Replay {
       else rows = interval === '1m' ? REST['1m'].rows : interval === '3m' ? REST['3m'].rows : [];
       return route.fulfill({ headers: CORS, body: JSON.stringify(rows) });
     }
+    if (url.pathname === '/api/v3/depth') {
+      this.bookQueries.push(url.searchParams);
+      return route.fulfill({ headers: CORS, body: JSON.stringify(this.book()) });
+    }
     return route.fulfill({ status: 404, headers: CORS, body: '{"code":-1,"msg":"not routed"}' });
   }
 
@@ -136,6 +156,28 @@ class Replay {
     }
     const next = FRAMES[this.cursor];
     if (next !== undefined) this.timer = setTimeout(() => this.pump(), Math.max(5, next.recv_ms - this.now()));
+  }
+
+  /** The full book now: the recorded snapshot with every change sent so far. */
+  book(): { lastUpdateId: number; bids: [string, string][]; asks: [string, string][] } {
+    const first = REST.depth[0]?.body;
+    if (first === undefined) throw new Error('the fixture has no book snapshot');
+    const sides = { b: new Map(first.bids), a: new Map(first.asks) };
+    let last = first.lastUpdateId;
+    for (const { frame } of FRAMES.slice(0, this.cursor)) {
+      if (!frame.includes('@depth@100ms')) continue;
+      const { data } = JSON.parse(frame) as { data: { u: number; b: [string, string][]; a: [string, string][] } };
+      if (data.u <= last) continue;
+      last = data.u;
+      for (const side of ['b', 'a'] as const) {
+        for (const [price, size] of data[side]) {
+          if (Number(size) === 0) sides[side].delete(price);
+          else sides[side].set(price, size);
+        }
+      }
+    }
+    const sorted = (side: Map<string, string>, sign: number) => [...side].sort((x, y) => sign * (Number(x[0]) - Number(y[0])));
+    return { lastUpdateId: last, bids: sorted(sides.b, -1), asks: sorted(sides.a, 1) };
   }
 
   /** Drops every open connection, as a network blip would. */
@@ -200,8 +242,36 @@ class HyperliquidReplay {
     const d = message.data as Record<string, unknown> & { time?: number };
     if (message.channel === 'trades') for (const t of message.data as { coin: string; time: number }[]) Object.assign(t, { coin: this.coin, time: t.time + this.shift });
     else if (message.channel === 'bbo' || message.channel === 'l2Book') Object.assign(d, { coin: this.coin, time: (d.time ?? 0) + this.shift });
-    else if (message.channel === 'candle') Object.assign(d, this.row(d as CandleRow));
+    else if (message.channel === 'l2') {
+      const l2 = d as { s?: L2Book; u?: L2Diff; c?: string };
+      if (l2.s !== undefined) Object.assign(l2.s, { coin: this.coin, time: l2.s.time + this.shift });
+      const diff = l2.u ?? (l2.c === undefined ? null : (JSON.parse(inflateRawSync(Buffer.from(l2.c, 'base64')).toString()) as L2Diff));
+      if (diff !== null) Object.assign(diff, { c: this.coin, t: diff.t + this.shift });
+      if (l2.c !== undefined) l2.c = deflateRawSync(JSON.stringify(diff)).toString('base64');
+    } else if (message.channel === 'candle') Object.assign(d, this.row(d as CandleRow));
     return JSON.stringify(message);
+  }
+
+  /** The book after every `l2` message sent so far, as a new subscriber gets it. */
+  private book(): L2Book | null {
+    let book: L2Book | null = null;
+    for (const { frame } of this.frames.slice(0, this.cursor)) {
+      if (!frame.startsWith('{"channel":"l2",')) continue;
+      const { data } = JSON.parse(frame) as { data: { s?: L2Book; u?: L2Diff; c?: string } };
+      if (data.s !== undefined) book = data.s;
+      const diff = data.u ?? (data.c === undefined ? null : (JSON.parse(inflateRawSync(Buffer.from(data.c, 'base64')).toString()) as L2Diff));
+      if (diff === null || book === null) continue;
+      book = {
+        ...book,
+        time: diff.t,
+        levels: book.levels.map((side, i) => {
+          const added = (diff.l[i] ?? []).map(({ p, s }) => ({ px: p, sz: s, n: 1 }));
+          const kept = side.filter((level, at) => !(diff.r[i] ?? []).includes(at) && !added.some((a) => a.px === level.px));
+          return [...kept, ...added].sort((x, y) => (i === 0 ? -1 : 1) * (Number(x.px) - Number(y.px)));
+        }),
+      };
+    }
+    return book;
   }
 
   private row(r: CandleRow): CandleRow {
@@ -226,12 +296,16 @@ class HyperliquidReplay {
     const socket = { route, subs: new Set<string>(), open: true };
     this.sockets.push(socket);
     route.onMessage((message) => {
-      const request = JSON.parse(String(message)) as { method: string; subscription?: { type: string; coin: string } };
+      const request = JSON.parse(String(message)) as { method: string; subscription?: { type: string; coin?: string; c?: string } };
       if (request.method === 'ping') route.send('{"channel":"pong"}');
       if (request.method === 'subscribe' && request.subscription !== undefined) {
-        this.subscriptions.push(request.subscription);
-        socket.subs.add(`${request.subscription.type} ${request.subscription.coin}`);
+        const { type } = request.subscription;
+        const coin = request.subscription.coin ?? request.subscription.c ?? '';
+        this.subscriptions.push({ type, coin });
         route.send(JSON.stringify({ channel: 'subscriptionResponse', data: { method: 'subscribe', subscription: request.subscription } }));
+        const book = type === 'l2' ? this.book() : null;
+        if (book !== null) route.send(JSON.stringify({ channel: 'l2', data: { s: book } }));
+        socket.subs.add(`${type} ${coin}`);
         this.started ??= Date.now();
         this.pump();
       }
@@ -306,16 +380,43 @@ test('live Binance feed: backfill, ticking candles, bar closes, lake persistence
   // Live order flow: the panel subscribes the book and computes footprint, CVD and the DOM ladder from the tape.
   await page.getByTestId('panel-orderflow').click();
   await expect(page.getByTestId('orderflow-live')).toBeVisible({ timeout: 15_000 });
-  await expect.poll(() => replay.sockets.some((s) => s.streams.has('btcusdt@depth20@100ms')), { timeout: 10_000 }).toBe(true);
+  await expect.poll(() => replay.sockets.some((s) => s.streams.has('btcusdt@depth@100ms')), { timeout: 10_000 }).toBe(true);
   // The tape has run since Live came on: the footprint covers minutes of trades at once.
   const tradesOnTape = async () => Number(/^(\d+) trades/.exec((await page.getByTestId('orderflow-summary').textContent()) ?? '')?.[1] ?? 0);
   await expect.poll(tradesOnTape, { timeout: 15_000 }).toBeGreaterThan(50);
   await expect(page.getByTestId('orderflow-summary')).toContainText(/trades → [2-9]\d* bars/);
   await expect(page.getByTestId('dom-panel')).not.toContainText('Import book updates', { timeout: 15_000 });
-  await expect(page.getByTestId('dom-panel')).toContainText(/bid 9\d{4}/, { timeout: 15_000 });
+  await expect(page.getByTestId('dom-panel')).toContainText(/Bid 9\d,\d{3}\.\d+/, { timeout: 15_000 });
   await expect.poll(async () => Number(await persisted.getAttribute('data-book')), { timeout: 15_000 }).toBeGreaterThan(0);
+  // The ladder follows the market until it is taken back in time, and returns to it.
+  await expect(page.getByTestId('dom-state')).toHaveAttribute('data-state', 'live');
+  await page.getByTestId('dom-rewind').click();
+  await expect(page.getByTestId('dom-slider')).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByTestId('dom-ladder')).toHaveAttribute('data-rows', /^[1-9]\d+$/);
+  await page.getByTestId('orderflow-follow').click();
+  await expect(page.getByTestId('dom-rewind')).toBeVisible();
   await page.screenshot({ path: `${SCREENSHOT_DIR}/live-orderflow.png` });
-  await page.getByTestId('panel-orderflow').click();
+
+  // The order book: one snapshot asked for, every level behind it, the venue's own best prices.
+  await page.getByTestId('panel-book').click();
+  const book = page.getByTestId('order-book-canvas');
+  await expect(page.getByTestId('order-book-state')).toHaveAttribute('data-state', 'live', { timeout: 15_000 });
+  await expect.poll(async () => Number(await book.getAttribute('data-levels')), { timeout: 10_000 }).toBeGreaterThan(100);
+  await expect(book).toHaveAttribute('data-resyncs', '0');
+  // It is painted as the book changes (about ten times a second), not on a timer.
+  const paints = Number(await book.getAttribute('data-paints'));
+  await expect.poll(async () => Number(await book.getAttribute('data-paints')) - paints, { timeout: 5_000 }).toBeGreaterThan(20);
+  // What it shows is the venue's book at that moment: no crossed prices, both on the fixture's book.
+  const [bid, ask] = await book.evaluate((el: HTMLElement) => [Number(el.dataset.bestBid), Number(el.dataset.bestAsk)]);
+  expect(bid).toBeLessThan(ask as number);
+  const venue = replay.book();
+  expect(Math.abs((bid as number) - Number(venue.bids[0]?.[0]))).toBeLessThan(5);
+  // Coarser rows gather the same book.
+  await page.getByTestId('order-book-step').click();
+  await page.getByTestId('order-book-step-0.05').click();
+  await expect(page.getByTestId('order-book-step')).toHaveText('0.05');
+  await page.screenshot({ path: `${SCREENSHOT_DIR}/live-order-book.png` });
+  await page.getByTestId('panel-book').click();
 
   // The 29 backfilled bars did not fill the view, so the chart already paged back once
   // (endTime = oldest - 1); scrolling (zooming) out past the first bar pages again.
@@ -491,7 +592,7 @@ test('an index perp on a Hyperliquid builder dex streams live from the market br
   await page.getByTestId('market-venue-hyperliquid').click();
   const listed = MARKETS.truth.hyperliquid.filter((t) => !t.symbol.startsWith('abc:'));
   await expect(page.getByTestId('market-count')).toHaveAttribute('data-total', String(listed.length), { timeout: 15_000 });
-  await expect(page.getByTestId('market-unavailable')).toHaveText('· dex not loaded: abc');
+  await expect(page.getByTestId('market-unavailable')).toHaveText('Dex not loaded: abc');
   await expect(page.getByTestId('market-error')).toHaveCount(0);
   const search = page.getByTestId('market-search');
   await search.fill('NQ');

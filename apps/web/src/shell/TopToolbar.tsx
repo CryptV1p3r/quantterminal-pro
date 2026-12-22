@@ -8,13 +8,14 @@ import {
   LineChart,
   Redo2,
   Rewind,
-  Search,
   Undo2,
   type LucideIcon,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
 
 import type { Badge } from '../live/controls.ts';
+import { venueLabel } from '../live/markets.ts';
+import { PairMark } from '../coins/PairMark.tsx';
 import { cn } from '../ui/cn.ts';
 import { Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger, Tip } from '../ui/primitives.tsx';
 import { LAYOUTS } from '../workspace/layouts.ts';
@@ -52,7 +53,7 @@ const BADGE_DOT: Record<Badge, string> = {
   off: 'bg-ink-faint',
   idle: 'bg-ink-faint',
   connecting: 'bg-warn',
-  live: 'bg-up shadow-[0_0_0_3px_rgba(38,166,154,0.18)]',
+  live: 'bg-up',
   reconnecting: 'bg-warn',
   offline: 'bg-down',
 };
@@ -100,10 +101,9 @@ interface TopToolbarProps {
 }
 
 /**
- * The one toolbar above the charts: Live switch with its status dot (latency in its tooltip and the
- * `⋯` menu's status lines), symbol search,
- * compare, timeframe, chart type, indicators, alert, replay, undo and redo, the layout picker,
- * the `⋯` menu and the Trade button.
+ * The one toolbar above the charts: symbol search, compare, timeframe, chart type, indicators,
+ * alert, replay, undo and redo; on the right the layout picker, the `⋯` menu, the account, the Live
+ * switch (its dot is the connection; latency in its tooltip and the `⋯` menu) and the Trade button.
  */
 export function TopToolbar(p: TopToolbarProps) {
   const symbol = p.instrument?.split('@')[0] ?? null;
@@ -114,7 +114,7 @@ export function TopToolbar(p: TopToolbarProps) {
   const layout = LAYOUTS.find((l) => l.id === p.layoutId) ?? LAYOUTS[0];
   const latency = p.live.badge === 'live' && p.live.latencyMs !== null ? Math.max(0, Math.round(p.live.latencyMs)) : null;
   return (
-    <div data-testid="toolbar" role="toolbar" aria-label="Chart toolbar" className="flex h-10 shrink-0 items-center gap-0.5 border-b border-panel-edge bg-panel px-1.5">
+    <div data-testid="toolbar" role="toolbar" aria-label="Chart toolbar" className="flex h-10 shrink-0 items-center gap-0.5 px-1.5 pb-1.5">
       <Tip
         label={
           <span data-testid="live-tooltip" className="block max-w-72">
@@ -128,34 +128,31 @@ export function TopToolbar(p: TopToolbarProps) {
           </span>
         }
       >
-        <div className="flex h-8 items-center gap-2 rounded-md px-2 hover:bg-panel-hover">
-          <button
-            type="button"
-            data-testid="live-toggle"
-            role="switch"
-            aria-checked={p.live.enabled}
-            aria-label="Live market data"
-            className={cn('relative h-4 w-7 rounded-full transition-colors', p.live.enabled ? 'bg-up/70' : 'bg-edge-strong')}
-            onClick={p.live.onToggle}
-          >
-            <span className={cn('absolute top-0.5 size-3 rounded-full bg-ink transition-[left]', p.live.enabled ? 'left-3.5' : 'left-0.5')} />
-          </button>
-          <span className="text-[13px] text-ink">Live</span>
+        <button
+          type="button"
+          data-testid="live-toggle"
+          role="switch"
+          aria-checked={p.live.enabled}
+          aria-label="Live market data"
+          className={cn(BUTTON, 'order-last ml-1 aria-[checked=false]:text-ink-muted')}
+          onClick={p.live.onToggle}
+        >
           <span data-testid="live-badge" data-state={p.live.badge} aria-label={BADGE_TEXT[p.live.badge]} className={cn('size-1.5 rounded-full', BADGE_DOT[p.live.badge])} />
-        </div>
+          Live
+        </button>
       </Tip>
-      <Sep />
       <button
         type="button"
         data-testid="symbol-search"
         data-instrument={p.instrument ?? ''}
         aria-label="Symbol search"
-        className="flex h-8 min-w-36 items-center gap-2 rounded-full border border-panel-edge bg-panel-raised px-3 text-[13px] hover:border-edge-strong hover:bg-panel-hover"
+        className="flex h-8 items-center gap-2 rounded-md pr-1.5 pl-1.5 text-[14px] hover:bg-panel-hover"
         onClick={p.onSymbolSearch}
       >
-        <Search className="size-3.5 text-ink-muted" strokeWidth={2} />
-        <span className="font-semibold text-ink">{symbol ?? 'Symbol'}</span>
-        {venue !== null && <span className="text-[12px] text-ink-faint">{venue}</span>}
+        {p.instrument !== null && <PairMark instrument={p.instrument} size={22} />}
+        <span className="font-semibold text-ink">{symbol ?? 'Pick a symbol'}</span>
+        {venue !== null && <span className="text-[12px] text-ink-faint">{venueLabel(venue)}</span>}
+        <ChevronDown className="size-3.5 text-ink-faint" />
       </button>
       <Menu modal={false}>
         <Tip label="Compare symbol">
@@ -170,6 +167,7 @@ export function TopToolbar(p: TopToolbarProps) {
           {p.compareChoices.length === 0 && <MenuItem disabled>Load another series to compare it</MenuItem>}
           {p.compareChoices.map((c) => (
             <MenuCheckboxItem key={c} data-testid="compare-option" data-instrument={c} checked={p.compare.includes(c)} onSelect={(e) => e.preventDefault()} onCheckedChange={(on) => p.onCompare(c, on === true)}>
+              <PairMark instrument={c} size={18} />
               <span className="font-medium">{c.split('@')[0]}</span>
               <span className="text-ink-faint">{c.split('@')[1]}</span>
             </MenuCheckboxItem>
@@ -208,7 +206,6 @@ export function TopToolbar(p: TopToolbarProps) {
           </MenuRadioGroup>
         </MenuContent>
       </Menu>
-      <Sep />
       <Menu modal={false}>
         <Tip label={CHART_TYPE_LABELS[p.chartType]}>
           <MenuTrigger asChild>
@@ -231,7 +228,6 @@ export function TopToolbar(p: TopToolbarProps) {
           </MenuRadioGroup>
         </MenuContent>
       </Menu>
-      <Sep />
       <button type="button" data-testid="indicators-button" className={BUTTON} disabled={!p.indicatorsReady} onClick={p.onIndicators}>
         <svg viewBox="0 0 24 24" className="size-[18px] text-ink-muted" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M3 17c2.5 0 3.5-8 6-8s3 6 5.5 6S18 5 21 5" />
@@ -239,16 +235,16 @@ export function TopToolbar(p: TopToolbarProps) {
         </svg>
         Indicators
       </button>
-      <Sep />
-      <button type="button" data-testid="alert-button" className={BUTTON} onClick={p.onAlert}>
-        <AlarmClockPlus className="size-[18px] text-ink-muted" strokeWidth={1.5} />
-        Alert
-      </button>
-      <button type="button" data-testid="panel-replay" aria-pressed={p.replayOn} className={cn(BUTTON, 'aria-pressed:text-accent [&[aria-pressed=true]_svg]:text-accent')} onClick={p.onReplay}>
-        <Rewind className="size-[18px] text-ink-muted" strokeWidth={1.5} />
-        Replay
-      </button>
-      <Sep />
+      <Tip label="New alert">
+        <button type="button" data-testid="alert-button" aria-label="New alert" className={ICON_BUTTON} onClick={p.onAlert}>
+          <AlarmClockPlus className="size-[18px]" strokeWidth={1.5} />
+        </button>
+      </Tip>
+      <Tip label="Replay">
+        <button type="button" data-testid="panel-replay" aria-label="Replay" aria-pressed={p.replayOn} className={cn(ICON_BUTTON, 'aria-pressed:bg-panel-raised aria-pressed:text-ink')} onClick={p.onReplay}>
+          <Rewind className="size-[18px]" strokeWidth={1.5} />
+        </button>
+      </Tip>
       <Tip label="Undo" shortcut="Ctrl Z">
         <button type="button" data-testid="undo-button" aria-label="Undo" className={ICON_BUTTON} disabled={!p.canUndo} onClick={p.onUndo}>
           <Undo2 className="size-[18px]" strokeWidth={1.5} />
@@ -288,12 +284,11 @@ export function TopToolbar(p: TopToolbarProps) {
         </MenuContent>
       </Menu>
       {p.dataMenu}
-      <Sep />
       {p.account}
       <button
         type="button"
         data-testid="trade-button"
-        className="ml-1.5 h-8 rounded-full bg-accent px-4 text-[13px] font-semibold text-[#0b1218] hover:bg-accent-strong"
+        className="order-last ml-1.5 h-8 rounded-md bg-accent px-3.5 text-[13px] font-semibold text-canvas hover:bg-accent-strong"
         onClick={p.onTrade}
       >
         Trade
@@ -303,5 +298,5 @@ export function TopToolbar(p: TopToolbarProps) {
 }
 
 function Sep() {
-  return <span aria-hidden="true" className="mx-1 h-5 w-px shrink-0 bg-panel-edge" />;
+  return <span aria-hidden="true" className="w-3 shrink-0" />;
 }

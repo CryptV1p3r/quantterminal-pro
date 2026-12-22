@@ -2,6 +2,8 @@ import { ScreenerCompileError, screenerCompile, type ScreenerPlan } from '@quant
 import { runScreen, type DataLake, type SqlRow } from '@quantterminal/sdk';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 
+import { PairMark } from '../coins/PairMark.tsx';
+import { venueLabel } from '../live/markets.ts';
 import { useOms } from '../oms/session.tsx';
 import { ConnectOms, useOmsReady } from '../ui/ConnectOms.tsx';
 import { DEFAULT_INTERVAL_S, MIN_INTERVAL_S, eventText, formatValue, rowValues, splitAtSpan, type AlertTrigger, type ScreenOptions } from './alerts.ts';
@@ -157,19 +159,19 @@ export function ScreenerPanel({ lake, coreReady, alerts, instruments, onSelect }
           <input
             data-testid="screener-query"
             aria-label="Screen in plain English"
-            className="min-w-0 flex-1 rounded border border-panel-edge bg-panel px-2 py-1 text-sm"
+            className="min-w-0 flex-1 rounded-md bg-panel-raised px-2 py-1 text-sm"
             value={query}
             spellCheck={false}
             onChange={(e) => setQuery(e.target.value)}
           />
-          <select data-testid="screener-timeframe" aria-label="Bar timeframe" className="rounded border border-panel-edge bg-panel px-1 py-1" value={timeframe} onChange={(e) => setTimeframe(e.target.value)}>
+          <select data-testid="screener-timeframe" aria-label="Bar timeframe" className="rounded-md bg-panel-raised px-1 py-1" value={timeframe} onChange={(e) => setTimeframe(e.target.value)}>
             {TIMEFRAMES.map((tf) => (
               <option key={tf} value={tf}>
                 {tf === '' ? 'Bars: auto' : `Bars: ${tf}`}
               </option>
             ))}
           </select>
-          <select data-testid="screener-intraday" aria-label="Intraday timeframe" className="rounded border border-panel-edge bg-panel px-1 py-1" value={intraday} onChange={(e) => setIntraday(e.target.value)}>
+          <select data-testid="screener-intraday" aria-label="Intraday timeframe" className="rounded-md bg-panel-raised px-1 py-1" value={intraday} onChange={(e) => setIntraday(e.target.value)}>
             {TIMEFRAMES.filter((tf) => tf !== '1d').map((tf) => (
               <option key={tf} value={tf}>
                 {tf === '' ? 'Intraday: auto' : `Intraday: ${tf}`}
@@ -179,7 +181,7 @@ export function ScreenerPanel({ lake, coreReady, alerts, instruments, onSelect }
           <button
             type="submit"
             data-testid="screener-run"
-            className="rounded border border-accent bg-accent/15 px-3 py-1 text-accent disabled:opacity-50"
+            className="rounded-md px-3 py-1 bg-ink font-medium text-canvas hover:bg-ink/85 disabled:opacity-50"
             disabled={lake === null || plan === null || busy}
           >
             {busy ? 'Scanning…' : 'Scan'}
@@ -187,7 +189,7 @@ export function ScreenerPanel({ lake, coreReady, alerts, instruments, onSelect }
         </form>
         <div className="flex flex-wrap gap-1">
           {EXAMPLES.map((ex) => (
-            <button key={ex} type="button" data-testid="screener-example" className="rounded border border-panel-edge px-1.5 py-0.5 text-ink-muted hover:bg-panel-edge" onClick={() => setQuery(ex)}>
+            <button key={ex} type="button" data-testid="screener-example" className="rounded-md bg-panel-raised px-1.5 py-0.5 text-ink-muted hover:bg-panel-hover" onClick={() => setQuery(ex)}>
               {ex}
             </button>
           ))}
@@ -208,7 +210,7 @@ export function ScreenerPanel({ lake, coreReady, alerts, instruments, onSelect }
           </div>
         )}
         {plan !== null && (
-          <div className="rounded border border-panel-edge p-2">
+          <div className="rounded-md bg-panel-raised p-2">
             <ul data-testid="screener-explain" className="space-y-0.5">
               {plan.explain.map((line) => (
                 <li key={line} className="text-ink">
@@ -273,14 +275,19 @@ export function ScreenerPanel({ lake, coreReady, alerts, instruments, onSelect }
                       key={instrument}
                       data-testid="screener-row"
                       data-symbol={String(row.symbol)}
-                      className={`border-t border-panel-edge ${canChart ? 'cursor-pointer hover:bg-panel-edge' : ''}`}
+                      className={`border-t border-panel-edge ${canChart ? 'cursor-pointer hover:bg-panel-hover' : ''}`}
                       title={canChart ? 'Show on the active chart' : undefined}
                       onClick={() => canChart && onSelect(instrument)}
                     >
-                      <td className="px-2 py-0.5 text-left text-ink">{String(row.symbol)}</td>
-                      <td className="px-2 py-0.5 text-left text-ink-muted">{String(row.venue)}</td>
+                      <td className="px-2 py-1 text-left text-ink">
+                        <span className="flex items-center gap-1.5">
+                          <PairMark instrument={instrument} size={16} />
+                          {String(row.symbol)}
+                        </span>
+                      </td>
+                      <td className="px-2 py-0.5 text-left whitespace-nowrap text-ink-muted">{venueLabel(String(row.venue))}</td>
                       <td className="px-2 py-0.5 text-left text-ink-muted">{String(row.asset_class)}</td>
-                      <td className="px-2 py-0.5 text-ink-muted">{stamp(row.ts_ms)}</td>
+                      <td className="px-2 py-0.5 whitespace-nowrap text-ink-muted">{stamp(row.ts_ms)}</td>
                       {rowValues(row, columns).map((v, i) => (
                         <td key={columns[i]?.name ?? i} data-column={columns[i]?.name} className={`px-2 py-0.5 ${v === '—' ? 'text-ink-faint' : 'text-ink'} ${i === 0 ? 'border-l border-panel-edge' : ''}`}>
                           {v}
@@ -303,11 +310,11 @@ export function ScreenerPanel({ lake, coreReady, alerts, instruments, onSelect }
             data-testid="screener-alert-name"
             aria-label="Alert name"
             placeholder="Name (optional)"
-            className="w-36 rounded border border-panel-edge bg-panel px-1 py-0.5 text-ink"
+            className="w-36 rounded-md bg-panel-raised px-1 py-0.5 text-ink"
             value={alertName}
             onChange={(e) => setAlertName(e.target.value)}
           />
-          <select data-testid="screener-alert-trigger" aria-label="Fire" className="rounded border border-panel-edge bg-panel px-1 py-0.5 text-ink" value={trigger} onChange={(e) => setTrigger(e.target.value as AlertTrigger)}>
+          <select data-testid="screener-alert-trigger" aria-label="Fire" className="rounded-md bg-panel-raised px-1 py-0.5 text-ink" value={trigger} onChange={(e) => setTrigger(e.target.value as AlertTrigger)}>
             <option value="enter">when a symbol enters</option>
             <option value="every">on every scan with matches</option>
           </select>
@@ -317,7 +324,7 @@ export function ScreenerPanel({ lake, coreReady, alerts, instruments, onSelect }
               data-testid="screener-alert-interval"
               type="number"
               min={MIN_INTERVAL_S}
-              className="w-14 rounded border border-panel-edge bg-panel px-1 py-0.5 text-ink"
+              className="w-14 rounded-md bg-panel-raised px-1 py-0.5 text-ink"
               value={intervalS}
               onChange={(e) => setIntervalS(Math.max(MIN_INTERVAL_S, Number(e.target.value) || MIN_INTERVAL_S))}
             />
@@ -328,7 +335,7 @@ export function ScreenerPanel({ lake, coreReady, alerts, instruments, onSelect }
           <button
             type="button"
             data-testid="screener-alert-local"
-            className="rounded border border-accent bg-accent/15 px-2 py-0.5 text-accent disabled:opacity-50"
+            className="rounded-md px-2 py-0.5 bg-ink font-medium text-canvas hover:bg-ink/85 disabled:opacity-50"
             disabled={plan === null || lake === null}
             onClick={alertHere}
           >
@@ -337,7 +344,7 @@ export function ScreenerPanel({ lake, coreReady, alerts, instruments, onSelect }
           <button
             type="button"
             data-testid="screener-alert-oms"
-            className="rounded border border-panel-edge px-2 py-0.5 hover:bg-panel-edge disabled:opacity-50"
+            className="rounded-md bg-panel-raised px-2 py-0.5 hover:bg-panel-hover disabled:opacity-50"
             disabled={plan === null || !omsReady}
             title={omsReady ? '' : 'Connect the OMS first'}
             onClick={() => void alertOnOms()}
@@ -351,7 +358,7 @@ export function ScreenerPanel({ lake, coreReady, alerts, instruments, onSelect }
         </div>
         {omsReady ? (
           <div className="flex flex-wrap items-center gap-1 text-ink-muted">
-            <button type="button" data-testid="screener-oms-refresh" className="rounded border border-panel-edge px-2 py-0.5 hover:bg-panel-edge" onClick={() => void refreshOms()}>
+            <button type="button" data-testid="screener-oms-refresh" className="rounded-md bg-panel-raised px-2 py-0.5 hover:bg-panel-hover" onClick={() => void refreshOms()}>
               Load OMS alerts
             </button>
           </div>
@@ -379,7 +386,7 @@ export function ScreenerPanel({ lake, coreReady, alerts, instruments, onSelect }
           {alerts.alerts.map((a) => {
             const state = alerts.states.get(a.id);
             return (
-              <li key={a.id} data-testid="screener-alert" data-enabled={a.enabled} className="rounded border border-panel-edge p-1.5">
+              <li key={a.id} data-testid="screener-alert" data-enabled={a.enabled} className="rounded-md bg-panel-raised p-1.5">
                 <div className="flex items-center gap-2">
                   <span className="min-w-0 flex-1 truncate text-ink" title={a.query}>
                     {a.name}
@@ -408,7 +415,7 @@ export function ScreenerPanel({ lake, coreReady, alerts, instruments, onSelect }
             );
           })}
           {(omsAlerts ?? []).map((a) => (
-            <li key={a.alert_id} data-testid="oms-alert" className="rounded border border-panel-edge p-1.5">
+            <li key={a.alert_id} data-testid="oms-alert" className="rounded-md bg-panel-raised p-1.5">
               <div className="flex items-center gap-2">
                 <span className="min-w-0 flex-1 truncate text-ink" title={a.query}>
                   {a.name}

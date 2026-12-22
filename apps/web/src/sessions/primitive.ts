@@ -8,6 +8,7 @@ import { PluginBase } from '@tradingview/lwc-toolkit/plugin-base';
 import type { IPrimitivePaneRenderer, IPrimitivePaneView, Logical, PrimitivePaneViewZOrder } from 'lightweight-charts';
 
 import type { TimeIndex } from '../drawings/model.ts';
+import { CANVAS_SANS } from '../ui/palette.ts';
 import { EMPTY_SCENE, type SessionScene } from './model.ts';
 
 type Target = Parameters<IPrimitivePaneRenderer['draw']>[0];
@@ -52,8 +53,9 @@ export class SessionLayer extends PluginBase {
   private drawShading(target: Target): void {
     if (this.scene.shading.length === 0) return;
     target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
-      ctx.font = '10px ui-sans-serif, system-ui, sans-serif';
-      ctx.textBaseline = 'top';
+      // Names sit at the foot of the pane: the chart's legend has the top.
+      ctx.font = `10px ${CANVAS_SANS}`;
+      ctx.textBaseline = 'bottom';
       ctx.textAlign = 'left';
       for (const w of this.scene.shading) {
         const left = this.x(w.start);
@@ -63,7 +65,7 @@ export class SessionLayer extends PluginBase {
         ctx.fillRect(left, 0, right - left, mediaSize.height);
         ctx.fillStyle = alpha(w.color, 0.75);
         ctx.fillRect(left, 0, Math.max(1, right - left), 2);
-        if (right - left > 40) ctx.fillText(w.label, Math.max(left, 0) + 3, 4);
+        if (right - left > 40) ctx.fillText(w.label, Math.max(left, 0) + 4, mediaSize.height - 4);
       }
     });
   }
@@ -97,7 +99,7 @@ export class SessionLayer extends PluginBase {
         ctx.stroke();
       }
       ctx.setLineDash([5, 3]);
-      ctx.font = '10px ui-sans-serif, system-ui, sans-serif';
+      ctx.font = `10px ${CANVAS_SANS}`;
       ctx.textBaseline = 'bottom';
       for (const box of ib) {
         const left = this.x(box.start);

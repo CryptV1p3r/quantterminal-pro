@@ -8,6 +8,7 @@ import { CurveChart } from '../ui/CurveChart.tsx';
 import { formatNumber, formatPercent, formatTime } from '../ui/format.ts';
 import { certificateKey, type SigningKey } from './keys.ts';
 import { importRun, runInBrowser, type RunFile, type RunView } from './pipeline.ts';
+import { alpha, PALETTE } from '../ui/palette.ts';
 
 export const EXAMPLE_REQUEST =
   'fetch BTC 1h data -> find bullish engulfing -> build a strategy with $1,000 capital -> backtest';
@@ -21,8 +22,8 @@ const STEP_TITLES: Record<(typeof AGENT_STEPS)[number], string> = {
   emit_artifacts: 'Artifacts',
 };
 
-const button = 'rounded border border-panel-edge px-2 py-1 hover:bg-panel-edge disabled:opacity-40';
-const card = 'flex min-w-0 flex-col gap-1.5 rounded border border-panel-edge bg-panel p-2';
+const button = 'rounded-md bg-panel-raised px-2 py-1 hover:bg-panel-hover disabled:opacity-40';
+const card = 'flex min-w-0 flex-col gap-1.5 rounded-md bg-panel-raised p-2';
 
 interface AgentPanelProps {
   lake: DataLake | null;
@@ -66,7 +67,7 @@ function Spanned({ text, span }: { text: string; span: [number, number] }) {
 function Stat({ label, value, tone }: { label: string; value: string; tone?: 'up' | 'down' }) {
   return (
     <div className="flex flex-col rounded bg-panel-raised px-2 py-1">
-      <span className="text-[10px] uppercase tracking-wide text-ink-muted">{label}</span>
+      <span className="text-[10px] text-ink-muted">{label}</span>
       <span className={`tabular-nums ${tone === 'up' ? 'text-up' : tone === 'down' ? 'text-down' : ''}`}>{value}</span>
     </div>
   );
@@ -74,9 +75,9 @@ function Stat({ label, value, tone }: { label: string; value: string; tone?: 'up
 
 /** Sharpe per cell on a diverging scale around zero. */
 function cellColor(value: number | null, scale: number): string {
-  if (value === null || !Number.isFinite(value)) return '#1b2430';
+  if (value === null || !Number.isFinite(value)) return PALETTE.raised;
   const t = Math.max(-1, Math.min(1, value / (scale || 1)));
-  return t >= 0 ? `rgba(38,166,154,${0.15 + 0.75 * t})` : `rgba(239,83,80,${0.15 + 0.75 * -t})`;
+  return t >= 0 ? alpha(PALETTE.up, 0.15 + 0.75 * t) : alpha(PALETTE.down, 0.15 + 0.75 * -t);
 }
 
 function SensitivityHeatmap({ heatmap }: { heatmap: Heatmap }) {
@@ -203,8 +204,8 @@ export function AgentPanel({ lake, coreReady, context, paneId, paneKey, onTrades
     // Entries as arrows, exits as dots coloured by outcome; no labels, so dense runs stay legible.
     for (const t of run.report.trades) {
       const long = t.side === 'LONG';
-      markers.push({ time: t.entry_ts, position: long ? 'belowBar' : 'aboveBar', shape: long ? 'arrowUp' : 'arrowDown', color: long ? '#26a69a' : '#ef5350' });
-      markers.push({ time: t.exit_ts, position: long ? 'aboveBar' : 'belowBar', shape: 'circle', color: t.pnl >= 0 ? '#81c784' : '#e57373' });
+      markers.push({ time: t.entry_ts, position: long ? 'belowBar' : 'aboveBar', shape: long ? 'arrowUp' : 'arrowDown', color: long ? PALETTE.up : PALETTE.down });
+      markers.push({ time: t.exit_ts, position: long ? 'aboveBar' : 'belowBar', shape: 'circle', color: t.pnl >= 0 ? PALETTE.up : PALETTE.down });
     }
     onTrades(paneId, markers);
   }, [run, paneId, paneKey, onTrades]);
@@ -255,7 +256,7 @@ export function AgentPanel({ lake, coreReady, context, paneId, paneKey, onTrades
           }}
           rows={2}
           spellCheck={false}
-          className="min-w-80 flex-1 resize-y rounded border border-panel-edge bg-panel px-2 py-1 font-mono"
+          className="min-w-80 flex-1 resize-y rounded-md bg-panel-raised px-2 py-1 font-mono"
           aria-label="Chart-to-backtest request"
         />
         <div className="flex flex-col gap-1">

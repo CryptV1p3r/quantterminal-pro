@@ -179,6 +179,11 @@ export function formatQuote(price: number | null, decimals?: number): string {
   return price.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
 }
 
+/** The distance between bid and ask, `0.01` or `0.00001`, without the zeros a price is padded with. */
+export function formatSpread(spread: number): string {
+  return formatQuote(spread).replace(/(\.\d*?[1-9])0+$|\.0+$/, '$1');
+}
+
 /** Decimals {@link formatQuote} writes `price` with. */
 export function quoteDecimals(price: number): number {
   const abs = Math.abs(price);

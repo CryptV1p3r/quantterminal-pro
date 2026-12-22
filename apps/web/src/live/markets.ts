@@ -7,6 +7,11 @@ import { liveIntervals, type LiveVenue } from '@quantterminal/sdk/live';
 
 export const VENUE_LABELS: Record<LiveVenue, string> = { binance: 'Binance spot', hyperliquid: 'Hyperliquid perps' };
 
+/** A venue as people write it; a venue of stored bars without a label keeps its own name. */
+export function venueLabel(venue: string): string {
+  return Object.hasOwn(VENUE_LABELS, venue) ? VENUE_LABELS[venue as LiveVenue] : venue;
+}
+
 export const DEFAULT_MARKETS: Record<LiveVenue, readonly string[]> = {
   binance: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'DOGEUSDT', 'ADAUSDT', 'LINKUSDT'],
   // xyz:SP500 and xyz:XYZ100: Trade[XYZ]'s S&P 500 and Nasdaq-100 perps on a builder dex.

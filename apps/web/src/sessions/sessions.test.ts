@@ -7,6 +7,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 
 import { AlertTracker, NO_PANE_SESSIONS, alertMarker, paneSessions } from './compute.ts';
 import { DEFAULT_SETUP, allTemplates, customSession, readSetup, sessionAlerts, shadingFor, type SessionSetup } from './model.ts';
+import { PALETTE } from '../ui/palette.ts';
 
 beforeAll(() => {
   const wasm = fileURLToPath(new URL('../../../../packages/quant-wasm/pkg/quant_core_bg.wasm', import.meta.url));
@@ -152,7 +153,7 @@ describe('paneSessions', () => {
   it('marks crosses up below the bar and crosses down above it', () => {
     const [up] = sessionAlerts([{ bar: 1, ts_ms: 5, session: 0, kind: 'vwap_cross_up', band: null, price: 1 }], ['vwap_cross_up'], 'S');
     const [down] = sessionAlerts([{ bar: 2, ts_ms: 6, session: 0, kind: 'lower_band_cross_down', band: 2, price: 1 }], ['lower_band_cross_down'], 'S');
-    expect(alertMarker(up!, '#fff')).toEqual({ time: 5, position: 'belowBar', shape: 'arrowUp', color: '#26a69a' });
+    expect(alertMarker(up!, '#fff')).toEqual({ time: 5, position: 'belowBar', shape: 'arrowUp', color: PALETTE.up });
     expect(alertMarker(down!, '#fff')).toMatchObject({ position: 'aboveBar', shape: 'arrowDown', text: '2σ↓' });
     expect(down?.text).toBe('S: Crosses below a lower band (2σ) at 1');
     const [big] = sessionAlerts([{ bar: 3, ts_ms: 7, session: 0, kind: 'ib_break_up', band: null, price: 98092.51527759517 }], ['ib_break_up'], 'S');

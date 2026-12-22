@@ -19,7 +19,7 @@ interface CalendarPanelProps {
   onWritten: () => void;
 }
 
-const select = 'rounded border border-panel-edge bg-panel px-2 py-0.5';
+const select = 'rounded-md bg-panel-raised px-2 py-0.5';
 
 const value = (v: number | null, unit: string | null) => (v === null ? '—' : `${formatNumber(v, Math.abs(v) >= 1000 ? 0 : 2)}${unit === '%' ? '%' : ''}`);
 
@@ -91,7 +91,7 @@ export function CalendarPanel({ store, showOnCharts, onShowOnCharts, onEvents, v
           type="button"
           data-testid="calendar-show"
           aria-pressed={showOnCharts}
-          className={`rounded border px-2 py-0.5 ${showOnCharts ? 'border-accent text-accent' : 'border-panel-edge text-ink-muted'}`}
+          className={`rounded-md px-2 py-0.5 ${showOnCharts ? 'bg-edge-strong text-ink' : 'bg-panel-raised text-ink-muted hover:text-ink'}`}
           onClick={() => onShowOnCharts(!showOnCharts)}
         >
           {showOnCharts ? 'Shown on charts' : 'Show on charts'}

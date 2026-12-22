@@ -18,6 +18,7 @@ import { TesterClient } from './client.ts';
 import { specToSource } from './codegen.ts';
 import { Diagnostics } from './Diagnostics.tsx';
 import type { Compiled, StrategyLanguage } from './protocol.ts';
+import { PALETTE } from '../ui/palette.ts';
 
 /** The series the tester runs on. */
 export interface TesterTarget {
@@ -39,8 +40,8 @@ const LANGUAGES: { id: StrategyLanguage; label: string }[] = [
 ];
 
 const DAY_MS = 86_400_000;
-const input = 'w-20 rounded border border-panel-edge bg-panel px-2 py-0.5';
-const button = 'rounded border border-panel-edge px-2 py-0.5 hover:bg-panel-edge disabled:opacity-40';
+const input = 'w-20 rounded-md bg-panel-raised px-2 py-0.5';
+const button = 'rounded-md bg-panel-raised px-2 py-0.5 hover:bg-panel-hover disabled:opacity-40';
 
 /** Bars per year of a series, as the OMS derives it (calendar time, so 24/7 and session markets both work). */
 export function periodsPerYear(bars: readonly NormalizedBar[]): number {
@@ -58,7 +59,7 @@ function tradeMarkers(result: StrategyBacktest | ValidationReport): ChartMarker[
   const markers: ChartMarker[] = [];
   for (const t of result.trades) {
     const long = t.side === 'LONG';
-    markers.push({ time: t.entry_ts, position: long ? 'belowBar' : 'aboveBar', shape: long ? 'arrowUp' : 'arrowDown', color: long ? '#26a69a' : '#ef5350', text: long ? 'Long' : 'Short' });
+    markers.push({ time: t.entry_ts, position: long ? 'belowBar' : 'aboveBar', shape: long ? 'arrowUp' : 'arrowDown', color: long ? PALETTE.up : PALETTE.down, text: long ? 'Long' : 'Short' });
     markers.push({ time: t.exit_ts, position: long ? 'aboveBar' : 'belowBar', shape: 'circle', color: t.pnl >= 0 ? '#81c784' : '#e57373', text: `${t.exit_reason.toLowerCase()} ${formatPercent(t.return_on_equity, 1, true)}` });
   }
   return markers;
@@ -205,7 +206,7 @@ export function StrategyTester({ target, onTrades }: StrategyTesterProps) {
     <div data-testid="tester-panel" className="grid h-full grid-cols-[minmax(22rem,2fr)_3fr] gap-3 p-3 text-xs">
       <div className="flex min-h-0 flex-col gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <select data-testid="tester-sample" aria-label="Sample strategy" className="rounded border border-panel-edge bg-panel px-2 py-0.5" value={sampleId} onChange={(e) => setSampleId(e.target.value)}>
+          <select data-testid="tester-sample" aria-label="Sample strategy" className="rounded-md bg-panel-raised px-2 py-0.5" value={sampleId} onChange={(e) => setSampleId(e.target.value)}>
             {samples.map((s) => (
               <option key={s.id} value={s.id}>
                 {s.spec.name}
@@ -220,7 +221,7 @@ export function StrategyTester({ target, onTrades }: StrategyTesterProps) {
                 role="tab"
                 data-testid={`tester-lang-${l.id}`}
                 aria-selected={language === l.id}
-                className={`border border-panel-edge px-2 py-0.5 first:rounded-l last:rounded-r ${language === l.id ? 'bg-accent/15 text-accent' : 'text-ink-muted'}`}
+                className={`px-2 py-0.5 first:rounded-l-md last:rounded-r-md ${language === l.id ? 'bg-edge-strong text-ink' : 'bg-panel-raised text-ink-muted hover:text-ink'}`}
                 onClick={() => setLanguage(l.id)}
               >
                 {l.label}
@@ -235,7 +236,7 @@ export function StrategyTester({ target, onTrades }: StrategyTesterProps) {
           data-testid="tester-editor"
           aria-label="Strategy source"
           spellCheck={false}
-          className="min-h-40 flex-1 resize-none rounded border border-panel-edge bg-panel p-2 font-mono text-[11px] leading-snug outline-none focus:border-accent"
+          className="min-h-40 flex-1 resize-none rounded-md bg-panel-raised p-2 font-mono text-[11px] leading-snug"
           value={source}
           onChange={(e) => setSources({ ...sources, [language]: e.target.value })}
           onKeyDown={(e) => e.stopPropagation()}
@@ -246,7 +247,7 @@ export function StrategyTester({ target, onTrades }: StrategyTesterProps) {
           </pre>
         )}
         <div className="flex flex-wrap items-center gap-2">
-          <select data-testid="tester-mode" aria-label="Backtest runner" className="w-28 rounded border border-panel-edge bg-panel px-2 py-0.5" value={mode} onChange={(e) => setMode(e.target.value as 'bars' | 'vectorized')}>
+          <select data-testid="tester-mode" aria-label="Backtest runner" className="w-28 rounded-md bg-panel-raised px-2 py-0.5" value={mode} onChange={(e) => setMode(e.target.value as 'bars' | 'vectorized')}>
             <option value="bars">Event-driven</option>
             <option value="vectorized">Vectorized</option>
           </select>
@@ -302,7 +303,7 @@ export function StrategyTester({ target, onTrades }: StrategyTesterProps) {
               role="tab"
               data-testid={`tester-view-${v}`}
               aria-selected={view === v}
-              className={`rounded border px-2 py-0.5 ${view === v ? 'border-accent text-accent' : 'border-panel-edge text-ink-muted'}`}
+              className={`rounded-md px-2 py-0.5 ${view === v ? 'bg-edge-strong text-ink' : 'bg-panel-raised text-ink-muted hover:text-ink'}`}
               onClick={() => setView(v)}
             >
               {v === 'overview' ? 'Overview' : v === 'trades' ? 'Trades' : '6-check diagnostics'}

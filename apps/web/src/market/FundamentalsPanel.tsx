@@ -18,7 +18,6 @@ interface FundamentalsPanelProps {
   onWritten: () => void;
 }
 
-const button = 'rounded border px-2 py-0.5';
 
 function cell(row: StatementRow, v: number | null): string {
   if (row.kind === 'ratio') return formatPercent(v, 1);
@@ -70,7 +69,7 @@ export function FundamentalsPanel({ store, activeSymbol, priceOf, version, onWri
       <div className="flex flex-wrap items-center gap-2">
         <select
           data-testid="fundamentals-symbol"
-          className="rounded border border-panel-edge bg-panel px-2 py-0.5"
+          className="rounded-md bg-panel-raised px-2 py-0.5"
           value={symbol ?? ''}
           disabled={symbols.length === 0}
           onChange={(e) => setChosen(e.target.value)}
@@ -89,7 +88,7 @@ export function FundamentalsPanel({ store, activeSymbol, priceOf, version, onWri
               type="button"
               data-testid={`fundamentals-period-${p}`}
               aria-pressed={period === p}
-              className={`${button} ${period === p ? 'border-accent text-accent' : 'border-panel-edge text-ink-muted'}`}
+              className={`rounded-md px-2 py-0.5 ${period === p ? 'bg-edge-strong text-ink' : 'bg-panel-raised text-ink-muted hover:text-ink'}`}
               onClick={() => setPeriod(p)}
             >
               {p === 'FY' ? 'Annual' : 'Quarterly'}

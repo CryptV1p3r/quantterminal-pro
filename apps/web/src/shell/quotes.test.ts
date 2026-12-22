@@ -3,7 +3,7 @@ import type { LiveMarketInfo } from '@quantterminal/sdk/live';
 import { describe, expect, it } from 'vitest';
 
 import type { LiveTap } from '../live/store.ts';
-import { DAY_MS, formatChangePct, formatQuote, performance, quoteOf, referenceClose, spanRange, type QuoteSource } from './quotes.ts';
+import { DAY_MS, formatChangePct, formatQuote, formatSpread, performance, quoteOf, referenceClose, spanRange, type QuoteSource } from './quotes.ts';
 
 const HOUR = 3_600_000;
 const bar = (ts: number, close: number, high = close + 1, low = close - 1): NormalizedBar => ({
@@ -62,6 +62,7 @@ describe('quotes', () => {
     expect(formatQuote(1.23456)).toBe('1.2346');
     expect(formatQuote(0.000123456)).toBe('0.00012346');
     expect(formatQuote(null)).toBe('—');
+    expect([97_000.03 - 97_000.01, 0.00001, 2, 0.5].map(formatSpread)).toEqual(['0.02', '0.00001', '2', '0.5']);
     expect(formatChangePct(-0.4)).toBe('−0.40%');
     expect(formatChangePct(1.234)).toBe('+1.23%');
   });

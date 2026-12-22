@@ -1,7 +1,24 @@
 import type { Footprint } from '@quantterminal/quant-wasm';
 import { describe, expect, it } from 'vitest';
 
-import { TapeFileError, footprintItems, formatSize, inferTickSize, ladderView, lastAtOrBefore, parseBookFile, parseTicksJson, snapshotTimes } from './model.ts';
+import {
+  cumulative,
+  followCentre,
+  footprintItems,
+  formatSize,
+  inferTickSize,
+  ladderRows,
+  ladderView,
+  lastAtOrBefore,
+  parseBookFile,
+  parseTicksJson,
+  rowTicksFor,
+  sizeDecimals,
+  snapshotTimes,
+  stepDecimals,
+  storedStep,
+  TapeFileError,
+} from './model.ts';
 
 describe('formatSize', () => {
   it('keeps small sizes exact and shortens large ones', () => {
@@ -121,7 +138,7 @@ describe('ladderView', () => {
     trades,
     icebergs: [{ side: 'bid' as const, price: 100, start_ts_ms: 900, detected_ts_ms: 1200, end_ts_ms: null, traded: 40, max_displayed: 5, refills: 6 }],
     absorptions: [{ side: 'bid' as const, price: 100, ts_ms: 1900, volume: 30, broken_ts_ms: null }],
-    tickSize: 0.5,
+    step: 0.5,
     timeMs: 2000,
     windowMs: 1500,
     rows: 5,
@@ -146,5 +163,52 @@ describe('ladderView', () => {
     const view = ladderView({ ...base, offset: -2 });
     expect(view.rows[0]?.price).toBe(100.5);
     expect(view.centre).toBe(99.5);
+  });
+
+  it('groups prices: bids and sells round down, asks and buys up', () => {
+    const view = ladderView({ ...base, step: 1, rows: 7 });
+    expect(view.rows.map((r) => r.price)).toEqual([103, 102, 101, 100, 99, 98, 97]);
+    expect(view.rows.find((r) => r.price === 100)).toMatchObject({ bid: 5, ask: 0, sold: 4, best: 'bid' });
+    expect(view.rows.find((r) => r.price === 99)).toMatchObject({ bid: 7, best: null });
+    expect(view.rows.find((r) => r.price === 101)).toMatchObject({ ask: 3, bought: 2, best: 'ask' });
+    // The best prices stay as quoted.
+    expect([view.bestBid, view.bestAsk]).toEqual([100, 100.5]);
+  });
+
+  it('marks the rows beyond what the venue sends', () => {
+    const view = ladderRows({ bids: [{ price: 99, size: 1 }], asks: [{ price: 101, size: 1 }], best: { bid: 99, ask: 101 }, sold: new Map(), bought: new Map(), icebergs: [], absorptions: [], step: 1, centre: 100, rows: 7, reach: { bid: 98.5, ask: null } });
+    expect(view.rows.map((r) => [r.price, r.known])).toEqual([[103, true], [102, true], [101, true], [100, true], [99, true], [98, false], [97, false]]);
+  });
+});
+
+describe('live book helpers', () => {
+  it('holds the centre until the price leaves the middle half of the ladder', () => {
+    expect(followCentre(null, 500, 40)).toBe(500);
+    expect(followCentre(500, 510, 40)).toBe(500);
+    expect(followCentre(500, 511, 40)).toBe(511);
+    expect(followCentre(500, 489, 40)).toBe(489);
+  });
+
+  it('adds up sizes from the best price', () => {
+    expect(cumulative([{ price: 10, size: 1 }, { price: 9, size: 2.5 }])).toEqual([{ price: 10, size: 1, total: 1 }, { price: 9, size: 2.5, total: 3.5 }]);
+  });
+
+  it('prints steps and sizes with the decimals they need', () => {
+    expect([0.01, 0.5, 10, 0.00001].map(stepDecimals)).toEqual([2, 1, 0, 5]);
+    expect([0.4, 12, 250, 4_000, 90_000].map(sizeDecimals)).toEqual([5, 3, 2, 1, 0]);
+  });
+
+  it('suits the price step of a stored tape to the gaps between its levels', () => {
+    const snap = { ts_ms: 0, bids: [10, 9.5, 9, 8.8].map((price) => ({ price, size: 1 })), asks: [10.1, 10.6, 11.1].map((price) => ({ price, size: 1 })), bid_levels: 4, ask_levels: 3 };
+    expect(storedStep([snap, snap], [0.1, 0.2, 0.5, 1])).toBe(0.5);
+    expect(storedStep([], [0.1, 0.2])).toBe(0.1);
+  });
+
+  it('gives footprint bars about two dozen rows', () => {
+    const f64 = (xs: number[]) => Float64Array.from(xs);
+    // Two one-minute bars, 48.00 and 50.00 from low to high, in one-cent ticks.
+    const trades = { tsMs: f64([0, 1_000, 60_000, 61_000]), price: f64([97_000, 97_048, 97_050, 97_000]), size: f64([1, 1, 1, 1]), side: f64([1, 1, -1, -1]) };
+    expect(rowTicksFor(trades, 0.01, 60_000)).toBe(500);
+    expect(rowTicksFor({ ...trades, price: f64([1, 1, 1, 1]) }, 0.01, 60_000)).toBe(1);
   });
 });

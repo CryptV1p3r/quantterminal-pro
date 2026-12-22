@@ -14,14 +14,14 @@ export function ConnectOms({ panel, children, className }: { panel: string; chil
   return (
     <div
       data-testid={`${panel}-connect-oms`}
-      className={cn('flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-panel-edge bg-panel-raised/60 px-3 py-2.5', className)}
+      className={cn('flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg bg-panel-raised/60 px-3 py-2.5', className)}
     >
       <PlugZap className="size-4 shrink-0 text-ink-faint" strokeWidth={1.6} />
       <p className="min-w-[9rem] flex-1 text-[12px] leading-snug text-ink-muted">{children}</p>
       <button
         type="button"
         data-testid={`${panel}-connect-oms-button`}
-        className="h-7 shrink-0 rounded-md border border-accent/50 px-3 text-[12px] font-medium text-accent hover:bg-accent/10"
+        className="h-7 shrink-0 rounded-md bg-panel-raised px-3 text-[12px] font-medium text-ink hover:bg-panel-hover"
         onClick={openMenu}
       >
         Connect OMS

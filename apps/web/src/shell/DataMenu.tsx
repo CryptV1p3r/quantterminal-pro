@@ -88,7 +88,7 @@ export function DataMenu(props: DataMenuProps) {
             <select
               data-testid="export-format"
               aria-label="Export format"
-              className="ml-auto h-7 rounded border border-panel-edge bg-panel px-1.5 text-[12px]"
+              className="ml-auto h-7 rounded-md bg-panel-raised px-1.5 text-[12px]"
               value={props.exportFormat}
               onChange={(e) => props.onExportFormat(e.target.value as ExportFormat)}
             >
@@ -101,7 +101,7 @@ export function DataMenu(props: DataMenuProps) {
             <button
               type="button"
               data-testid="export-button"
-              className="h-7 rounded bg-accent/15 px-2.5 text-[12px] font-medium text-accent hover:bg-accent/25 disabled:opacity-40"
+              className="h-7 rounded-md bg-ink px-2.5 text-[12px] font-medium text-canvas hover:bg-ink/85 disabled:opacity-40"
               disabled={!props.canExport}
               onClick={props.onExport}
             >
@@ -154,7 +154,11 @@ export function DataMenu(props: DataMenuProps) {
               <a className="text-accent hover:underline" href="https://www.tradingview.com/" target="_blank" rel="noreferrer">
                 TradingView Lightweight Charts™
               </a>
-              , Copyright © 2025 TradingView, Inc.
+              , Copyright © 2025 TradingView, Inc.{' '}
+              <a className="text-accent hover:underline" href="/licenses/icons.txt" target="_blank" rel="noreferrer">
+                Coin icons and flags
+              </a>{' '}
+              are open source.
             </span>
           </div>
         </div>

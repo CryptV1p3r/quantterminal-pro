@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 
 import { Histogram, LineChart, PairedBars } from '../ui/charts.tsx';
 import { formatNumber, formatPercent } from '../ui/format.ts';
+import { PALETTE } from '../ui/palette.ts';
 
 const TITLES: Record<keyof Checks, string> = {
   walk_forward: '1. Walk-forward analysis',
@@ -75,7 +76,7 @@ export function Diagnostics({ report }: { report: ValidationReport }) {
           <Row label="Profitable OOS windows" value={`${formatPercent(wfa.profitable_windows, 0)} of ${wfa.windows?.length ?? 0}`} />
           <Row label="OOS Sharpe / return" value={`${formatNumber(wfa.oos_sharpe)} / ${formatPercent(wfa.oos_total_return)}`} />
           <PairedBars testId="wfa-windows" pairs={(wfa.windows ?? []).map((w) => [w.is_sharpe, w.oos_sharpe])} />
-          <span className="text-[10px] text-ink-muted">In-sample (grey) vs out-of-sample (blue) Sharpe per window</span>
+          <span className="text-[10px] text-ink-muted">In-sample (grey) vs out-of-sample (white) Sharpe per window</span>
         </Card>
         <Card name="pbo" check={pbo}>
           <Row label="PBO" value={formatPercent(pbo.pbo, 1)} gate={`< ${formatPercent(pbo.max_pbo, 0)}`} />
@@ -84,7 +85,7 @@ export function Diagnostics({ report }: { report: ValidationReport }) {
           <Histogram
             testId="pbo-logits"
             counts={(pbo.logits ?? []).map((b) => b.count)}
-            color={(i) => ((pbo.logits?.[i]?.hi ?? 0) <= 0 ? '#ef5350' : '#26a69a')}
+            color={(i) => ((pbo.logits?.[i]?.hi ?? 0) <= 0 ? PALETTE.down : PALETTE.up)}
           />
           <span className="text-[10px] text-ink-muted">Logit of the IS-best trial's OOS rank (red: below median)</span>
         </Card>
@@ -149,7 +150,7 @@ export function Diagnostics({ report }: { report: ValidationReport }) {
             counts={mc.bootstrap?.drawdown_histogram ?? []}
             markers={[
               { at: (mc.bootstrap?.max_drawdown_p95 ?? 0) / ddMax, color: '#f5a623', label: 'p95' },
-              { at: (mc.bootstrap?.max_drawdown_p99 ?? 0) / ddMax, color: '#ef5350', label: 'p99' },
+              { at: (mc.bootstrap?.max_drawdown_p99 ?? 0) / ddMax, color: PALETTE.down, label: 'p99' },
             ]}
           />
         </Card>

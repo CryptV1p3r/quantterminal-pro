@@ -1,6 +1,7 @@
 import { RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
+import { PairMark } from '../coins/PairMark.tsx';
 import { useOms } from '../oms/session.tsx';
 import { OmsError, omsRequest } from '../screener/omsAlerts.ts';
 import { cn } from '../ui/cn.ts';
@@ -76,7 +77,7 @@ interface TradePanelProps {
   draft: TicketDraft | null;
 }
 
-const field = 'h-7 w-full rounded border border-panel-edge bg-canvas px-2 text-[12px] text-ink tnum outline-none focus:border-accent';
+const field = 'h-7 w-full rounded-md bg-panel-raised px-2 text-[12px] text-ink tnum';
 const label = 'flex flex-col gap-1 text-[11px] text-ink-faint';
 
 /**
@@ -271,7 +272,7 @@ export function TradePanel({ instrument, lastPrice, draft }: TradePanelProps) {
             type="button"
             data-testid="trade-preview"
             disabled={!connected || busy || symbol === '' || !(Number(qty) > 0)}
-            className="h-8 rounded-md border border-panel-edge px-3 text-ink hover:bg-panel-hover disabled:opacity-40"
+            className="h-8 rounded-md bg-panel-raised px-3 text-ink hover:bg-panel-hover disabled:opacity-40"
             onClick={() =>
               void run(async () => {
                 const p = await omsRequest<PreviewRow>(oms, 'POST', '/v1/preview', {
@@ -300,7 +301,7 @@ export function TradePanel({ instrument, lastPrice, draft }: TradePanelProps) {
           </button>
         </div>
         {preview !== null && (
-          <dl data-testid="trade-preview-result" className="tnum grid grid-cols-2 gap-x-3 gap-y-0.5 rounded border border-panel-edge p-2 text-[11.5px]">
+          <dl data-testid="trade-preview-result" className="tnum grid grid-cols-2 gap-x-3 gap-y-0.5 rounded-md bg-panel-raised p-2 text-[11.5px]">
             <dt className="text-ink-faint">Mid</dt>
             <dd className="text-right">{preview.mid_price}</dd>
             <dt className="text-ink-faint">Expected fill</dt>
@@ -349,7 +350,12 @@ export function TradePanel({ instrument, lastPrice, draft }: TradePanelProps) {
               )}
               {brackets.map((b) => (
                 <tr key={b.order.order_id} data-testid="trade-bracket" className="border-t border-panel-edge hover:bg-panel-hover [&>td]:px-3 [&>td]:py-1.5">
-                  <td className="font-medium">{b.order.symbol}</td>
+                  <td className="font-medium">
+                    <span className="flex items-center gap-2">
+                      <PairMark instrument={`${b.order.symbol}@${b.order.venue}`} size={18} />
+                      {b.order.symbol}
+                    </span>
+                  </td>
                   <td className={b.order.side === 'BUY' ? 'text-up' : 'text-down'}>{b.order.side === 'BUY' ? 'Buy' : 'Sell'}</td>
                   <td className="text-right">{b.order.qty}</td>
                   <td className="text-ink-muted">{b.state.toLowerCase().replaceAll('_', ' ')}</td>
@@ -388,7 +394,12 @@ export function TradePanel({ instrument, lastPrice, draft }: TradePanelProps) {
             <tbody>
               {positions.map((p) => (
                 <tr key={p.position_id} className="border-t border-panel-edge [&>td]:px-3 [&>td]:py-1.5">
-                  <td className="font-medium">{p.symbol}</td>
+                  <td className="font-medium">
+                    <span className="flex items-center gap-2">
+                      <PairMark instrument={`${p.symbol}@${p.venue}`} size={18} />
+                      {p.symbol}
+                    </span>
+                  </td>
                   <td className="text-ink-muted">{p.venue}</td>
                   <td className={cn('text-right', p.net_qty > 0 ? 'text-up' : p.net_qty < 0 ? 'text-down' : '')}>{p.net_qty}</td>
                   <td className="text-right">{p.avg_entry}</td>

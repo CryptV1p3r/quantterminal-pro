@@ -76,7 +76,7 @@ export function BottomBar({ rangeEnabled, onRange, dock, onDock, replayOpen, tim
   const clock = new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(now);
   const tabs = replayOpen || dock === 'replay' ? [...DOCK_TABS, { id: 'replay' as const, label: 'Replay' }] : DOCK_TABS;
   return (
-    <div data-testid="bottom-bar" className="@container/bottom flex h-[30px] shrink-0 items-center gap-0.5 overflow-hidden border-t border-panel-edge bg-panel px-1.5 text-[12px] whitespace-nowrap">
+    <div data-testid="bottom-bar" className="@container/bottom flex h-9 shrink-0 items-center gap-0.5 overflow-hidden px-1 text-[12px] whitespace-nowrap">
       <div role="group" aria-label="Date range" className="hidden items-center @[800px]/bottom:flex">
         {RANGES.map((r) => (
           <button
@@ -84,14 +84,14 @@ export function BottomBar({ rangeEnabled, onRange, dock, onDock, replayOpen, tim
             type="button"
             data-testid={`range-${r.id}`}
             disabled={!rangeEnabled}
-            className="tnum h-6 rounded px-1.5 text-ink-muted hover:bg-panel-hover hover:text-ink disabled:opacity-35"
+            className="tnum h-6 rounded-md px-1.5 text-ink-muted hover:bg-panel-hover hover:text-ink disabled:opacity-35"
             onClick={() => onRange(r.id)}
           >
             {r.id}
           </button>
         ))}
       </div>
-      <span aria-hidden="true" className="mx-1.5 hidden h-4 w-px bg-panel-edge @[800px]/bottom:block" />
+      <span aria-hidden="true" className="hidden w-4 @[800px]/bottom:block" />
       <div role="tablist" aria-label="Bottom panels" className="flex items-center">
         {tabs.map((t) => (
           <button
@@ -101,7 +101,7 @@ export function BottomBar({ rangeEnabled, onRange, dock, onDock, replayOpen, tim
             data-testid={t.id === 'replay' ? 'dock-tab-replay' : `panel-${t.id}`}
             aria-selected={dock === t.id}
             aria-pressed={dock === t.id}
-            className={cn('h-6 rounded px-2 text-ink-muted hover:bg-panel-hover hover:text-ink', dock === t.id && 'text-ink shadow-[inset_0_-2px_0_var(--color-accent)]')}
+            className={cn('h-6 rounded-md px-2 text-ink-muted hover:bg-panel-hover hover:text-ink', dock === t.id && 'bg-panel-raised text-ink')}
             onClick={() => onDock(dock === t.id ? null : t.id)}
           >
             {t.label}
@@ -125,13 +125,12 @@ export function BottomBar({ rangeEnabled, onRange, dock, onDock, replayOpen, tim
         data-testid="session-toggle"
         role="switch"
         aria-checked={sessionsOn}
-        className={cn('h-6 rounded px-2 hover:bg-panel-hover', sessionsOn ? 'text-accent' : 'text-ink-muted hover:text-ink')}
+        className={cn('h-6 rounded-md px-2 hover:bg-panel-hover', sessionsOn ? 'bg-panel-raised text-ink' : 'text-ink-muted hover:text-ink')}
         title="Shade trading sessions on the charts"
         onClick={onSessions}
       >
         Sessions
       </button>
-      <span aria-hidden="true" className="mx-1 h-4 w-px bg-panel-edge" />
       <Menu modal={false}>
         <MenuTrigger asChild>
           <button type="button" data-testid="clock" data-zone={timeZone} aria-label="Time zone" className="tnum flex h-6 items-center gap-1.5 rounded px-2 text-ink-muted hover:bg-panel-hover hover:text-ink data-[state=open]:bg-panel-hover">

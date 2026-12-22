@@ -51,25 +51,25 @@ import type { LiveTap } from '../live/store.ts';
 import { indexAtOrBefore, type SyncHub } from '../workspace/sync.ts';
 import { priceDecimals, toCandles, toChartTime, toVolume } from './adapters.ts';
 import { groupedPriceFormat } from './priceFormat.ts';
+import { alpha, CANVAS_SANS, PALETTE } from '../ui/palette.ts';
 
 const COLORS = {
-  background: '#0f0f0f',
-  text: '#8a8f9c',
-  grid: '#17191f',
-  edge: '#1e222d',
-  crosshair: '#5d606b',
-  crosshairLabel: '#2a2e39',
-  up: '#26a69a',
-  down: '#ef5350',
-  upVolume: 'rgba(38, 166, 154, 0.24)',
-  downVolume: 'rgba(239, 83, 80, 0.24)',
-  lines: ['#f5a623', '#4fc3f7', '#ba68c8', '#81c784', '#e57373'],
+  background: PALETTE.panel,
+  text: PALETTE.muted,
+  grid: '#17191b',
+  edge: PALETTE.line,
+  crosshair: PALETTE.faint,
+  crosshairLabel: PALETTE.edge,
+  up: PALETTE.up,
+  down: PALETTE.down,
+  upVolume: alpha(PALETTE.up, 0.22),
+  downVolume: alpha(PALETTE.down, 0.22),
+  lines: [PALETTE.warn, PALETTE.mark, '#ba68c8', '#81c784', '#e57373'],
   compare: ['#ff9800', '#ab47bc', '#26c6da', '#d4e157', '#ec407a'],
-  line: '#4fc3f7',
-  live: '#d1d4dc',
+  line: PALETTE.ink,
+  live: PALETTE.ink,
 } as const;
 
-const FONT_FAMILY = '"IBM Plex Sans", ui-sans-serif, system-ui, sans-serif';
 const NO_PREFS: DrawingPrefs = { keep: false, magnet: false, locked: false, hidden: false };
 
 /** Another instrument drawn over the pane as a percentage line. */
@@ -231,7 +231,10 @@ function alignCloses(name: string, compared: readonly NormalizedBar[], times: re
 
 /** Draws `series`, only its newest points when the rest of the line is on the chart already. */
 function drawLine(line: ISeriesApi<'Line'>, drawn: DrawnLine | undefined, series: IndicatorSeries, times: readonly number[], stepMs: number, gaps = false): DrawnLine {
-  const from = changedFrom(drawn, series, times);
+  const changed = changedFrom(drawn, series, times);
+  // A value after a gap also breaks the line before it, which is drawn already: the whole line again.
+  const resumes = gaps && changed !== null && changed > 0 && Number.isNaN(series.values[changed - 1]) && series.values.subarray(changed).some((v) => !Number.isNaN(v));
+  const from = resumes ? null : changed;
   const tail = from === null ? toLineData(series, times, stepMs) : toLineData({ ...series, values: series.values.slice(from) }, times.slice(from), stepMs);
   const points = gaps ? breakAtGaps(tail) : tail;
   if (from === null) line.setData(points);
@@ -458,11 +461,11 @@ export function ChartPane({
       layout: {
         background: { type: ColorType.Solid, color: COLORS.background },
         textColor: COLORS.text,
-        fontFamily: FONT_FAMILY,
+        fontFamily: CANVAS_SANS,
         fontSize: 11,
         // The Lightweight Charts attribution is shown in the workstation's About menu instead.
         attributionLogo: false,
-        panes: { separatorColor: COLORS.edge, separatorHoverColor: 'rgba(79, 195, 247, 0.18)', enableResize: true },
+        panes: { separatorColor: COLORS.edge, separatorHoverColor: alpha(PALETTE.ink, 0.12), enableResize: true },
       },
       grid: { vertLines: { color: COLORS.grid }, horzLines: { color: COLORS.grid } },
       crosshair: {
@@ -655,8 +658,8 @@ export function ChartPane({
     else if (chartType === 'area') {
       handles.display = handles.chart.addSeries(AreaSeries, {
         lineColor: COLORS.line,
-        topColor: 'rgba(79, 195, 247, 0.26)',
-        bottomColor: 'rgba(79, 195, 247, 0.02)',
+        topColor: alpha(PALETTE.ink, 0.16),
+        bottomColor: alpha(PALETTE.ink, 0),
         lineWidth: 2,
         crosshairMarkerRadius: 3,
         ...line,
@@ -1265,7 +1268,7 @@ export function ChartPane({
           autoFocus
           defaultValue={editor.drawing.text === 'Note' ? '' : editor.drawing.text}
           placeholder="Annotation"
-          className="absolute z-10 rounded border border-accent bg-panel px-1 text-xs text-ink"
+          className="absolute z-10 rounded-md bg-panel-raised px-1.5 text-xs text-ink"
           style={{ left: editor.x, top: editor.y, width: 160 }}
           onKeyDown={(e) => {
             if (e.key === 'Enter') commitNote(e.currentTarget.value);

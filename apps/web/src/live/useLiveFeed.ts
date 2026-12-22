@@ -5,8 +5,8 @@
  * - bars in a `LiveSeriesStore`: cached lake bars, the REST backfill and the forming bar; panes
  *   read ticks through its tap, React gets a snapshot after each close or REST page and at most
  *   once a second while a bar forms (indicators, sessions, alerts recompute on it);
- * - a rolling tape (trades and book rows) of the order flow market for the footprint, CVD and
- *   DOM ladder;
+ * - a rolling tape (trades and book rows) of the active market for the footprint and CVD, and its
+ *   order book itself, which the DOM ladder and the order book read on every frame;
  * - persistence to the browser lake: closed bars, every trade as a `NormalizedTick`, and the
  *   order flow market's book once a second as a `book_updates` snapshot;
  * - the window's `online`/`offline` events passed to the hub, so it waits instead of retrying
@@ -23,6 +23,7 @@ import {
   newestHole,
   tradeToTick,
   type HistoryUpdate,
+  type LiveBookView,
   type LiveVenue,
   type LiveVenueStatus,
   type LiveWant,
@@ -52,6 +53,10 @@ export interface LiveTapeSource {
   book(): BookColumns;
   /** Best bid and ask now (`null` before the first quote). */
   best(): { bid: number | null; ask: number | null };
+  /** The market's order book, to read at any moment (`null` until the market streams). */
+  depth(): LiveBookView | null;
+  /** Visits the trades after `sinceMs`, newest first (`side`: 1 bought, -1 sold), until `visit` returns false. */
+  recentTrades(sinceMs: number, visit: (tsMs: number, price: number, size: number, side: number) => boolean | void): void;
 }
 
 export interface LivePersisted {
@@ -75,7 +80,7 @@ export interface LiveFeed {
 export interface LiveFeedOptions {
   enabled: boolean;
   wants: readonly LiveWant[];
-  /** `symbol@venue` whose trades and book feed the order flow panel (the active pane's market). */
+  /** `symbol@venue` whose trades and book feed the order flow and order book panels (the active pane's market). */
   tapeMarket: string | null;
   /** Save the tape market's book to the lake (once a second) while its depth streams. */
   recordBook: boolean;
@@ -272,6 +277,8 @@ export function useLiveFeed({ enabled, wants, tapeMarket, recordBook, lake, pers
     }
     if (tapeRef.current?.market === tapeMarket) return;
     const t = new LiveTape({ windowMs: TAPE_WINDOW_MS });
+    const [symbol = '', venue = ''] = tapeMarket.split('@');
+    const depth = () => hubRef.current?.book(venue as LiveVenue, symbol) ?? null;
     tapeRef.current = { market: tapeMarket, tape: t, sampledAt: 0, sampledChanges: -1 };
     setTape({
       market: tapeMarket,
@@ -279,9 +286,11 @@ export function useLiveFeed({ enabled, wants, tapeMarket, recordBook, lake, pers
       trades: () => t.tradeColumns(),
       book: () => t.bookColumns(),
       best: () => {
-        const top = t.currentLevels(1);
-        return { bid: top.bids[0]?.price ?? null, ask: top.asks[0]?.price ?? null };
+        const top = depth()?.top();
+        return { bid: top?.bid?.price ?? null, ask: top?.ask?.price ?? null };
       },
+      depth,
+      recentTrades: (sinceMs, visit) => t.recentTrades(sinceMs, visit),
     });
   }, [enabled, tapeMarket]);
 

@@ -2,6 +2,7 @@ import { Plus, X } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 
 import type { LiveTap } from '../live/store.ts';
+import { PairMark } from '../coins/PairMark.tsx';
 import { cn } from '../ui/cn.ts';
 import { Tip } from '../ui/primitives.tsx';
 import { BrandMark } from './icons.tsx';
@@ -26,11 +27,11 @@ interface TabStripProps {
  */
 export function TabStrip({ tabs, active, onSelect, onClose, onNew, live, notice }: TabStripProps) {
   return (
-    <div data-testid="tab-strip" className="flex h-8 shrink-0 items-stretch border-b border-panel-edge bg-[#0b0b0c]">
-      <div className="grid w-11 shrink-0 place-items-center text-accent" title="QuantTerminal Pro">
+    <div data-testid="tab-strip" className="flex h-10 shrink-0 items-center">
+      <div className="grid w-11 shrink-0 place-items-center text-ink" title="QuantTerminal Pro">
         <BrandMark className="size-[18px]" />
       </div>
-      <div role="tablist" aria-label="Open symbols" className="flex min-w-0 items-stretch overflow-x-auto [scrollbar-width:none]">
+      <div role="tablist" aria-label="Open symbols" className="flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none]">
         {tabs.map((instrument) => (
           <SymbolTab
             key={instrument}
@@ -43,7 +44,7 @@ export function TabStrip({ tabs, active, onSelect, onClose, onNew, live, notice 
         ))}
       </div>
       <Tip label="New tab">
-        <button type="button" data-testid="new-tab" aria-label="New tab" className="mx-1 my-1 grid w-7 place-items-center rounded text-ink-muted hover:bg-panel-hover hover:text-ink" onClick={onNew}>
+        <button type="button" data-testid="new-tab" aria-label="New tab" className="mx-1 grid size-7 shrink-0 place-items-center rounded-md text-ink-muted hover:bg-panel-hover hover:text-ink" onClick={onNew}>
           <Plus className="size-4" strokeWidth={1.75} />
         </button>
       </Tip>
@@ -77,17 +78,17 @@ function SymbolTab({
       aria-selected={selected}
       title={instrument}
       className={cn(
-        'group relative flex max-w-[280px] min-w-[150px] shrink-0 cursor-pointer items-center gap-3 border-r border-panel-edge pr-3 pl-3.5 text-[12px] outline-none select-none',
-        selected ? 'bg-canvas text-ink' : 'text-ink-muted hover:bg-panel-raised hover:text-ink',
+        'group relative flex h-8 max-w-[280px] shrink-0 cursor-pointer items-center gap-2 rounded-lg pr-3 pl-2 text-[12px] outline-none select-none focus-visible:ring-1 focus-visible:ring-accent/60',
+        selected ? 'bg-panel-raised text-ink' : 'text-ink-muted hover:bg-panel hover:text-ink',
       )}
       onClick={onSelect}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') onSelect();
       }}
     >
-      {selected && <span aria-hidden="true" className="absolute inset-x-0 top-0 h-[2px] bg-accent" />}
-      <span className="max-w-[120px] truncate font-semibold">{symbol}</span>
-      <span className="tnum ml-auto flex items-baseline gap-1.5 group-hover:invisible">
+      <PairMark instrument={instrument} size={18} single />
+      <span className="max-w-[120px] truncate font-medium">{symbol}</span>
+      <span className="tnum ml-1.5 flex items-baseline gap-1.5 group-hover:invisible">
         {live !== null ? <LivePrice tap={live.tap} liveKey={live.key} /> : <span>{formatQuote(quote.price)}</span>}
         <span className={toneOf(quote.changePct)}>{formatChangePct(quote.changePct)}</span>
       </span>

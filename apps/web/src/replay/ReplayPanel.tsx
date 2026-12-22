@@ -19,8 +19,8 @@ interface ReplayPanelProps {
   loadTrades?: (bars: readonly NormalizedBar[], start: number) => Promise<ReadonlyMap<number, readonly RecordedTrade[]>>;
 }
 
-const input = 'w-24 rounded border border-panel-edge bg-panel px-2 py-0.5';
-const button = 'rounded border border-panel-edge px-2 py-0.5 hover:bg-panel-edge disabled:opacity-40';
+const input = 'w-24 rounded-md bg-panel-raised px-2 py-0.5';
+const button = 'rounded-md bg-panel-raised px-2 py-0.5 hover:bg-panel-hover disabled:opacity-40';
 
 const parseOptional = (text: string): number | undefined => (text.trim() === '' ? undefined : Number(text));
 

@@ -2,10 +2,12 @@ import type { NormalizedBar } from '@quantterminal/sdk';
 import { Star } from 'lucide-react';
 import { useContext, useEffect, useState } from 'react';
 
+import { PairMark } from '../coins/PairMark.tsx';
+import { venueLabel } from '../live/markets.ts';
 import { formatPct, formatUsd, marketTitle } from '../live/browse.ts';
 import { cn } from '../ui/cn.ts';
-import { DAY_MS, formatChange, formatChangePct, formatQuote, performance, PERFORMANCE_PERIODS, QuoteContext, spanRange, toneOf, useQuote } from './quotes.ts';
-import { SymbolMark, useDescription } from './Watchlist.tsx';
+import { DAY_MS, formatChange, formatChangePct, formatQuote, formatSpread, performance, PERFORMANCE_PERIODS, QuoteContext, spanRange, toneOf, useQuote } from './quotes.ts';
+import { useDescription } from './Watchlist.tsx';
 
 const YEAR_MS = 365 * DAY_MS;
 
@@ -46,7 +48,7 @@ export function SymbolInspector({ instrument, daily, best, streaming, starred, o
 
   if (instrument === null) {
     return (
-      <section data-testid="symbol-inspector" className="shrink-0 border-t border-panel-edge px-3 py-4 text-[12px] text-ink-muted">
+      <section data-testid="symbol-inspector" className="shrink-0 border-t border-panel-edge px-3.5 py-4 text-[12px] text-ink-muted">
         Pick a symbol to see its quote.
       </section>
     );
@@ -66,13 +68,13 @@ export function SymbolInspector({ instrument, daily, best, streaming, starred, o
   const hasPerf = perf !== null && PERFORMANCE_PERIODS.some((p) => perf[p] !== null);
 
   return (
-    <section data-testid="symbol-inspector" data-instrument={instrument} className="shrink-0 border-t border-panel-edge px-3 pt-3 pb-3">
-      <div className="flex items-center gap-2">
-        <SymbolMark symbol={symbol} size="size-6" />
+    <section data-testid="symbol-inspector" data-instrument={instrument} className="shrink-0 border-t border-panel-edge px-3.5 pt-3.5 pb-3.5">
+      <div className="flex items-center gap-2.5">
+        <PairMark instrument={instrument} size={30} />
         <div className="min-w-0 flex-1 leading-tight">
           <div className="flex items-baseline gap-1.5">
             <span className="truncate text-[15px] font-semibold text-ink">{symbol}</span>
-            <span className="text-[11px] text-ink-faint">{venue}</span>
+            {!description.includes(venueLabel(venue)) && <span className="text-[11px] text-ink-faint">{venueLabel(venue)}</span>}
           </div>
           <div className="truncate text-[11.5px] text-ink-muted" title={alias?.note}>
             {description}
@@ -94,7 +96,7 @@ export function SymbolInspector({ instrument, daily, best, streaming, starred, o
       </div>
 
       <div className="mt-3 flex items-baseline gap-2">
-        <span data-testid="inspector-price" className="tnum text-[26px] leading-none font-semibold tracking-tight text-ink">
+        <span data-testid="inspector-price" className="tnum text-[28px] leading-none font-medium tracking-tight text-ink">
           {formatQuote(price)}
         </span>
         <span className={cn('tnum text-[13px] font-medium', toneOf(quote.change))}>
@@ -109,13 +111,13 @@ export function SymbolInspector({ instrument, daily, best, streaming, starred, o
 
       {book !== null && (
         <div data-testid="inspector-book" className="tnum mt-3 grid grid-cols-[1fr_auto_1fr] items-center gap-1.5 text-[12px]">
-          <span className="rounded bg-down/12 px-2 py-1 text-down">
-            <span className="text-[10.5px] text-down/70">Bid </span>
+          <span className="text-up">
+            <span className="text-[11px] text-ink-faint">Bid </span>
             {formatQuote(book.bid)}
           </span>
-          <span className="text-[11px] text-ink-faint">{spread === null ? '' : formatQuote(spread)}</span>
-          <span className="rounded bg-up/12 px-2 py-1 text-right text-up">
-            <span className="text-[10.5px] text-up/70">Ask </span>
+          <span className="text-[11px] text-ink-faint">{spread === null ? '' : formatSpread(spread)}</span>
+          <span className="text-right text-down">
+            <span className="text-[11px] text-ink-faint">Ask </span>
             {formatQuote(book.ask)}
           </span>
         </div>
@@ -145,8 +147,8 @@ export function SymbolInspector({ instrument, daily, best, streaming, starred, o
                   data-period={period}
                   data-value={v ?? ''}
                   className={cn(
-                    'flex flex-col items-center rounded py-1 leading-tight',
-                    v === null ? 'bg-panel-raised text-ink-faint' : v > 0 ? 'bg-up/10 text-up' : v < 0 ? 'bg-down/10 text-down' : 'bg-panel-raised text-ink-muted',
+                    'flex flex-col items-center rounded-md bg-panel-raised py-1.5 leading-tight',
+                    v === null ? 'text-ink-faint' : v > 0 ? 'text-up' : v < 0 ? 'text-down' : 'text-ink-muted',
                   )}
                 >
                   <span className="text-[12px] font-medium">{v === null ? '—' : formatChangePct(v * 100)}</span>
@@ -172,7 +174,7 @@ export function SymbolInspector({ instrument, daily, best, streaming, starred, o
 
 function Stat({ label, value }: { label: string; value: string }) {
   return (
-    <div className="flex items-baseline justify-between gap-2 border-b border-panel-edge/80 py-1.5">
+    <div className="flex items-baseline justify-between gap-2 py-1">
       <dt className="text-ink-faint">{label}</dt>
       <dd className="text-ink">{value}</dd>
     </div>

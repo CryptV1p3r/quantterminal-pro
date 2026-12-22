@@ -85,12 +85,13 @@ export function groupByCategory(catalog: readonly IndicatorSpec[]): [string, Ind
 /**
  * Lightweight Charts joins a line across whitespace points; a line that should stop between
  * runs of values (session VWAP from one session to the next) gets a transparent segment there:
- * the last point before each gap starts a transparent stretch that the next value ends.
+ * the last point before each gap starts a transparent stretch that the next value ends. The very
+ * last value keeps its colour, since nothing follows it and the line's label is painted in it.
  */
 export function breakAtGaps<T extends { time: UTCTimestamp }>(data: readonly (T | (T & { value: number }))[], transparent = 'rgba(0, 0, 0, 0)'): (T | (T & { value: number; color?: string }))[] {
+  const last = data.findLastIndex((item) => 'value' in item);
   return data.map((item, i) => {
     const next = data[i + 1];
-    const hasValue = 'value' in item;
-    return hasValue && next !== undefined && !('value' in next) ? { ...item, color: transparent } : item;
+    return i < last && 'value' in item && next !== undefined && !('value' in next) ? { ...item, color: transparent } : item;
   });
 }

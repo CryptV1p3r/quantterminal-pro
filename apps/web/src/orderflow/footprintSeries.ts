@@ -20,6 +20,7 @@ import type {
 import { customSeriesDefaultOptions } from 'lightweight-charts';
 
 import { formatSize, type FootprintItem } from './model.ts';
+import { alpha, CANVAS_SANS, PALETTE } from '../ui/palette.ts';
 
 export type FootprintData = CustomData<Time> & Omit<FootprintItem, 'time'>;
 
@@ -38,14 +39,14 @@ export interface FootprintOptions extends CustomSeriesOptions {
 
 const DEFAULTS: FootprintOptions = {
   ...customSeriesDefaultOptions,
-  upColor: '#26a69a',
-  downColor: '#ef5350',
-  bidColor: '239, 83, 80',
-  askColor: '38, 166, 154',
-  bidImbalanceColor: '#ff5252',
-  askImbalanceColor: '#00e676',
-  pocColor: '#ffd54f',
-  textColor: '#c4c8d0',
+  upColor: PALETTE.up,
+  downColor: PALETTE.down,
+  bidColor: PALETTE.down,
+  askColor: PALETTE.up,
+  bidImbalanceColor: '#ff8a95',
+  askImbalanceColor: '#6fe8bd',
+  pocColor: PALETTE.warn,
+  textColor: '#c9cccf',
   minTextRowHeight: 9,
   priceLineVisible: false,
   lastValueVisible: true,
@@ -59,6 +60,13 @@ export interface FootprintPaintStats {
   cells: number;
   imbalances: number;
   text: boolean;
+}
+
+/** A size in as many digits as fit `width`, down to one; nothing when even that is too wide. */
+function fitted(ctx: CanvasRenderingContext2D, size: number, width: number): string {
+  let text = formatSize(size);
+  for (let digits = 3; digits > 0 && ctx.measureText(text).width > width; digits -= 1) text = formatSize(Number(size.toPrecision(digits)));
+  return ctx.measureText(text).width > width ? '' : text;
 }
 
 class FootprintRenderer implements ICustomSeriesPaneRenderer {
@@ -90,9 +98,10 @@ class FootprintRenderer implements ICustomSeriesPaneRenderer {
         const rowHeight = y0 === null || y1 === null ? 0 : Math.abs(y1 - y0);
         const showText = rowHeight >= o.minTextRowHeight && width >= 44;
         stats.text ||= showText;
-        const fontPx = Math.min(11, Math.max(7, rowHeight * 0.78));
+        // Sizes shrink with their cell, so neighbours never run into each other.
+        const fontPx = Math.min(11, Math.max(7, rowHeight * 0.78), Math.max(8, (half - 4) / 2.4));
         if (showText) {
-          ctx.font = `${fontPx}px "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace`;
+          ctx.font = `${fontPx}px ${CANVAS_SANS}`;
           ctx.textBaseline = 'middle';
         }
         const scale = bar.maxCell > 0 ? 1 / bar.maxCell : 0;
@@ -108,9 +117,9 @@ class FootprintRenderer implements ICustomSeriesPaneRenderer {
           stats.cells++;
           const sellImb = bar.sellImbalance[j] === true;
           const buyImb = bar.buyImbalance[j] === true;
-          ctx.fillStyle = `rgba(${o.bidColor}, ${(0.12 + 0.6 * bid * scale).toFixed(3)})`;
+          ctx.fillStyle = alpha(o.bidColor, 0.1 + 0.55 * bid * scale);
           ctx.fillRect(x - half, top, half - 0.5, h);
-          ctx.fillStyle = `rgba(${o.askColor}, ${(0.12 + 0.6 * ask * scale).toFixed(3)})`;
+          ctx.fillStyle = alpha(o.askColor, 0.1 + 0.55 * ask * scale);
           ctx.fillRect(x + 0.5, top, half - 0.5, h);
           if (sellImb || buyImb) {
             stats.imbalances += Number(sellImb) + Number(buyImb);
@@ -133,10 +142,10 @@ class FootprintRenderer implements ICustomSeriesPaneRenderer {
             const mid = top + h / 2;
             ctx.fillStyle = sellImb ? o.bidImbalanceColor : o.textColor;
             ctx.textAlign = 'right';
-            ctx.fillText(formatSize(bid), x - 3, mid);
+            ctx.fillText(fitted(ctx, bid, half - 3), x - 2.5, mid);
             ctx.fillStyle = buyImb ? o.askImbalanceColor : o.textColor;
             ctx.textAlign = 'left';
-            ctx.fillText(formatSize(ask), x + 3, mid);
+            ctx.fillText(fitted(ctx, ask, half - 3), x + 2.5, mid);
           }
         }
         // Candle: wick and body on the column's left edge, value area as a bracket on the right.
@@ -155,7 +164,7 @@ class FootprintRenderer implements ICustomSeriesPaneRenderer {
           const vah = rowTop(bar.valueAreaHigh);
           const val = rowBottom(bar.valueAreaLow);
           if (vah !== null && val !== null) {
-            ctx.fillStyle = 'rgba(255, 213, 79, 0.55)';
+            ctx.fillStyle = alpha(PALETTE.muted, 0.5);
             ctx.fillRect(x + half + 1, vah, 1.5, Math.max(1, val - vah));
           }
         }
