@@ -1213,7 +1213,8 @@ export function App() {
               <SymbolInspector
                 instrument={activeInstrument}
                 daily={dailyOfActive}
-                chart={active?.bars ?? null}
+                // The rating is worked out once per set of bars, so not before the engine is there.
+                chart={coreReady ? (active?.bars ?? null) : null}
                 best={bestOf(activeInstrument)}
                 streaming={activeLiveKey !== null}
                 starred={activeInstrument !== null && favorites.includes(activeInstrument)}
