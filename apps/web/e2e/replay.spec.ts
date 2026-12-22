@@ -4,6 +4,8 @@ import { SCREENSHOT_DIR, market } from './fixtures.ts';
 import { setIndicators } from './shell.ts';
 
 test('replays bars and ticks with paper orders, and steps back deterministically', async ({ page }) => {
+  // It steps back and forth over every bar played, one click each: about 280 clicks on a busy machine.
+  test.setTimeout(60_000);
   await page.setViewportSize({ width: 1600, height: 1000 });
   await page.goto('/');
   await page.getByTestId('file-input').setInputFiles({
@@ -64,7 +66,7 @@ test('replays bars and ticks with paper orders, and steps back deterministically
   // Play at 100x until the bracket closes or the data ends, then pause.
   await page.getByTestId('replay-speed').selectOption('100');
   await page.getByTestId('replay-play').click();
-  await expect.poll(async () => Number(await pane.getAttribute('data-bars')), { timeout: 10_000 }).toBeGreaterThan(450);
+  await expect.poll(async () => Number(await pane.getAttribute('data-bars')), { timeout: 10_000, intervals: [50] }).toBeGreaterThan(450);
   await page.getByTestId('replay-play').click();
   const played = Number(await pane.getAttribute('data-bars'));
   await page.waitForTimeout(300);
