@@ -84,8 +84,12 @@ timeframe:
 * The badge shows `Live`, `Reconnecting` or `Offline` and the measured latency. Dropped
   connections, Binance `serverShutdown` notices and its 24-hour limit reconnect on their own
   and fill the gap from REST.
-* With the order flow panel open, the live market feeds the footprint, CVD and DOM ladder
-  (`depth20@100ms`, Hyperliquid `l2Book` with `fast: true`), aggressor side from each trade.
+* **Order book** (the book icon on the right rail) shows the live market's book as it changes: on
+  Binance every price level around the market (a REST snapshot of 5,000 levels a side kept in
+  sequence with the `depth@100ms` stream), on Hyperliquid 20 levels a side. Pick the price per row
+  at the top right; "In sync" means no update has been missed.
+* With the order flow panel open, the same book and the live trades feed the footprint, CVD and
+  DOM ladder, aggressor side from each trade.
 * **Markets** lists every Binance spot pair and every Hyperliquid perp, including the
   builder-deployed dexes: `xyz:SP500` (Trade[XYZ]'s S&P 500 perp, licensed by S&P Dow Jones
   Indices) and `xyz:XYZ100` (its Nasdaq-100 perp) come up when you search `ES`, `NQ`, `S&P` or
