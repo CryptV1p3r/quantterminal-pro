@@ -39,7 +39,7 @@ class FakeExchange:
         }
         self.precisionMode = ccxt.TICK_SIZE
         self.timeframes = {"1m": "1m", "1h": "1h"}
-        self.markets = {
+        self.markets: dict[str, dict[str, Any]] = {
             self.symbol: {
                 "symbol": self.symbol,
                 "type": market_type,
@@ -60,11 +60,16 @@ class FakeExchange:
         self.balance = {"BTC": 0.0, "USDT": 100_000.0}
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
         self.lose_response: Exception | None = None
+        self.hold_answers: asyncio.Event | None = None
+        """New orders are answered only once this is set (the streams are faster)."""
         self.refuse: dict[str, Exception] = {}
         self.drop: set[str] = set()
         self.queues: dict[str, asyncio.Queue[Any]] = {}
         self.waiting: set[str] = set()
         self.closed = False
+        self.coin_fees = False
+        """Spot buys pay their fee in the coin bought (Binance without BNB) and sells of more
+        than is held are refused."""
         self._seq = 0
 
     # -- plumbing -------------------------------------------------------------------------------
@@ -141,12 +146,18 @@ class FakeExchange:
         self.position += signed
         if abs(self.position) < 1e-12:
             self.position, self.entry = 0.0, 0.0
+        rate = MAKER if maker else TAKER
+        fee = {"cost": price * base * rate, "currency": "USDT"}
+        if self.coin_fees and order["side"] == "buy":
+            fee = {"cost": base * rate, "currency": "BTC"}
+            self.balance["BTC"] -= base * rate
+        else:
+            self.balance["USDT"] -= price * base * rate
         self.balance["BTC"] += signed
         self.balance["USDT"] -= signed * price
         order["filled"] = order["amount"]
         order["average"] = price
         order["status"] = "closed"
-        rate = MAKER if maker else TAKER
         trade = {
             "id": self._id("T"),
             "order": order["id"],
@@ -156,7 +167,8 @@ class FakeExchange:
             "price": price,
             "timestamp": self._tick(),
             "takerOrMaker": "maker" if maker else "taker",
-            "fee": {"cost": price * base * rate, "currency": "USDT"},
+            "fee": fee,
+            "fees": [fee],
         }
         self.trades.append(trade)
         self._push("orders", [order])
@@ -166,11 +178,15 @@ class FakeExchange:
         limit = float(order["price"])
         return price <= limit if order["side"] == "buy" else price >= limit
 
-    def trade(self, price: float, size: float = 1.0) -> None:
-        """A public trade at ``price``: fills resting limits through it and fires stops."""
-        self.last = price
+    def trade(self, *prices: float, size: float = 1.0) -> None:
+        """Public trades, delivered in one batch: they fill resting limits and fire stops."""
+        for price in prices:
+            self._match(price)
         ts = self._tick()
-        self._push("trades", [{"price": price, "amount": size, "timestamp": ts}])
+        self._push("trades", [{"price": p, "amount": size, "timestamp": ts} for p in prices])
+
+    def _match(self, price: float) -> None:
+        self.last = price
         self._push("book", self.book())
         for order in list(self.orders.values()):
             resting = order["status"] == "open" and order["type"] == "limit"
@@ -240,6 +256,14 @@ class FakeExchange:
             closing = -1 if side == "buy" else 1
             if self.position * closing <= 0:
                 raise ccxt.InvalidOrder(f"{self.id} ReduceOnly Order is rejected.")
+        if self.coin_fees and side == "sell":
+            resting = sum(
+                o["amount"] - o["filled"]
+                for o in self.orders.values()
+                if o["status"] == "open" and o["side"] == "sell"
+            )
+            if amount > self.balance["BTC"] - resting + 1e-9:
+                raise ccxt.InsufficientFunds(f"{self.id} Account has insufficient balance.")
         order = self._new(side, type, amount, price, cid)
         order["reduceOnly"] = bool(params.get("reduceOnly"))
         trigger = params.get("stopLossPrice") or params.get("triggerPrice")
@@ -261,6 +285,8 @@ class FakeExchange:
             self._fill(order, self.last, maker=False)
         else:
             self._push("orders", [order])
+        if self.hold_answers is not None:
+            await self.hold_answers.wait()
         return self._answer(order)
 
     def _book_of(self, params: dict[str, Any] | None) -> dict[str, dict[str, Any]]:

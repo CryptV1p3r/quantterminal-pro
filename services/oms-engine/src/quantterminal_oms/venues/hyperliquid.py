@@ -11,6 +11,9 @@ but cannot withdraw; it expires at ``valid_until`` (Hyperliquid allows up to 180
 again after a restart with ``orderStatus`` by cloid. Market orders are IOC limits at the mid
 plus ``slippage``; stops are native trigger orders. Hyperliquid charges no gas for order
 actions, so previews report zero gas and the book-walk slippage and taker fee.
+
+**Streams.** Requests go through the SDK; fills, order updates and prices come over
+:class:`~.hyperliquid_stream.HyperliquidStream`, which reconnects (the SDK's websocket does not).
 """
 
 from __future__ import annotations
@@ -18,7 +21,6 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
-import logging
 import math
 import secrets
 from collections.abc import Callable
@@ -58,6 +60,7 @@ from ..domain import (
 from ..keys import DelegatedKey, KeyVault, Secret
 from .base import (
     BookLevel,
+    EarlyFills,
     ExecutionPreview,
     OrderBook,
     OrderSnapshot,
@@ -68,8 +71,7 @@ from .base import (
     VenueUnavailableError,
     preview_from_book,
 )
-
-log = logging.getLogger("quantterminal_oms.venues.hyperliquid")
+from .hyperliquid_stream import HyperliquidStream, websocket_url
 
 VENUE = "hyperliquid"
 APPROVE_AGENT_TYPES = [
@@ -244,6 +246,7 @@ class HyperliquidVenue(Venue):
         info: Info | None = None,
         exchange_factory: Callable[[DelegatedKey, Info], Exchange] | None = None,
         websocket: bool = True,
+        stream_url: str | None = None,
     ) -> None:
         self.name = VENUE
         self.capabilities = VenueCapabilities(
@@ -260,13 +263,17 @@ class HyperliquidVenue(Venue):
         self.slippage = slippage
         self._info = info
         self._exchange_factory = exchange_factory or self._default_exchange
-        self._websocket = websocket
+        self._stream = (
+            HyperliquidStream(stream_url or websocket_url(self.base_url), self.handle)
+            if websocket
+            else None
+        )
         self._exchanges: dict[str, tuple[str, Exchange]] = {}
         self._sink: Sink | None = None
-        self._loop: asyncio.AbstractEventLoop | None = None
         self._clients: dict[str, str] = {}  # cloid -> client id
         self._oids: dict[int, str] = {}  # oid -> client id
         self._current: dict[str, int] = {}  # client id -> its live oid (a modify replaces it)
+        self._early: EarlyFills[dict[str, Any]] = EarlyFills()  # by oid
         self._books: dict[str, OrderBook] = {}
         self._subscriptions: set[str] = set()
         self._users: set[str] = set()
@@ -277,7 +284,7 @@ class HyperliquidVenue(Venue):
     @property
     def info(self) -> Info:
         if self._info is None:
-            self._info = Info(self.base_url, skip_ws=not self._websocket)
+            self._info = Info(self.base_url, skip_ws=True)
         return self._info
 
     def _default_exchange(self, key: DelegatedKey, info: Info) -> Exchange:
@@ -311,8 +318,7 @@ class HyperliquidVenue(Venue):
 
     async def start(self, sink: Sink) -> None:
         self._sink = sink
-        self._loop = asyncio.get_running_loop()
-        if not self._websocket:
+        if self._stream is None:
             return
         for key in self.vault.keys(VENUE):
             if key.usable(self.clock()):
@@ -320,22 +326,15 @@ class HyperliquidVenue(Venue):
 
     async def stop(self) -> None:
         self._sink = None
-        if self._info is not None and self._info.ws_manager is not None:
-            await asyncio.to_thread(self._info.disconnect_websocket)
+        if self._stream is not None:
+            await self._stream.stop()
 
     async def _watch_user(self, user: str) -> None:
-        if user in self._users or not self._websocket:
+        if user in self._users or self._stream is None:
             return
         self._users.add(user)
         for kind in ("orderUpdates", "userFills"):
-            await asyncio.to_thread(
-                self.info.subscribe, {"type": kind, "user": user}, self._from_thread
-            )
-
-    def _from_thread(self, message: Any) -> None:
-        loop = self._loop
-        if loop is not None and not loop.is_closed():
-            loop.call_soon_threadsafe(lambda: asyncio.ensure_future(self.handle(message)))
+            await self._stream.subscribe({"type": kind, "user": user})
 
     async def handle(self, message: dict[str, Any]) -> None:
         """Turns a websocket message into events for the engine."""
@@ -361,11 +360,15 @@ class HyperliquidVenue(Venue):
                 if status == "open":
                     self._current[client_id] = oid
                 out += _status_events(client_id, order, status, now)
+                out += self._claim(oid, client_id)
         elif channel == "userFills":
+            snapshot = bool((data or {}).get("isSnapshot"))
             for fill in (data or {}).get("fills", []):
-                client_id = self._oids.get(int(fill["oid"]))
+                client_id = self._client_of(fill)
                 if client_id is not None:
                     out.append(_fill_event(client_id, fill))
+                elif not snapshot:  # perhaps ours: the answer to the order may still be coming
+                    self._early.keep(str(fill["oid"]), fill)
         elif channel == "trades":
             for trade in data or []:
                 symbol = f"{trade['coin']}-USD"
@@ -390,6 +393,10 @@ class HyperliquidVenue(Venue):
         if client_id is not None and "oid" in order:
             self._oids[int(order["oid"])] = client_id
         return client_id
+
+    def _claim(self, oid: int, client_id: str) -> list[Event]:
+        """The fills that arrived before the order id was known."""
+        return [_fill_event(client_id, fill) for fill in self._early.take(str(oid))]
 
     def _remember(self, client_id: str) -> Cloid:
         cloid = cloid_of(client_id)
@@ -430,11 +437,9 @@ class HyperliquidVenue(Venue):
         if symbol in self._subscriptions:
             return
         self._subscriptions.add(symbol)
-        if self._websocket:
+        if self._stream is not None:
             for kind in ("trades", "l2Book"):
-                await asyncio.to_thread(
-                    self.info.subscribe, {"type": kind, "coin": coin}, self._from_thread
-                )
+                await self._stream.subscribe({"type": kind, "coin": coin})
 
     async def history(self, symbol: str, timeframe: str, limit: int) -> list[NormalizedBar]:
         duration = timeframe_duration_ms(timeframe)
@@ -596,7 +601,8 @@ class HyperliquidVenue(Venue):
         oid = int(detail["oid"])
         self._oids[oid] = client_id
         self._current[client_id] = oid
-        return [OrderAccepted(ts=now, client_id=client_id, venue_order_id=str(oid))]
+        accepted = OrderAccepted(ts=now, client_id=client_id, venue_order_id=str(oid))
+        return [accepted, *self._claim(oid, client_id)]
 
     async def lookup(self, order: VenueOrder) -> OrderSnapshot | None:
         master = self._master(order.account_id)
@@ -610,14 +616,19 @@ class HyperliquidVenue(Venue):
         self._oids[oid] = order.client_id
         fills = await _call(self.info.user_fills, master)
         mine = tuple(_fill_event(order.client_id, f) for f in fills if int(f["oid"]) == oid)
-        trigger = detail.get("triggerPx")
+        sz_decimals = int((await self._asset(order.symbol))["szDecimals"])
+        trigger = detail.get("triggerPx") if detail.get("isTrigger") else None
         return OrderSnapshot(
             client_id=order.client_id,
             venue_order_id=str(oid),
             status=_snapshot_status(status),
             qty=float(detail.get("origSz", detail["sz"])),
-            price=None if order.type in ("MARKET", "STOP_MARKET") else float(detail["limitPx"]),
-            trigger_price=float(trigger) if detail.get("isTrigger") and trigger else None,
+            price=None
+            if order.type in ("MARKET", "STOP_MARKET")
+            else _as_asked(order.price, float(detail["limitPx"]), sz_decimals),
+            trigger_price=_as_asked(order.trigger_price, float(trigger), sz_decimals)
+            if trigger
+            else None,
             fills=mine,
             triggered=status == "triggered",
             reason="" if status in ("open", "filled", "triggered") else status,
@@ -671,6 +682,13 @@ async def _call(fn: Callable[..., Any], *args: Any) -> Any:
         raise VenueUnavailableError(
             f"Hyperliquid refused the request: {error.error_message}"
         ) from error
+
+
+def _as_asked(asked: float | None, resting: float, sz_decimals: int) -> float:
+    """The price an order was asked to rest at, if ``resting`` is where Hyperliquid's rounding
+    puts it (its price step grows tenfold at 1,000, 10,000, ...): the order is in place, not
+    one that has to be moved."""
+    return asked if asked and round_price(asked, sz_decimals) == resting else resting
 
 
 def _statuses(response: Any) -> list[Any]:

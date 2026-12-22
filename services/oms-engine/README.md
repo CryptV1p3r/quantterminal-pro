@@ -26,6 +26,12 @@ client ── HTTP / WebSocket ──▶ api.py ──▶ engine.py ──▶ ma
   follow from that. Working exit quantity never exceeds the open position.
 * **Audit loop.** Every 30 s all working orders are looked up, so events lost while a stream
   was down are recovered.
+* **A position always has an order protecting or closing it.** When the venue refuses a stop or a
+  closing order, the engine raises an alert and tries again, waiting 1 s, then 2 s, up to 60 s,
+  until it is taken. A stop the venue cancelled after it triggered is replaced by a market close.
+* **Late fills count.** A fill that arrives after its order was cancelled, up to 15 minutes after
+  the bracket ended, is applied: the bracket reopens and manages what was bought. Cancelled
+  entries and targets are looked up once more after 5 s for this reason.
 
 Policies per bracket: multi-leg take-profit allocations, breakeven ratchet (after N targets or at
 an R multiple, with offset), percentage and ATR trailing stops (ATR from the Rust indicator core

@@ -4,9 +4,12 @@ messages, previews, positions and history."""
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import json
 import logging
 import secrets
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +20,7 @@ from fake_hyperliquid import META, SPOT_META, FakeHyperliquid
 from hyperliquid.exchange import Exchange
 from hyperliquid.info import Info
 from hyperliquid.utils import constants
+from websockets.asyncio.server import ServerConnection, serve
 
 from quantterminal_oms.domain import (
     Event,
@@ -37,6 +41,7 @@ from quantterminal_oms.venues.hyperliquid import (
     round_price,
     tick_for,
 )
+from quantterminal_oms.venues.hyperliquid_stream import HyperliquidStream, websocket_url
 
 pytestmark = pytest.mark.anyio
 
@@ -466,6 +471,174 @@ async def test_bracket_runs_end_to_end_on_hyperliquid(vault: KeyVault, tmp_path:
     assert b.progress.close_reason == "stopped out"
     assert fake.positions[(MASTER.address.lower(), "BTC")] == pytest.approx(0.0)
     await engine.stop()
+
+
+class StreamServer:
+    """Hyperliquid's websocket as far as the adapter uses it: it records what each connection
+    subscribed to and answers pings (unless told to go silent)."""
+
+    def __init__(self) -> None:
+        self.connections: list[list[dict[str, Any]]] = []
+        self.pings = 0
+        self.silent = False
+        self.live: ServerConnection | None = None
+
+    async def handle(self, ws: ServerConnection) -> None:
+        subscribed: list[dict[str, Any]] = []
+        self.connections.append(subscribed)
+        self.live = ws
+        async for frame in ws:
+            message = json.loads(frame)
+            if message == {"method": "ping"}:
+                self.pings += 1
+                if not self.silent:
+                    await ws.send(json.dumps({"channel": "pong"}))
+            else:
+                assert message["method"] == "subscribe"
+                subscribed.append(message["subscription"])
+
+    async def push(self, message: Any) -> None:
+        assert self.live is not None
+        await self.live.send(json.dumps(message))
+
+
+async def eventually(condition: Callable[[], bool]) -> None:
+    async with asyncio.timeout(5):
+        while not condition():
+            await asyncio.sleep(0.005)
+
+
+async def test_the_stream_reconnects_and_subscribes_again(
+    vault: KeyVault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeHyperliquid()
+    clock = Clock()
+    await approved(vault, fake, clock)
+    info, exchange = wired(fake)
+    server = StreamServer()
+    async with serve(server.handle, "127.0.0.1", 0) as listening:
+        port = listening.sockets[0].getsockname()[1]
+        venue = HyperliquidVenue(
+            vault,
+            clock=clock,
+            info=info,
+            exchange_factory=exchange,
+            stream_url=f"ws://127.0.0.1:{port}",
+        )
+        assert venue._stream is not None
+        monkeypatch.setattr(venue._stream, "_backoff_s", (0.01,))
+        events: list[Event] = []
+
+        async def sink(name: str, event: Event) -> None:
+            events.append(event)
+
+        await venue.start(sink)
+        await venue.subscribe("BTC-USD")
+        await venue._watch_user("0x" + "33" * 20)  # a second account on the same connection
+        wanted = [
+            {"type": "orderUpdates", "user": MASTER.address},
+            {"type": "userFills", "user": MASTER.address},
+            {"type": "trades", "coin": "BTC"},
+            {"type": "l2Book", "coin": "BTC"},
+            {"type": "orderUpdates", "user": "0x" + "33" * 20},
+            {"type": "userFills", "user": "0x" + "33" * 20},
+        ]
+        await eventually(lambda: server.connections == [wanted])
+        [accepted] = await venue.place(order("s.ENTRY.1", "BUY", "LIMIT", 0.01, price=99_000.0))
+        assert isinstance(accepted, OrderAccepted)
+
+        assert server.live is not None
+        await server.live.close()
+        await eventually(lambda: server.connections == [wanted, wanted])
+        # The fill made during the gap comes in the snapshot the subscription is answered with.
+        fake.trade("BTC", 98_990.0)
+        [fill] = fake.fills
+        await server.push({"channel": "trades", "data": [{"coin": "BTC"}]})  # malformed: skipped
+        await server.push({"channel": "userFills", "data": {"isSnapshot": True, "fills": [fill]}})
+        await server.push(
+            {"channel": "trades", "data": [{"coin": "BTC", "px": "98990", "time": NOW}]}
+        )
+        await eventually(lambda: len(events) == 2)
+        assert [type(e) for e in events] == [OrderFilled, PriceUpdate]
+        await venue.stop()
+
+
+async def test_a_silent_stream_is_replaced() -> None:
+    server = StreamServer()
+    received: list[dict[str, Any]] = []
+
+    async def handler(message: dict[str, Any]) -> None:
+        received.append(message)
+
+    async with serve(server.handle, "127.0.0.1", 0) as listening:
+        port = listening.sockets[0].getsockname()[1]
+        stream = HyperliquidStream(
+            f"ws://127.0.0.1:{port}", handler, ping_s=0.05, silence_s=0.15, backoff_s=(0.01,)
+        )
+        await stream.subscribe({"type": "trades", "coin": "BTC"})
+        await eventually(lambda: server.pings >= 5)
+        assert stream.connections == 1  # quiet, but answering
+        assert {"channel": "pong"} in received
+        server.silent = True
+        await eventually(lambda: stream.connections == 2)
+        await stream.stop()
+    assert websocket_url("https://api.hyperliquid.xyz") == "wss://api.hyperliquid.xyz/ws"
+
+
+async def test_a_fill_that_beats_its_order_id_is_kept(vault: KeyVault) -> None:
+    fake = FakeHyperliquid()
+    clock = Clock()
+    await approved(vault, fake, clock)
+    info, exchange = wired(fake)
+    venue = HyperliquidVenue(
+        vault, clock=clock, info=info, exchange_factory=exchange, websocket=False
+    )
+    events: list[Event] = []
+
+    async def sink(name: str, event: Event) -> None:
+        events.append(event)
+
+    await venue.start(sink)
+    venue._exchange("main")
+    fill = {"tid": 5, "px": "100001", "sz": "0.01", "fee": "0.4", "time": NOW, "crossed": True}
+    fills = [{**fill, "oid": fake.next_oid + 1}, {**fill, "oid": 1, "tid": 4}]
+    await venue.handle({"channel": "userFills", "data": {"isSnapshot": False, "fills": fills}})
+    assert events == []
+    accepted, filled = await venue.place(order("e.ENTRY.1", "BUY", "MARKET", 0.01))
+    assert isinstance(accepted, OrderAccepted)
+    assert isinstance(filled, OrderFilled)
+    assert (filled.client_id, filled.trade_id) == ("e.ENTRY.1", "5")
+
+    # The fill of an order whose cloid is known needs no order id at all.
+    cloid = str(venue._remember("e.STOP.1"))
+    fills = [{**fill, "oid": 9_999, "tid": 6, "cloid": cloid}]
+    await venue.handle({"channel": "userFills", "data": {"isSnapshot": False, "fills": fills}})
+    assert [e.client_id for e in events if isinstance(e, OrderFilled)] == ["e.STOP.1"]
+
+
+async def test_an_order_resting_at_the_rounded_price_is_in_place(vault: KeyVault) -> None:
+    """The tick is taken at the entry (0.01 at 980), but above 1,000 Hyperliquid's is 0.1: the
+    order rests at 1010.6, and must not look misplaced to the audit."""
+    fake = FakeHyperliquid()
+    fake.mids["ETH"] = 980.0
+    clock = Clock()
+    await approved(vault, fake, clock)
+    info, exchange = wired(fake)
+    venue = HyperliquidVenue(
+        vault, clock=clock, info=info, exchange_factory=exchange, websocket=False
+    )
+    assert (await venue.instrument("ETH-USD")).tick_size == 0.01
+    target = order("r.TP:tp1.1", "SELL", "LIMIT", 0.1, price=1_010.55, symbol="ETH-USD")
+    stop = order("r.STOP.1", "BUY", "STOP_MARKET", 0.1, trigger_price=1_010.55, symbol="ETH-USD")
+    for placed in (target, stop):
+        await venue.place(placed)
+        resting = await venue.lookup(placed)
+        assert resting is not None
+        assert (resting.price, resting.trigger_price) == (placed.price, placed.trigger_price)
+    # An order asked to be somewhere else is reported where it really rests.
+    elsewhere = await venue.lookup(target.model_copy(update={"price": 1_012.0}))
+    assert elsewhere is not None
+    assert elsewhere.price == round_price(1_010.55, 4) != 1_010.55
 
 
 async def test_agent_routes_never_expose_keys(vault: KeyVault, tmp_path: Path) -> None:

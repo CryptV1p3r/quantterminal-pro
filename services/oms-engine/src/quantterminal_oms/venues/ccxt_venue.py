@@ -41,6 +41,7 @@ from ..domain import (
 )
 from .base import (
     BookLevel,
+    EarlyFills,
     ExecutionPreview,
     OrderBook,
     OrderSnapshot,
@@ -106,6 +107,7 @@ class CcxtVenue(Venue):
         self._ids: dict[str, str] = {}  # OMS client id -> its current exchange order id
         self._owner: dict[str, str] = {}  # every exchange order id we placed -> OMS client id
         self._linked: dict[str, str] = {}  # order a triggered stop placed -> OMS client id
+        self._early: EarlyFills[dict[str, Any]] = EarlyFills()  # by exchange order id
         self._amending: set[str] = set()
         self._books: dict[str, OrderBook] = {}
         self._symbols: set[str] = set()
@@ -219,6 +221,8 @@ class CcxtVenue(Venue):
                 event = self._fill_event(trade)
                 if event is not None:
                     await self._emit([event])
+                elif trade.get("order"):  # perhaps ours: the answer may still be coming
+                    self._early.keep(str(trade["order"]), trade)
 
         await self._forever("fills", step)
 
@@ -226,19 +230,17 @@ class CcxtVenue(Venue):
         market = self.market_symbol(symbol)
 
         async def step() -> None:
-            trades = await self.exchange.watch_trades(market)
-            if trades:
-                last = trades[-1]
-                await self._emit(
-                    [
-                        PriceUpdate(
-                            ts=int(last["timestamp"]),
-                            venue=self.name,
-                            symbol=symbol,
-                            price=float(last["price"]),
-                        )
-                    ]
-                )
+            await self._emit(
+                [
+                    PriceUpdate(
+                        ts=int(trade["timestamp"]),
+                        venue=self.name,
+                        symbol=symbol,
+                        price=float(trade["price"]),
+                    )
+                    for trade in _turning_points(await self.exchange.watch_trades(market))
+                ]
+            )
 
         await self._forever(f"{symbol} trades", step)
 
@@ -286,6 +288,11 @@ class CcxtVenue(Venue):
             self._linked[linked] = client_id
         return linked
 
+    def _claim(self, *order_ids: str | None) -> list[Event]:
+        """The fills that arrived before these order ids were known to be ours."""
+        fills = [f for i in order_ids if i is not None for f in self._early.take(i)]
+        return [event for f in fills if (event := self._fill_event(f)) is not None]
+
     def _order_events(self, data: dict[str, Any]) -> list[Event]:
         venue_id = str(data["id"])
         client_id = self._client_of(data) or self._owner.get(venue_id)
@@ -294,8 +301,11 @@ class CcxtVenue(Venue):
         now = self.clock()
         status = data.get("status")
         events: list[Event] = []
-        if self._link(client_id, data) is not None or (status == "closed" and _is_trigger(data)):
+        self._owner[venue_id] = client_id  # a market order can be done before it is answered
+        linked = self._link(client_id, data)
+        if linked is not None or (status == "closed" and _is_trigger(data)):
             events.append(OrderTriggered(ts=now, client_id=client_id))
+        events += self._claim(venue_id, linked)
         if status == "open":
             self._track(client_id, venue_id)
             return [OrderAccepted(ts=now, client_id=client_id, venue_order_id=venue_id), *events]
@@ -313,17 +323,44 @@ class CcxtVenue(Venue):
         client_id = self._owner.get(order_id) or self._linked.get(order_id)
         if client_id is None:
             return None
-        fee = trade.get("fee") or {}
-        size = self._contract_size(str(trade["symbol"]))
+        qty = float(trade["amount"]) * self._contract_size(str(trade["symbol"]))
+        price = float(trade["price"])
+        fee, base_fee = self._fees(trade, qty, price)
         return OrderFilled(
             ts=int(trade["timestamp"]),
             client_id=client_id,
             trade_id=str(trade["id"]),
-            qty=float(trade["amount"]) * size,
-            price=float(trade["price"]),
-            fee=float(fee.get("cost") or 0.0),
+            qty=qty,
+            price=price,
+            fee=fee,
+            base_fee=base_fee,
             liquidity="MAKER" if trade.get("takerOrMaker") == "maker" else "TAKER",
         )
+
+    def _fees(self, trade: dict[str, Any], qty: float, price: float) -> tuple[float, float]:
+        """A trade's fee in quote currency, and the part of it taken out of the coins bought.
+
+        Spot exchanges charge a buy in the coin it buys unless the account pays in the
+        exchange's own token, so a buy of 1 BTC can leave 0.999 BTC to sell. A fee in a third
+        currency is valued at the market's listed rate, since no price for it is at hand.
+        """
+        market = str(trade["symbol"])
+        base, _, quote = market.partition(":")[0].partition("/")
+        fees = trade.get("fees") or [trade.get("fee") or {}]
+        total, coins = 0.0, 0.0
+        for fee in fees:
+            cost, currency = float(fee.get("cost") or 0.0), fee.get("currency")
+            if currency == base:
+                total += cost * price
+                if self.market_type == "spot" and trade.get("side") == "buy":
+                    coins += max(cost, 0.0)
+            elif currency in (None, quote):
+                total += cost
+            elif cost:
+                kind = "maker" if trade.get("takerOrMaker") == "maker" else "taker"
+                rate = float(self.exchange.market(market).get(kind) or 0.0)
+                total += qty * price * rate
+        return total, coins
 
     def _request(self, order: VenueOrder) -> tuple[str, str, float | None, dict[str, Any]]:
         params: dict[str, Any] = {"clientOrderId": exchange_client_id(order.client_id)}
@@ -389,7 +426,8 @@ class CcxtVenue(Venue):
         self._track(order.client_id, venue_id)
         if data.get("status") == "rejected":
             return [OrderRejected(ts=now, client_id=order.client_id, reason="rejected")]
-        return [OrderAccepted(ts=now, client_id=order.client_id, venue_order_id=venue_id)]
+        accepted = OrderAccepted(ts=now, client_id=order.client_id, venue_order_id=venue_id)
+        return [accepted, *self._claim(venue_id)]
 
     async def cancel(self, order: VenueOrder) -> list[Event]:
         self._account(order)
@@ -428,7 +466,8 @@ class CcxtVenue(Venue):
             self._track(order.client_id, new_id)
         finally:
             self._amending.discard(order.client_id)
-        return [OrderAccepted(ts=self.clock(), client_id=order.client_id, venue_order_id=new_id)]
+        accepted = OrderAccepted(ts=self.clock(), client_id=order.client_id, venue_order_id=new_id)
+        return [accepted, *self._claim(new_id)]
 
     async def _withdraw(
         self, order: VenueOrder, venue_id: str, market: str, reason: str
@@ -624,6 +663,17 @@ def _book(data: dict[str, Any], contract_size: float) -> OrderBook:
         asks=tuple(BookLevel(float(p), float(s) * contract_size) for p, s, *_ in data["asks"]),
         ts=int(data.get("timestamp") or 0),
     )
+
+
+def _turning_points(trades: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The first highest, the first lowest and the last of a batch of trades, in order. A busy
+    market delivers many trades at once, and a stop kept here must see the one that touched it,
+    not only the last."""
+    if not trades:
+        return []
+    prices = [float(t["price"]) for t in trades]
+    picked = {prices.index(max(prices)), prices.index(min(prices)), len(trades) - 1}
+    return [trades[i] for i in sorted(picked)]
 
 
 _LINK_KEYS = ("actualOrderId", "ai", "ordId")
