@@ -133,6 +133,11 @@ def copy_qty(leader_qty: float, leader_equity: float, price: float, s: CopySetti
     return round(lots * s.lot, 12) if lots >= 1 else 0.0
 
 
+def copy_order_id(sub_id: str, leader_id: str) -> str:
+    """The bracket id of a subscription's copy of a leader bracket: one copy, one id."""
+    return "cp" + hashlib.sha256(f"{sub_id}\n{leader_id}".encode()).hexdigest()[:22]
+
+
 def slippage_bps(side: str, reference: float, expected: float) -> float:
     """How much worse than ``reference`` the expected fill is, in basis points (a cost is
     positive)."""
@@ -166,6 +171,7 @@ class CopyRouter:
         self._unlisten: Callable[[], None] | None = None
         self._queue: asyncio.Queue[ManagedBracket] | None = None
         self._tasks: list[asyncio.Task[None]] = []
+        self._ended: dict[str, tuple[float, float]] = {}
         marketplace.copy_pnl = self.listing_pnl
 
     def close(self) -> None:
@@ -385,31 +391,42 @@ class CopyRouter:
 
     # -- accounting --------------------------------------------------------------------------------
 
-    def _copies(self, sub_id: str) -> list[ManagedBracket]:
-        out = []
-        for (order_id,) in self._read(
+    def _copy_ids(self, sub_id: str) -> list[str]:
+        rows = self._read(
             "SELECT copy_order_id FROM copy_orders WHERE sub_id = ? AND copy_order_id IS NOT NULL",
             (sub_id,),
-        ):
-            with contextlib.suppress(KeyError):
-                out.append(self.engine.get(order_id))
-        return out
+        )
+        return [order_id for (order_id,) in rows]
+
+    def _pnl(self, order_id: str) -> tuple[float, float]:
+        """``(realized, unrealized)`` P&L of a copy, fees deducted. An ended copy's is read from
+        the store once: the breakers ask every second, for every copy a subscription ever made."""
+        if not self.engine.is_active(order_id) and order_id in self._ended:
+            return self._ended[order_id]
+        try:
+            b = self.engine.get(order_id)
+        except KeyError:
+            return 0.0, 0.0
+        p = b.progress
+        unrealized = 0.0
+        if p.position > 0 and p.entry_avg is not None and p.last_price is not None:
+            sign = 1.0 if b.order.side == "BUY" else -1.0
+            unrealized = sign * (p.last_price - p.entry_avg) * p.position
+        if b.terminal:
+            self._ended[order_id] = (p.realized_pnl, unrealized)
+        return p.realized_pnl, unrealized
 
     def _equity(self, view: dict[str, Any]) -> tuple[float, float, int]:
         """``(equity, net realized P&L, open copies)`` of a subscription."""
         declared = float(view["settings"]["follower_equity"])
         net = 0.0
         unrealized = 0.0
-        open_copies = 0
-        for b in self._copies(view["sub_id"]):
-            p = b.progress
-            net += p.realized_pnl  # fees are already deducted
-            if p.position > 0 and p.entry_avg is not None and p.last_price is not None:
-                sign = 1.0 if b.order.side == "BUY" else -1.0
-                unrealized += sign * (p.last_price - p.entry_avg) * p.position
-            if not b.terminal:
-                open_copies += 1
-        return declared + net + unrealized, net, open_copies
+        copies = self._copy_ids(view["sub_id"])
+        for order_id in copies:
+            realized, open_pnl = self._pnl(order_id)
+            net += realized
+            unrealized += open_pnl
+        return declared + net + unrealized, net, sum(map(self.engine.is_active, copies))
 
     def listing_pnl(self, listing_id: str, follower_id: str) -> float:
         """A follower's net realized copy P&L on a listing (for performance fees)."""
@@ -418,9 +435,8 @@ class CopyRouter:
             "SELECT sub_id FROM copy_subscriptions WHERE listing_id = ? AND follower_id = ?",
             (listing_id, follower_id),
         ):
-            for b in self._copies(sub_id):
-                if b.terminal:
-                    total += b.progress.realized_pnl
+            ended = (c for c in self._copy_ids(sub_id) if not self.engine.is_active(c))
+            total += sum(self._pnl(order_id)[0] for order_id in ended)
         return total
 
     # -- the router --------------------------------------------------------------------------------
@@ -440,6 +456,8 @@ class CopyRouter:
     async def _on_bracket(self, b: ManagedBracket) -> None:
         copy = self._read("SELECT sub_id FROM copy_orders WHERE copy_order_id = ?", (b.order_id,))
         if copy:
+            if b.terminal:
+                self._ended.pop(b.order_id, None)  # it may have been reopened by a late fill
             await self._breaker(copy[0][0])
             return
         for listing in self._leader_listings(b):
@@ -457,13 +475,28 @@ class CopyRouter:
                 (sub_id, leader.order_id),
             )
             if not done:
-                if not leader.terminal and leader.state not in ("CLOSED", "REJECTED"):
+                sent = self._unrecorded(sub_id, leader.order_id)
+                if sent is not None:
+                    await self._follow(sub_id, leader, sent)
+                elif not leader.terminal and leader.state not in ("CLOSED", "REJECTED"):
                     await self._open(listing, self.subscription(sub_id), leader)
                 continue
             copy_id, status = done[0]
             if status != "placed" or copy_id is None:
                 continue
             await self._follow(sub_id, leader, self.engine.get(copy_id))
+
+    def _unrecorded(self, sub_id: str, leader_id: str) -> ManagedBracket | None:
+        """A copy that was sent just before the OMS stopped, now recorded: it must follow the
+        leader and count towards the breaker like any other."""
+        try:
+            sent = self.engine.get(copy_order_id(sub_id, leader_id))
+        except KeyError:
+            return None
+        qty = sent.order.qty
+        detail = {"copy": sent.order_id, "qty": qty, "recovered": True}
+        self._record(sub_id, leader_id, "placed", sent.order_id, qty, None, detail)
+        return sent
 
     async def _follow(self, sub_id: str, leader: ManagedBracket, copy: ManagedBracket) -> None:
         """Mirrors the leader's cancel and flatten on a copy."""
@@ -580,7 +613,7 @@ class CopyRouter:
                 {"expected": expected, "reference": reference, "slippage_bps": slip},
             )
             return
-        copy_id = "cp" + hashlib.sha256(f"{sub_id}\n{leader.order_id}".encode()).hexdigest()[:22]
+        copy_id = copy_order_id(sub_id, leader.order_id)
         copy = BracketOrder.model_validate(
             {
                 "order_id": copy_id,
@@ -656,9 +689,8 @@ class CopyRouter:
                 con, sub_id, "tripped", {"equity": equity, "peak": peak, "drawdown": drawdown}
             )
         flatten = view["settings"]["on_trip"] == "flatten"
-        for b in self._copies(sub_id):
-            if b.terminal:
-                continue
+        for order_id in filter(self.engine.is_active, self._copy_ids(sub_id)):
+            b = self.engine.get(order_id)
             now = self.engine.clock()
             request: CancelRequested | FlattenRequested
             if b.progress.entry_filled == 0:

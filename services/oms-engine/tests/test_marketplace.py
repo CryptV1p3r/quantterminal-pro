@@ -21,10 +21,17 @@ from test_graduation import SPEC, Clock, LiveStandIn, swing_bars
 from quantterminal import sandbox
 from quantterminal_oms.api import create_app
 from quantterminal_oms.attest import Attestor, verify_envelope
-from quantterminal_oms.copytrade import CopyRouter, CopySettings, copy_qty, slippage_bps
+from quantterminal_oms.copytrade import (
+    CopyRouter,
+    CopySettings,
+    copy_order_id,
+    copy_qty,
+    slippage_bps,
+)
 from quantterminal_oms.engine import Engine, RetryPolicy
 from quantterminal_oms.graduation import GraduationLock, GraduationSettings, periods_per_year
 from quantterminal_oms.identity import Identity
+from quantterminal_oms.machine import ManagedBracket
 from quantterminal_oms.marketplace import Marketplace, MarketplaceSettings
 from quantterminal_oms.store import Store
 from quantterminal_oms.venues.paper import PaperConfig, PaperVenue
@@ -679,3 +686,89 @@ async def test_paper_to_live_and_copy_trading(mk: Market) -> None:
     )
     assert refused.status_code == 403
     assert "revoked" in refused.json()["detail"]
+
+
+async def test_a_copy_sent_just_before_a_crash_still_follows_its_leader(
+    mk: Market, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    carol = await mk.user("carol", ["lead"])
+    frank = await mk.user("frank", ["frank-paper"])
+    created = await mk.http.post("/v1/marketplace/listings", json=strategy_listing(), headers=carol)
+    lid, h = created.json()["listing_id"], created.json()["module_hash"]
+    await mk.http.post(f"/v1/marketplace/listings/{lid}/subscribe", headers=frank)
+    wanted = {
+        "listing_id": lid,
+        "account_id": "frank-paper",
+        "venue": "paper",
+        "follower_equity": 200.0,
+    }
+    subscribed = await mk.http.post("/v1/copy/subscriptions", json=wanted, headers=frank)
+    sub_id = subscribed.json()["sub_id"]
+    await mk.book("paper", [[100.5, 5.0]], [[101.0, 5.0]])
+
+    async def stops_after_the_send(*args: Any) -> None:
+        await opened(*args)
+        with mk.copier._transaction() as con:  # the record never reached the disk
+            con.execute("DELETE FROM copy_orders WHERE sub_id = ?", (sub_id,))
+
+    opened = mk.copier._open
+    monkeypatch.setattr(mk.copier, "_open", stops_after_the_send)
+    await mk.http.post("/v1/brackets", json=bracket("L1", "paper", h), headers=carol)
+    await mk.copier.idle()
+    copy = mk.engine.get(copy_order_id(sub_id, "L1"))
+    assert not copy.terminal
+    with mk.copier._transaction() as con:
+        con.execute("DELETE FROM copy_orders WHERE sub_id = ?", (sub_id,))
+
+    cancelled = await mk.http.post("/v1/brackets/L1/cancel", headers=carol)
+    assert cancelled.status_code == 200, cancelled.text
+    await mk.settle()
+    view = (await mk.http.get(f"/v1/copy/subscriptions/{sub_id}", headers=frank)).json()
+    [row] = view["copies"]
+    assert (row["status"], row["copy_order_id"]) == ("placed", copy.order_id)
+    assert mk.engine.get(copy.order_id).terminal
+
+
+async def test_the_breaker_reads_an_ended_copy_from_the_store_once(
+    mk: Market, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    carol = await mk.user("carol", ["lead"])
+    frank = await mk.user("frank", ["frank-paper"])
+    created = await mk.http.post("/v1/marketplace/listings", json=strategy_listing(), headers=carol)
+    lid, h = created.json()["listing_id"], created.json()["module_hash"]
+    await mk.http.post(f"/v1/marketplace/listings/{lid}/subscribe", headers=frank)
+    wanted = {
+        "listing_id": lid,
+        "account_id": "frank-paper",
+        "venue": "paper",
+        "follower_equity": 200.0,
+    }
+    subscribed = await mk.http.post("/v1/copy/subscriptions", json=wanted, headers=frank)
+    sub_id = subscribed.json()["sub_id"]
+    for n in range(3):
+        await mk.book("paper", BOOK["bids"], BOOK["asks"])
+        await mk.http.post("/v1/brackets", json=bracket(f"L{n}", "paper", h), headers=carol)
+        await mk.settle()
+        await mk.book("paper", [[99.5, 5.0]], [[100.0, 5.0]])
+        await mk.book("paper", [[110.0, 5.0]], [[110.5, 5.0]])
+        await mk.settle()
+    copies = [mk.engine.get(copy_order_id(sub_id, f"L{n}")) for n in range(3)]
+    assert all(c.terminal and c.progress.realized_pnl > 0 for c in copies)
+    earned = sum(c.progress.realized_pnl for c in copies)
+
+    loads: list[str] = []
+    load = mk.engine.store.load
+
+    def counted(order_id: str) -> ManagedBracket:
+        loads.append(order_id)
+        return load(order_id)
+
+    monkeypatch.setattr(mk.engine.store, "load", counted)
+    mk.copier._ended.clear()
+    for _ in range(5):
+        await mk.copier.check_breakers()
+    assert sorted(loads) == sorted(c.order_id for c in copies)
+    view = (await mk.http.get(f"/v1/copy/subscriptions/{sub_id}", headers=frank)).json()
+    assert view["equity"] == pytest.approx(200.0 + earned)
+    assert view["open_copies"] == 0
+    assert mk.copier.listing_pnl(lid, subscribed.json()["follower_id"]) == pytest.approx(earned)
