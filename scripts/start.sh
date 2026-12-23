@@ -201,7 +201,9 @@ if [[ -n "${QT_DAEMON_TOKEN_FILE:-}${QT_DAEMON_TOKEN:-}" ]]; then
 fi
 
 say "OMS on $OMS_URL"
-launch oms uv run --quiet quantterminal-oms --config "$CONFIG"
+# --paper-live: paper orders fill at live Binance and Hyperliquid prices ("live = false" in
+# the venue's table turns that off). Nothing connects until there is an order or a position.
+launch oms uv run --quiet quantterminal-oms --config "$CONFIG" --paper-live
 wait_for oms "$OMS_URL/health" 90 auth
 
 if [[ $MCP == 1 ]]; then
@@ -247,6 +249,8 @@ if [[ $SELF_TEST == 1 ]]; then
   curl -fsS --max-time 10 -o /dev/null "$OMS_URL/v1/me" 2> /dev/null && fail "the OMS answered without a token"
   body=$(curl -fsS --max-time 10 -K <(auth) "$OMS_URL/v1/social/ledger/key") || fail "no attestation key"
   [[ $body == *'"algorithm":"Ed25519"'* ]] || fail "the attestation key is not Ed25519"
+  body=$(curl -fsS --max-time 10 -K <(auth) "$OMS_URL/v1/paper/prices") || fail "no paper price route"
+  [[ $body == *'"running":true'* ]] || fail "the paper price feed is not running"
   if grep -q '^\[live\]' "$CONFIG"; then
     body=$(curl -fsS --max-time 10 -K <(auth) "$OMS_URL/v1/live") || fail "no live feed route"
     [[ $body == *'"running":true'* ]] || fail "the live bar feed is not running"

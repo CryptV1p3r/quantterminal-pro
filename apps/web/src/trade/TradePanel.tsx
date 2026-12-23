@@ -6,40 +6,8 @@ import { useOms } from '../oms/session.tsx';
 import { OmsError, omsRequest } from '../screener/omsAlerts.ts';
 import { cn } from '../ui/cn.ts';
 import { ConnectOms, useOmsReady } from '../ui/ConnectOms.tsx';
-
-/** A bracket as `GET /v1/brackets` lists it. */
-export interface BracketRow {
-  order: {
-    order_id: string;
-    account_id: string;
-    venue: string;
-    symbol: string;
-    side: 'BUY' | 'SELL';
-    entry_type: string;
-    entry_price: number;
-    qty: number;
-    take_profit_legs: { target_price: number; qty_fraction: number; status: string }[];
-    stop_loss_leg: { stop_price: number; status: string };
-  };
-  state: string;
-  terminal: boolean;
-  position: number;
-  entry_avg: number | null;
-  realized_pnl: number;
-  last_price: number | null;
-}
-
-/** `PortfolioPosition` as the OMS returns it. */
-export interface PositionRow {
-  position_id: string;
-  venue: string;
-  symbol: string;
-  net_qty: number;
-  avg_entry: number;
-  mark_price: number;
-  unrealized_pnl: number;
-  realized_pnl: number;
-}
+import { defaultExits, executionSymbol, placedText, stopEntryLimit, type BracketRow, type EntryType, type Side } from './orders.ts';
+import type { Orders } from './useOrders.ts';
 
 interface PreviewRow {
   mid_price: number;
@@ -49,33 +17,27 @@ interface PreviewRow {
   fillable_qty: number;
 }
 
-/** What a quick-order pill on the chart puts in the ticket. */
+/** What an order started on the chart puts in the ticket. */
 export interface TicketDraft {
   seq: number;
-  side: 'BUY' | 'SELL';
+  side: Side;
+  type: EntryType;
   price: number | null;
-}
-
-/** The paper venue's spelling of a chart symbol: `BTCUSDT` → `BTC-USDT`; others unchanged. */
-export function executionSymbol(instrument: string | null): string {
-  if (instrument === null) return '';
-  const [symbol = ''] = instrument.split('@');
-  const quote = ['USDT', 'USDC', 'FDUSD', 'USD', 'BTC', 'ETH', 'EUR'].find((q) => symbol.endsWith(q) && symbol.length > q.length);
-  return quote === undefined || symbol.includes('-') ? symbol : `${symbol.slice(0, -quote.length)}-${quote}`;
-}
-
-/** Take-profit and stop one percent and half a percent from `price`, on the side's correct sides. */
-export function defaultExits(side: 'BUY' | 'SELL', price: number): { target: number; stop: number } {
-  const sign = side === 'BUY' ? 1 : -1;
-  const round = (v: number) => Number(v.toPrecision(6));
-  return { target: round(price * (1 + sign * 0.01)), stop: round(price * (1 - sign * 0.005)) };
 }
 
 interface TradePanelProps {
   instrument: string | null;
   lastPrice: number | null;
   draft: TicketDraft | null;
+  /** The account's brackets and positions, which the charts show too. */
+  orders: Orders;
 }
+
+const TYPES: readonly { id: EntryType; name: string; price: string }[] = [
+  { id: 'MARKET', name: 'Market', price: 'Reference' },
+  { id: 'LIMIT', name: 'Limit', price: 'Limit price' },
+  { id: 'STOP_LIMIT', name: 'Stop', price: 'Stop price' },
+];
 
 const field = 'h-7 w-full rounded-md bg-panel-raised px-2 text-[13px] text-ink tnum';
 const label = 'flex flex-col gap-1 text-[13px] text-ink-faint';
@@ -85,26 +47,24 @@ const label = 'flex flex-col gap-1 text-[13px] text-ink-faint';
  * server-side OMS, with a cost preview, the account's active brackets (cancel, flatten) and
  * its positions. Paper venues by default; the OMS sign-in is the top bar's (token in React state only).
  */
-export function TradePanel({ instrument, lastPrice, draft }: TradePanelProps) {
+export function TradePanel({ instrument, lastPrice, draft, orders }: TradePanelProps) {
   const oms = useOms().session.connection;
-  const [account, setAccount] = useState('paper');
+  const { account, setAccount, brackets, positions, refresh } = orders;
   const [venue, setVenue] = useState('paper');
   const [symbol, setSymbol] = useState(() => executionSymbol(instrument));
-  const [side, setSide] = useState<'BUY' | 'SELL'>('BUY');
-  const [type, setType] = useState<'MARKET' | 'LIMIT'>('MARKET');
+  const [side, setSide] = useState<Side>('BUY');
+  const [type, setType] = useState<EntryType>('MARKET');
   const [qty, setQty] = useState('0.01');
   const [entry, setEntry] = useState('');
   const [target, setTarget] = useState('');
   const [stop, setStop] = useState('');
-  const [brackets, setBrackets] = useState<BracketRow[]>([]);
-  const [positions, setPositions] = useState<PositionRow[]>([]);
   const [preview, setPreview] = useState<PreviewRow | null>(null);
   const [message, setMessage] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => setSymbol(executionSymbol(instrument)), [instrument]);
-  const reference = type === 'LIMIT' && entry !== '' ? Number(entry) : lastPrice;
-  const fillExits = useCallback((s: 'BUY' | 'SELL', price: number | null) => {
+  const reference = type !== 'MARKET' && entry !== '' ? Number(entry) : lastPrice;
+  const fillExits = useCallback((s: Side, price: number | null) => {
     if (price === null || !Number.isFinite(price)) return;
     const exits = defaultExits(s, price);
     setTarget(String(exits.target));
@@ -113,35 +73,17 @@ export function TradePanel({ instrument, lastPrice, draft }: TradePanelProps) {
   useEffect(() => {
     if (draft === null) return;
     setSide(draft.side);
+    setType(draft.type);
     if (draft.price !== null) setEntry(String(draft.price));
     fillExits(draft.side, draft.price ?? lastPrice);
     setPreview(null);
   }, [draft]);
 
   const connected = useOmsReady();
-  const refresh = useCallback(async () => {
-    if (!connected) return;
-    try {
-      const [b, p] = await Promise.all([
-        omsRequest<BracketRow[]>(oms, 'GET', `/v1/brackets?account_id=${encodeURIComponent(account)}&active=true&limit=100`),
-        omsRequest<PositionRow[]>(oms, 'GET', `/v1/accounts/${encodeURIComponent(account)}/positions`),
-      ]);
-      setBrackets(b);
-      setPositions(p);
-    } catch (error) {
-      setMessage({ tone: 'error', text: error instanceof OmsError ? error.message : String(error) });
-    }
-  }, [oms, account, connected]);
-  useEffect(() => {
-    void refresh();
-    if (!connected) return undefined;
-    const timer = window.setInterval(() => void refresh(), 5_000);
-    return () => window.clearInterval(timer);
-  }, [refresh, connected]);
 
   const body = useMemo(() => {
     const q = Number(qty);
-    const px = type === 'LIMIT' ? Number(entry) : (lastPrice ?? Number(entry));
+    const px = type === 'MARKET' ? (lastPrice ?? Number(entry)) : Number(entry);
     return {
       account_id: account,
       venue,
@@ -152,6 +94,7 @@ export function TradePanel({ instrument, lastPrice, draft }: TradePanelProps) {
       qty: q,
       take_profit_legs: [{ target_price: Number(target), qty_fraction: 1 }],
       stop_loss_leg: { stop_price: Number(stop) },
+      ...(type === 'STOP_LIMIT' && Number.isFinite(px) ? { policy: { entry_limit_price: stopEntryLimit(side, px) } } : {}),
     };
   }, [account, venue, symbol, side, type, qty, entry, target, stop, lastPrice]);
   const problem =
@@ -170,6 +113,8 @@ export function TradePanel({ instrument, lastPrice, draft }: TradePanelProps) {
                 : side === 'SELL' && !(body.stop_loss_leg.stop_price > body.entry_price && (body.take_profit_legs[0]?.target_price ?? Infinity) < body.entry_price)
                   ? 'A sell needs its stop above and its target below the entry'
                   : null;
+
+  const stopNote = type === 'STOP_LIMIT' ? `${side === 'BUY' ? 'Buys' : 'Sells'} once the price reaches ${entry}, at ${stopEntryLimit(side, body.entry_price)} or better` : '';
 
   async function run(what: () => Promise<string>) {
     setBusy(true);
@@ -192,8 +137,7 @@ export function TradePanel({ instrument, lastPrice, draft }: TradePanelProps) {
           e.preventDefault();
           if (problem !== null) return;
           void run(async () => {
-            const placed = await omsRequest<BracketRow>(oms, 'POST', '/v1/brackets', body);
-            return `Bracket ${placed.order.order_id.slice(0, 8)} ${placed.state.toLowerCase()}`;
+            return placedText(await omsRequest<BracketRow>(oms, 'POST', '/v1/brackets', body));
           });
         }}
       >
@@ -233,9 +177,12 @@ export function TradePanel({ instrument, lastPrice, draft }: TradePanelProps) {
         <div className="grid grid-cols-3 gap-2">
           <label className={label}>
             Type
-            <select data-testid="trade-type" className={field} value={type} onChange={(e) => setType(e.target.value as 'MARKET' | 'LIMIT')}>
-              <option value="MARKET">Market</option>
-              <option value="LIMIT">Limit</option>
+            <select data-testid="trade-type" className={field} value={type} onChange={(e) => setType(e.target.value as EntryType)}>
+              {TYPES.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
             </select>
           </label>
           <label className={label}>
@@ -243,7 +190,7 @@ export function TradePanel({ instrument, lastPrice, draft }: TradePanelProps) {
             <input data-testid="trade-qty" inputMode="decimal" className={field} value={qty} onChange={(e) => setQty(e.target.value)} />
           </label>
           <label className={label}>
-            {type === 'LIMIT' ? 'Limit price' : 'Reference'}
+            {TYPES.find((t) => t.id === type)?.price}
             <input
               data-testid="trade-entry"
               inputMode="decimal"
@@ -281,7 +228,7 @@ export function TradePanel({ instrument, lastPrice, draft }: TradePanelProps) {
                   symbol,
                   side,
                   qty: Number(qty),
-                  ...(type === 'LIMIT' && entry !== '' ? { limit_price: Number(entry) } : {}),
+                  ...(type !== 'MARKET' && entry !== '' ? { limit_price: type === 'LIMIT' ? Number(entry) : stopEntryLimit(side, Number(entry)) } : {}),
                 });
                 setPreview(p);
                 return 'Preview ready';
@@ -312,8 +259,8 @@ export function TradePanel({ instrument, lastPrice, draft }: TradePanelProps) {
             <dd className="text-right">{preview.fee}</dd>
           </dl>
         )}
-        <p data-testid="trade-message" className={cn('min-h-4 text-[13px]', message?.tone === 'error' ? 'text-down' : 'text-ink-muted')}>
-          {message?.text ?? (connected ? (problem ?? '') : null)}
+        <p data-testid="trade-message" className={cn('min-h-4 text-[13px]', (message === null ? orders.error !== null : message.tone === 'error') ? 'text-down' : 'text-ink-muted')}>
+          {message?.text ?? orders.error ?? (connected ? (problem ?? stopNote) : null)}
         </p>
       </form>
       <div className="flex min-h-0 min-w-0 flex-col">
@@ -362,7 +309,7 @@ export function TradePanel({ instrument, lastPrice, draft }: TradePanelProps) {
                   <td className="text-right">{b.entry_avg ?? b.order.entry_price}</td>
                   <td className="text-right text-up">{b.order.take_profit_legs.map((l) => l.target_price).join(', ')}</td>
                   <td className="text-right text-down">{b.order.stop_loss_leg.stop_price}</td>
-                  <td className="text-right">{b.last_price ?? '—'}</td>
+                  <td className="text-right">{b.last_price ?? '–'}</td>
                   <td className="text-right whitespace-nowrap">
                     <button type="button" className="rounded px-1.5 py-0.5 text-ink-muted hover:bg-panel-raised hover:text-ink" disabled={busy} onClick={() => void run(async () => (await omsRequest<BracketRow>(oms, 'POST', `/v1/brackets/${b.order.order_id}/cancel`), 'Cancel sent'))}>
                       Cancel

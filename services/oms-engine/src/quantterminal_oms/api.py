@@ -44,6 +44,7 @@ from .collab import Collab, CollabError, ForbiddenError, Role, UnknownRoomError
 from .domain import (
     BracketPolicy,
     CancelRequested,
+    EntryMoveRequested,
     FlattenRequested,
     Side,
     StopMoveRequested,
@@ -191,6 +192,12 @@ class StopIn(_Body):
 
 class TargetIn(_Body):
     target_price: float
+
+
+class EntryIn(_Body):
+    entry_price: float
+    shift_exits: bool = False
+    """Move the stop and the targets by the same distance."""
 
 
 class PreviewIn(_Body):
@@ -757,6 +764,18 @@ def create_app(
         own_bracket(who, order_id)
         event = TargetMoveRequested(
             ts=engine.clock(), order_id=order_id, leg_id=leg_id, target_price=body.target_price
+        )
+        return BracketView.of(await engine.request(event))
+
+    @router.patch("/v1/brackets/{order_id}/entry")
+    async def move_entry(order_id: str, body: EntryIn, who: Caller) -> BracketView:
+        """Moves a resting entry nothing has filled yet, with its exits or without them."""
+        own_bracket(who, order_id)
+        event = EntryMoveRequested(
+            ts=engine.clock(),
+            order_id=order_id,
+            entry_price=body.entry_price,
+            shift_exits=body.shift_exits,
         )
         return BracketView.of(await engine.request(event))
 

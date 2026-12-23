@@ -159,7 +159,7 @@ export function SwitchRow({ label, on, onChange, testId, hint }: { label: string
 /** A labelled row whose control sits on the right. */
 export function FieldRow({ label, children, hint }: { label: string; children: React.ReactNode; hint?: string }) {
   return (
-    <div className="flex min-h-9 items-center gap-3 px-2 text-[14px]">
+    <div className="flex min-h-9 items-center gap-3 px-2 text-[14px] phone:py-0.5">
       <span className="min-w-0 flex-1">
         {label}
         {hint !== undefined && <span className="block text-[13px] text-ink-faint">{hint}</span>}

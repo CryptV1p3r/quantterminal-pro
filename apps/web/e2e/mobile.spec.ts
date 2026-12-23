@@ -1,5 +1,6 @@
-import { devices, expect, type Locator, type Page, test } from '@playwright/test';
+import { expect, type Page, test } from '@playwright/test';
 
+import { fingersOn, PHONE, restingBox } from './fingers.ts';
 import { SCREENSHOT_DIR, market } from './fixtures.ts';
 
 /**
@@ -9,40 +10,8 @@ import { SCREENSHOT_DIR, market } from './fixtures.ts';
  * pinches.
  */
 
-const phone = devices['Pixel 7'];
-test.use({ viewport: phone.viewport, deviceScaleFactor: phone.deviceScaleFactor, isMobile: phone.isMobile, hasTouch: phone.hasTouch, userAgent: phone.userAgent });
-
-type At = readonly [x: number, y: number];
-
-/** Fingers on the screen, sent through the DevTools protocol as the browser gets them on a phone. */
-async function fingersOn(page: Page) {
-  const cdp = await page.context().newCDPSession(page);
-  const send = (type: 'touchStart' | 'touchMove' | 'touchEnd', points: readonly At[]) =>
-    cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y], id) => ({ x: Math.round(x), y: Math.round(y), id })) });
-  /** Every finger from its first place to its second, a frame at a time. */
-  const move = async (paths: readonly (readonly [from: At, to: At])[]) => {
-    for (let i = 1; i <= paths.length; i++) await send('touchStart', paths.slice(0, i).map(([from]) => from));
-    for (let step = 1; step <= 10; step++) {
-      await send('touchMove', paths.map(([from, to]) => [from[0] + ((to[0] - from[0]) * step) / 10, from[1] + ((to[1] - from[1]) * step) / 10] as const));
-      await page.waitForTimeout(16);
-    }
-    await send('touchEnd', []);
-  };
-  return {
-    tap: async (at: At) => {
-      await send('touchStart', [at]);
-      await send('touchEnd', []);
-    },
-    drag: (from: At, to: At) => move([[from, to]]),
-    pinch: move,
-    /** Holds a finger still until `held` is through, then lifts it. */
-    hold: async (at: At, held: () => Promise<void>) => {
-      await send('touchStart', [at]);
-      await held();
-      await send('touchEnd', []);
-    },
-  };
-}
+test.use(PHONE);
+const phone = PHONE;
 
 async function openMarket(page: Page) {
   await page.goto('/');
@@ -55,22 +24,6 @@ async function openMarket(page: Page) {
 async function openTool(page: Page, id: string) {
   await page.getByTestId('phone-more').tap();
   await page.getByTestId('tools-sheet').getByTestId(id).tap();
-}
-
-/** Where an element is once the sheet it lies on has come to rest. */
-async function restingBox(locator: Locator) {
-  let last: string | null = null;
-  await expect
-    .poll(async () => {
-      const box = JSON.stringify(await locator.boundingBox());
-      const still = box === last;
-      last = box;
-      return still;
-    })
-    .toBe(true);
-  const box = await locator.boundingBox();
-  if (box === null) throw new Error('not on screen');
-  return box;
 }
 
 const pane = (page: Page) => page.getByTestId('chart-pane').first();

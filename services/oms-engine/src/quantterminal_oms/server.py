@@ -17,7 +17,8 @@ brackets use)::
 
     [venues.paper]
     kind = "paper"
-    taker_fee = 0.0005
+    live = true                           # fill at live Binance and Hyperliquid prices
+    taker_fee = 0.0005                    # state: <database directory>/paper.state.json
     instruments = { "BTC-USDT" = { tick_size = 0.1, lot_size = 0.001, min_qty = 0.001 } }
 
     [venues.hyperliquid]
@@ -169,10 +170,12 @@ from .notify import (
     generate_vapid_key,
     load_vapid_key,
 )
+from .paperfeed import PaperFeed, PriceSettings
 from .smart_alerts import SmartAlerts
 from .store import Store
 from .track_records import TrackRecords, TrackRecordSettings
 from .venues.base import Venue
+from .venues.paper import PaperConfig, PaperVenue
 from .workspace import WorkspaceReconciler, WorkspaceSettings
 
 log = logging.getLogger("quantterminal_oms.server")
@@ -247,9 +250,11 @@ class Built:
     collab: Collab | None = None
     extensions: list[Extension] = field(default_factory=list)
     """The signal ledger, marketplace, copy router, track records, workspace reconciler and
-    live feed."""
+    live feeds."""
     live: LiveFeeder | None = None
     """Live bars into the alerts lake, when ``[live]`` is configured."""
+    paper_feed: PaperFeed | None = None
+    """Live prices of the paper venues with ``live = true``."""
     closers: list[Callable[[], None]] = field(default_factory=list)
 
     def close(self) -> None:
@@ -612,14 +617,14 @@ class _Context:
     clock: Callable[[], int]
     environ: Mapping[str, str]
     vault: Callable[[], KeyVault]
+    home: Path
+    """The directory of the database, where a venue may keep state of its own."""
 
 
 def _paper(name: str, raw: Mapping[str, Any], ctx: _Context) -> Venue:
-    from .venues.paper import PaperConfig, PaperVenue
-
     where = f"venues.{name}"
     instruments_raw = _table(raw, "instruments", where)
-    if not instruments_raw:
+    if not instruments_raw and not _bool(raw, "live", where, False):
         raise ConfigError(f"{where}.instruments must list at least one symbol")
     instruments: dict[str, InstrumentSpec] = {}
     for symbol, spec in instruments_raw.items():
@@ -650,14 +655,48 @@ def _paper(name: str, raw: Mapping[str, Any], ctx: _Context) -> Venue:
         spot=_bool(raw, "spot", where, defaults.spot),
         asset_class=asset_class,  # type: ignore[arg-type]
     )
-    state = raw.get("state")
-    return PaperVenue(
-        instruments,
-        name=name,
-        config=config,
-        clock=ctx.clock,
-        state_path=None if state is None else Path(_str(raw, "state", where)).expanduser(),
-    )
+    state = ctx.home / f"{name}.state.json"
+    if "state" in raw:
+        state = Path(_str(raw, "state", where)).expanduser()
+    return PaperVenue(instruments, name=name, config=config, clock=ctx.clock, state_path=state)
+
+
+def paper_prices_of(raw: Mapping[str, Any]) -> tuple[list[str], PriceSettings]:
+    """The paper venues that fill at live prices (``live = true``) and where from."""
+    names: list[str] = []
+    settings = defaults = PriceSettings()
+    for name, table in _table(raw, "venues", "").items():
+        where = f"venues.{name}"
+        if not isinstance(table, dict) or table.get("kind") != "paper":
+            continue
+        if not _bool(table, "live", where, False):
+            continue
+        own = PriceSettings(
+            binance_ws=_live_url(table, "binance_ws", where, defaults.binance_ws, "wss"),
+            binance_rest=_live_url(table, "binance_rest", where, defaults.binance_rest, "https"),
+            hyperliquid_ws=_live_url(
+                table, "hyperliquid_ws", where, defaults.hyperliquid_ws, "wss"
+            ),
+            hyperliquid_info=_live_url(
+                table, "hyperliquid_info", where, defaults.hyperliquid_info, "https"
+            ),
+        )
+        if names and own != settings:
+            raise ConfigError(f"{where}: paper venues share one price feed, so its URLs too")
+        settings = own
+        names.append(name)
+    return names, settings
+
+
+def with_live_paper(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """``raw`` with live prices for every paper venue that does not say otherwise."""
+    venues = {
+        name: {"live": True, **table}
+        if isinstance(table, dict) and table.get("kind") == "paper"
+        else table
+        for name, table in _table(raw, "venues", "").items()
+    }
+    return {**raw, "venues": venues}
 
 
 def _hyperliquid(name: str, raw: Mapping[str, Any], ctx: _Context) -> Venue:
@@ -1014,7 +1053,7 @@ def build(
             vault.append(KeyVault.open(settings.vault, settings.vault_key_file))
         return vault[0]
 
-    ctx = _Context(clock=clock, environ=environ, vault=open_vault)
+    ctx = _Context(clock=clock, environ=environ, vault=open_vault, home=settings.database.parent)
     venues: dict[str, Venue] = {}
     hyperliquid: Any | None = None
     for name, table in venues_raw.items():
@@ -1034,6 +1073,7 @@ def build(
     graduation_settings = graduation_of(raw)
     alert_settings = alerts_of(raw, environ)
     live_settings = live_of(raw, alert_settings)
+    paper_live, prices = paper_prices_of(raw)
     settings.database.parent.mkdir(parents=True, exist_ok=True)
     graduation = GraduationLock(settings.database, graduation_settings)
     engine = Engine(Store(settings.database), venues, clock=clock, graduation=graduation)
@@ -1068,6 +1108,14 @@ def build(
     if built.vault is not None:
         built.closers.append(built.vault.close)
     _phase6(raw, settings, engine, clock, built)
+    if paper_live:
+        built.paper_feed = PaperFeed(
+            [v for v in venues.values() if v.name in paper_live and isinstance(v, PaperVenue)],
+            lambda: [(b.order.venue, b.order.symbol) for b in engine.active()],
+            prices,
+            clock=clock,
+        )
+        built.extensions.append(built.paper_feed)
     if live_settings is not None and alert_settings is not None and alert_settings.lake:
         built.live = LiveFeeder(live_settings, alert_settings.lake, smart, clock=clock)
         built.extensions.append(built.live)
@@ -1092,6 +1140,8 @@ def describe(built: Built) -> list[str]:
             )
             if on
         ]
+        if built.paper_feed is not None and name in built.paper_feed.status()["venues"]:
+            features.append("live prices")
         lines.append(f"venue {name}: {type(venue).__name__} ({', '.join(features) or 'basic'})")
     from quantterminal import quant
 
@@ -1153,6 +1203,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--check", action="store_true", help="validate the configuration and list the venues"
     )
+    parser.add_argument(
+        "--paper-live",
+        action="store_true",
+        help="paper venues fill at live Binance and Hyperliquid prices unless their table"
+        " says live = false",
+    )
     parser.add_argument("--log-level", default="info")
     parser.add_argument(
         "--vapid-keygen",
@@ -1184,6 +1240,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.port is not None:
                 server["port"] = args.port
             raw = {**raw, "server": server}
+        if args.paper_live:
+            raw = with_live_paper(raw)
         built = build(raw)
     except ConfigError as error:
         print(f"quantterminal-oms: {error}", file=sys.stderr)

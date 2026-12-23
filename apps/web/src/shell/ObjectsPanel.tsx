@@ -9,8 +9,7 @@ import { axisTimeLabel } from '../chart/timeFormat.ts';
 import { PairMark } from '../coins/PairMark.tsx';
 import { DRAWING_LABELS, styleOf, type Drawing } from '../drawings/model.ts';
 import { valueFormatter } from '../indicators/format.ts';
-import type { ChartIndicator } from '../indicators/instance.ts';
-import { outputLabel } from '../indicators/IndicatorSettings.tsx';
+import { outputLabel, type ChartIndicator } from '../indicators/instance.ts';
 import { cn } from '../ui/cn.ts';
 import { ToolIcon } from './toolIcons.tsx';
 

@@ -7,7 +7,7 @@ never from the author: the direction from its side, the entry from its limit (or
 fill), the stop from its initial stop and the target from its take-profit legs weighted by
 quantity. A bracket can back one call only, and only while it is live and before its entry
 has filled for more than ``max_fill_age_s``: an author cannot wait for a trade to work and
-then claim it.
+then claim it. Once published, the bracket's entry can no longer be moved.
 
 **Screening.** Before publication the Rust core screens the call for spam and
 pump-and-dump patterns (:func:`quantterminal.social.screen`, with the author's recent posts,
@@ -51,9 +51,10 @@ from quantterminal import VerifiedSignal, social
 
 from .attest import Attestor, canonical, verify
 from .auth import Caller, own
-from .engine import Engine
+from .domain import EntryMoveRequested
+from .engine import Engine, UserRequest
 from .identity import ADMIN_ID, Identity, Principal, UnknownUserError
-from .machine import ManagedBracket
+from .machine import InvalidRequestError, ManagedBracket
 
 GENESIS = "0" * 64
 HOUR_MS = 3_600_000
@@ -233,6 +234,14 @@ class SignalLedger:
             )
         self._unlisten: Callable[[], None] | None = None
         self._listeners: list[Callable[[dict[str, Any]], None]] = []
+        engine.guard(self._keep_published_entry)
+
+    def _keep_published_entry(self, request: UserRequest) -> None:
+        """The entry of a published call stays where its readers saw it."""
+        if isinstance(request, EntryMoveRequested) and self._read(
+            "SELECT 1 FROM signals WHERE linked_execution_id = ?", (request.order_id,)
+        ):
+            raise InvalidRequestError("this order backs a published call, so its entry cannot move")
 
     def close(self) -> None:
         with self._lock:

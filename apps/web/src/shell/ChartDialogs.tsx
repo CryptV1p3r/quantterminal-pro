@@ -3,7 +3,8 @@
 import type { IndicatorSpec } from '@quantterminal/quant-wasm';
 import type { NormalizedBar } from '@quantterminal/sdk';
 
-import { PriceAlertDialog, type AlertDraft } from '../alerts/PriceAlerts.tsx';
+import type { AlertOptions } from '../alerts/options.ts';
+import { PriceAlertDialog, type AlertDraft } from '../alerts/PriceAlertDialog.tsx';
 import type { NewAlert } from '../alerts/usePriceAlerts.ts';
 import { ChartSettingsDialog } from '../chart/ChartSettingsDialog.tsx';
 import type { ChartSettings } from '../chart/settings.ts';
@@ -52,6 +53,8 @@ interface ChartDialogsProps {
   onInterval: (tf: string) => void;
   onLayoutName: (name: string) => void;
   onNewLayout: (name: string) => void;
+  /** What an alert on a market can compare. */
+  alertOptions: (instrument: string) => AlertOptions;
   onAlert: (id: string | null, alert: NewAlert) => void;
 }
 
@@ -91,7 +94,7 @@ export function ChartDialogs(p: ChartDialogsProps) {
     case 'new-layout':
       return <NameDialog title="New layout" action="Create" initial="" taken={p.layoutNames} onName={p.onNewLayout} onClose={onClose} />;
     case 'price-alert':
-      return <PriceAlertDialog draft={dialog.draft} timeZone={p.timeZone} onSave={(alert) => p.onAlert(dialog.draft.id, alert)} onClose={onClose} />;
+      return <PriceAlertDialog draft={dialog.draft} options={p.alertOptions(dialog.draft.instrument)} timeZone={p.timeZone} onSave={(alert) => p.onAlert(dialog.draft.id, alert)} onClose={onClose} />;
     case 'shortcuts':
       return <ShortcutsDialog onClose={onClose} />;
   }

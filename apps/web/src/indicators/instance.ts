@@ -87,6 +87,16 @@ export function optionLabel(option: string): string {
   return /\d/.test(option) ? option : option.charAt(0).toUpperCase() + option.slice(1);
 }
 
+/** `span_a` → `Span a`; a lone `value` is called what the indicator is. */
+export function outputLabel(spec: Pick<IndicatorSpec, 'outputs' | 'name'>, output: string): string {
+  if (output === 'value') return spec.outputs.length === 1 ? 'Line' : 'Main line';
+  if (/^[kd]$/.test(output)) return `%${output.toUpperCase()}`;
+  if (/^(macd|adx|cci|[rs]\d)$/.test(output)) return output.toUpperCase();
+  if (output.endsWith('_di')) return output.startsWith('plus') ? '+DI' : '−DI';
+  const text = output.replaceAll('_', ' ').replace(/ (\w)$/, (_, letter: string) => ` ${letter.toUpperCase()}`);
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
 /** `BB 20 2`, `EMA 50 hl2`: the short name with the inputs, a closing-price source left out. */
 export function instanceTitle(spec: IndicatorSpec, instance: Pick<IndicatorInstance, 'params' | 'styles' | 'tint'>): { short: string; inputs: string } {
   const values = paramValues(spec, instance);

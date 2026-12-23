@@ -210,6 +210,20 @@ instruments = {{ "BTC-USDT" = {{ tick_size = 0.1, lot_size = 0.001 }} }}
     assert main(["--config", str(tmp_path / "missing.toml"), "--check"]) == 2
 
 
+def test_a_paper_venue_keeps_its_state_beside_the_database(tmp_path: Path) -> None:
+    def state_of(venue: dict[str, Any]) -> Path | None:
+        built = build({"server": server(tmp_path), "venues": {"paper": venue}})
+        try:
+            paper = built.engine.venues["paper"]
+            assert isinstance(paper, PaperVenue)
+            return paper._state_path
+        finally:
+            built.close()
+
+    assert state_of(PAPER) == tmp_path / "paper.state.json"
+    assert state_of({**PAPER, "state": str(tmp_path / "own.json")}) == tmp_path / "own.json"
+
+
 @pytest.mark.anyio
 async def test_serves_the_api_for_a_configured_venue(tmp_path: Path) -> None:
     raw = {

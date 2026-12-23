@@ -3,7 +3,7 @@ import { useState } from 'react';
 
 import { ColorField, FIELD, FieldRow, LineField, NumberField } from '../ui/style.tsx';
 import { cn } from '../ui/cn.ts';
-import { changedParams, lookOf, optionLabel, paramValues, type IndicatorChange, type IndicatorInstance, type OutputStyle, type ParamValue } from './instance.ts';
+import { changedParams, lookOf, optionLabel, outputLabel, paramValues, type IndicatorChange, type IndicatorInstance, type OutputStyle, type ParamValue } from './instance.ts';
 import { PLOT_KINDS, PLOT_LABELS, type PlotKind } from './looks.ts';
 import { NothingToSet, SettingsFrame } from './SettingsFrame.tsx';
 
@@ -26,16 +26,6 @@ export function paramLabel(name: string): string {
     .replaceAll('_', ' ')
     .replace(/\b(atr|cci|ema|roc|rsi|sma|wma)\b/g, (m) => m.toUpperCase())
     .trim();
-  return text.charAt(0).toUpperCase() + text.slice(1);
-}
-
-/** `span_a` → `Span a`; a lone `value` is called what the indicator is. */
-export function outputLabel(spec: Pick<IndicatorSpec, 'outputs' | 'name'>, output: string): string {
-  if (output === 'value') return spec.outputs.length === 1 ? 'Line' : 'Main line';
-  if (/^[kd]$/.test(output)) return `%${output.toUpperCase()}`;
-  if (/^(macd|adx|cci|[rs]\d)$/.test(output)) return output.toUpperCase();
-  if (output.endsWith('_di')) return output.startsWith('plus') ? '+DI' : '−DI';
-  const text = output.replaceAll('_', ' ').replace(/ (\w)$/, (_, letter: string) => ` ${letter.toUpperCase()}`);
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 

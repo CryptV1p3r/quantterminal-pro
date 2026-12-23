@@ -39,6 +39,7 @@ from .domain import (
     Cancel,
     CancelRequested,
     Command,
+    EntryMoveRequested,
     Event,
     FlattenRequested,
     InstrumentSpec,
@@ -88,6 +89,9 @@ class Progress(BaseModel):
     base_fees: float = 0.0
     """Fees the venue took out of the coins bought: they were filled but never held."""
     entry_done: bool = False
+    entry_replacing: bool = False
+    """The working entry is being cancelled to be placed again at another price, so its
+    cancellation does not end the entry."""
     entry_triggered: bool = False
     tp_filled: dict[str, float] = Field(default_factory=dict)
     tp_cancelled: dict[str, str] = Field(default_factory=dict)
@@ -258,6 +262,8 @@ def step(b: ManagedBracket, event: Event) -> list[Command]:
             _on_move_stop(b, event)
         case TargetMoveRequested():
             _on_move_target(b, event)
+        case EntryMoveRequested():
+            _on_move_entry(b, event)
     if b.state not in ("CLOSED", "REJECTED") or b.working_orders():
         _take_over_stop(b)
         commands += _reconcile(b)
@@ -319,7 +325,10 @@ def _on_order_event(
                 return
             current = current.model_copy(update={"status": "CANCELLED", "reason": event.reason})
             if current.role == "ENTRY":
-                p.entry_done = True
+                if p.entry_replacing and not p.cancel_requested:
+                    p.entry_replacing = False
+                else:
+                    p.entry_done = True
         case OrderFilled():
             current = _apply_fill(b, current, event)
     b.orders[current.client_id] = current
@@ -433,8 +442,7 @@ def _on_send_failed(b: ManagedBracket, event: SendFailed) -> list[Command]:
     if order.status == "CANCEL_REQUESTED":
         return [Cancel(order=order)]
     # A failed amendment: replace the order instead.
-    b.orders[order.client_id] = order.model_copy(update={"status": "CANCEL_REQUESTED"})
-    return [Cancel(order=order)]
+    return [_cancel_to_replace(b, order)]
 
 
 # -- prices, trailing, break-even ------------------------------------------------------------------
@@ -654,6 +662,58 @@ def _on_move_target(b: ManagedBracket, event: TargetMoveRequested) -> None:
     b.order = b.order.model_copy(update={"take_profit_legs": moved})
 
 
+def _on_move_entry(b: ManagedBracket, event: EntryMoveRequested) -> None:
+    _require_open(b)
+    p, o = b.progress, b.order
+    if o.entry_type == "MARKET":
+        raise InvalidRequestError("a market entry has no price to move")
+    if p.entry_filled > 0 or p.entry_done:
+        raise InvalidRequestError("the entry has already started to fill")
+    if p.cancel_requested:
+        raise InvalidRequestError("the entry is being cancelled")
+    if p.entry_triggered:
+        raise InvalidRequestError("the entry has already triggered")
+    tick, sign = b.spec.tick_size, _sign(b)
+    price = to_step(event.entry_price, tick)
+    if (
+        o.entry_type == "STOP_LIMIT"
+        and p.last_price is not None
+        and sign * (p.last_price - price) >= 0
+    ):
+        raise InvalidRequestError(f"entry trigger {price} is through the market ({p.last_price})")
+    moved = price - o.entry_price
+    shift = moved if event.shift_exits else 0.0
+    stop = o.stop_loss_leg
+    trail = stop.trailing_config
+    if trail is not None and trail.activation_price is not None:
+        activation = to_step(trail.activation_price + shift, tick)
+        trail = trail.model_copy(update={"activation_price": activation})
+    stop_price = to_step(stop.stop_price + shift, tick)
+    legs = [
+        leg.model_copy(update={"target_price": to_step(leg.target_price + shift, tick)})
+        for leg in o.take_profit_legs
+    ]
+    if sign * (price - stop_price) <= 0:
+        raise InvalidRequestError(
+            f"the entry must stay on the profit side of the stop {stop_price}"
+        )
+    if any(sign * (leg.target_price - price) <= 0 for leg in legs):
+        raise InvalidRequestError("the entry must stay on the risk side of every take-profit")
+    p.initial_stop = to_step(p.initial_stop + shift, tick)
+    if b.policy.entry_limit_price is not None:
+        limit = to_step(b.policy.entry_limit_price + moved, tick)
+        b.policy = b.policy.model_copy(update={"entry_limit_price": limit})
+    b.order = o.model_copy(
+        update={
+            "entry_price": price,
+            "take_profit_legs": legs,
+            "stop_loss_leg": stop.model_copy(
+                update={"stop_price": stop_price, "trailing_config": trail}
+            ),
+        }
+    )
+
+
 # -- reconciliation --------------------------------------------------------------------------------
 
 
@@ -841,7 +901,6 @@ def _reconcile(b: ManagedBracket) -> list[Command]:
             and (b.caps.amend_stops or current.type not in ("STOP_MARKET", "STOP_LIMIT"))
             and current.type == wanted.type
             and current.side == wanted.side
-            and current.role != "ENTRY"
         ):
             amended = current.model_copy(
                 update={
@@ -853,10 +912,17 @@ def _reconcile(b: ManagedBracket) -> list[Command]:
             b.orders[current.client_id] = amended
             commands.append(Amend(order=amended))
         else:
-            cancelled = current.model_copy(update={"status": "CANCEL_REQUESTED"})
-            b.orders[current.client_id] = cancelled
-            commands.append(Cancel(order=cancelled))
+            commands.append(_cancel_to_replace(b, current))
     return commands
+
+
+def _cancel_to_replace(b: ManagedBracket, order: VenueOrder) -> Cancel:
+    """Cancels a working order whose slot is filled again once the venue confirms."""
+    cancelled = order.model_copy(update={"status": "CANCEL_REQUESTED"})
+    b.orders[order.client_id] = cancelled
+    if order.role == "ENTRY":
+        b.progress.entry_replacing = True
+    return Cancel(order=cancelled)
 
 
 # -- canonical state -------------------------------------------------------------------------------

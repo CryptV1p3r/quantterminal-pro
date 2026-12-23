@@ -17,6 +17,9 @@ It is fed real (or replayed) market data, :meth:`PaperVenue.on_book` and
   or rest as limit (``STOP_LIMIT``) orders.
 * **Reduce-only** orders are refused with no position to reduce and trimmed to the position when
   they execute.
+* **Live prices.** A venue that follows a :class:`PriceSource` (``live = true``) knows every
+  market of the source, streams the ones it needs, and lets a market order wait for the first
+  book instead of refusing it.
 * **Spot mode** (``spot=True``) behaves like a spot exchange: no native stops, no short selling,
   and resting sells reserve the balance they would deliver.
 
@@ -30,10 +33,10 @@ import asyncio
 import json
 import os
 import tempfile
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Protocol
 
 from quantterminal import NormalizedBar, PortfolioPosition
 
@@ -80,6 +83,27 @@ class PaperConfig:
     leverage: float = 1.0
     spot: bool = False
     asset_class: Literal["CRYPTO", "EQUITY", "FX", "FUTURES", "OPTIONS"] = "CRYPTO"
+
+
+@dataclass(frozen=True, slots=True)
+class PaperTrade:
+    """A trade somebody made on the market the venue copies."""
+
+    price: float
+    size: float
+    aggressor: Side
+
+
+class PriceSource(Protocol):
+    """Where a paper venue gets live prices, instrument rules and history."""
+
+    async def instrument(self, symbol: str) -> InstrumentSpec: ...
+
+    def watch(self, venue: str, symbol: str) -> None: ...
+
+    async def ready(self, venue: str, symbol: str) -> bool: ...
+
+    async def history(self, symbol: str, timeframe: str, limit: int) -> list[NormalizedBar]: ...
 
 
 @dataclass
@@ -160,7 +184,19 @@ class PaperVenue(Venue):
         self._seq = 0
         self._tasks: set[asyncio.Task[None]] = set()
         self._subscribed: set[str] = set()
+        self._source: PriceSource | None = None
+        self._learned: dict[str, InstrumentSpec] = {}
+        """Rules that came from the source, kept with the orders that were rounded to them."""
         self._load()
+
+    def follow(self, source: PriceSource) -> None:
+        """Takes live prices, and the markets the configuration does not list, from ``source``."""
+        self._source = source
+
+    def in_use(self) -> set[str]:
+        """Symbols with a working order or an open position."""
+        orders = {o.symbol for o in self._orders.values() if o.status in ("PENDING", "OPEN")}
+        return orders | {symbol for (_, symbol), p in self._positions.items() if abs(p.qty) > EPS}
 
     # -- lifecycle --------------------------------------------------------------------------------
 
@@ -182,19 +218,27 @@ class PaperVenue(Venue):
             await asyncio.wait(pending)
 
     async def instrument(self, symbol: str) -> InstrumentSpec:
-        try:
-            return self._instruments[symbol]
-        except KeyError:
-            raise VenueConfigError(f"{self.name} does not list {symbol}") from None
+        spec = self._instruments.get(symbol)
+        if spec is None:
+            if self._source is None:
+                raise VenueConfigError(f"{self.name} does not list {symbol}")
+            spec = await self._source.instrument(symbol)
+            self._instruments[symbol] = self._learned[symbol] = spec
+            self._save()
+        return spec
 
     async def subscribe(self, symbol: str) -> None:
         await self.instrument(symbol)
         self._subscribed.add(symbol)
+        if self._source is not None:
+            self._source.watch(self.name, symbol)
 
     async def history(self, symbol: str, timeframe: str, limit: int) -> list[NormalizedBar]:
-        if self._history is None:
-            return []
-        return await self._history(symbol, timeframe, limit)
+        if self._history is not None:
+            return await self._history(symbol, timeframe, limit)
+        if self._source is not None:
+            return await self._source.history(symbol, timeframe, limit)
+        return []
 
     # -- requests ---------------------------------------------------------------------------------
 
@@ -312,6 +356,9 @@ class PaperVenue(Venue):
         return out
 
     async def preview(self, request: PreviewRequest) -> ExecutionPreview:
+        if self._source is not None:
+            await self.instrument(request.symbol)
+            await self._source.ready(self.name, request.symbol)
         book = self._books.get(request.symbol)
         if book is None or not book.bids or not book.asks:
             raise VenueConfigError(f"no order book for {request.symbol} yet")
@@ -336,15 +383,34 @@ class PaperVenue(Venue):
             self._save()
         await self._emit(events)
 
+    def drop_book(self, symbol: str) -> None:
+        """The book is no longer current: market orders wait for the next one."""
+        self._books.pop(symbol, None)
+
     async def on_trade(
         self, symbol: str, price: float, size: float, aggressor: Side, ts: int
     ) -> None:
         """A trade on the venue: consumes queues, fills through-trades, triggers stops."""
+        await self.on_trades(symbol, [PaperTrade(price, size, aggressor)], ts)
+
+    async def on_trades(self, symbol: str, trades: Sequence[PaperTrade], ts: int) -> None:
+        """Trades that arrived together, in order. Each one is matched; the engine hears only
+        the prices that can matter to it: every new high and low of the batch, and the last."""
+        high = low = None
+        for i, trade in enumerate(trades):
+            told = high is None or low is None or trade.price > high or trade.price < low
+            high = trade.price if high is None else max(high, trade.price)
+            low = trade.price if low is None else min(low, trade.price)
+            await self._match_trade(symbol, trade, ts, tell=told or i == len(trades) - 1)
+
+    async def _match_trade(self, symbol: str, trade: PaperTrade, ts: int, *, tell: bool) -> None:
+        price, aggressor = trade.price, trade.aggressor
         self._last[symbol] = price
         events: list[Event] = []
-        if symbol in self._subscribed:
+        if tell and symbol in self._subscribed:
             events.append(PriceUpdate(ts=ts, venue=self.name, symbol=symbol, price=price))
-        available = size
+        prices = len(events)
+        available = trade.size
         for o in self._working(symbol):
             if o.type in ("STOP_MARKET", "STOP_LIMIT") and not o.triggered:
                 trigger = o.trigger_price
@@ -372,7 +438,7 @@ class PaperVenue(Venue):
                 if take > EPS:
                     available -= take
                     events += self._fill(o, take, limit, "MAKER", ts)
-        if len(events) > (1 if symbol in self._subscribed else 0):
+        if len(events) > prices:
             self._save()
         await self._emit(events)
 
@@ -434,6 +500,11 @@ class PaperVenue(Venue):
         o = self._orders[client_id]
         if not o.live:
             return
+        waited = self._source is not None and o.symbol not in self._books
+        if waited and self._source is not None:
+            await self._source.ready(self.name, o.symbol)
+            if not o.live:
+                return  # cancelled while it waited for a price
         now = self._clock()
         events: list[Event] = []
         book = self._books.get(o.symbol)
@@ -441,9 +512,9 @@ class PaperVenue(Venue):
         if levels:
             events += self._walk(o, levels, now)
         else:
-            last = self._last.get(o.symbol)
+            last = None if waited else self._last.get(o.symbol)
             if last is None:
-                o.status, o.reason = "REJECTED", "no market data"
+                o.status, o.reason = "REJECTED", "no live price" if waited else "no market data"
                 events.append(OrderRejected(ts=now, client_id=o.client_id, reason=o.reason))
             else:
                 bps = self.config.no_book_slippage_bps
@@ -593,6 +664,7 @@ class PaperVenue(Venue):
                 {"account_id": a, "symbol": s, **asdict(p)} for (a, s), p in self._positions.items()
             ],
             "last": self._last,
+            "instruments": [spec.model_dump() for spec in self._learned.values()],
         }
         directory = self._state_path.parent
         fd, tmp = tempfile.mkstemp(dir=directory, prefix=".paper-", suffix=".json")
@@ -616,6 +688,10 @@ class PaperVenue(Venue):
             account, symbol = raw.pop("account_id"), raw.pop("symbol")
             self._positions[(account, symbol)] = _Position(**raw)
         self._last = {str(k): float(v) for k, v in state["last"].items()}
+        for raw in state.get("instruments", []):
+            spec = InstrumentSpec.model_validate(raw)
+            self._learned[spec.symbol] = spec
+            self._instruments.setdefault(spec.symbol, spec)
 
 
 def _book_fill(p: _Position, sign: int, qty: float, price: float, fee: float) -> None:

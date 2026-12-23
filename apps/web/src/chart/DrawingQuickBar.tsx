@@ -1,5 +1,6 @@
-import { Copy, Lock, LockOpen, PencilLine, Settings2, Trash2 } from 'lucide-react';
+import { Bell, Copy, Lock, LockOpen, PencilLine, Settings2, Trash2 } from 'lucide-react';
 
+import { linesOfDrawing } from '../drawings/levels.ts';
 import { DRAWING_LABELS, FILLED, NEEDS_TEXT, styleOf, type Drawing, type DrawingStyle } from '../drawings/model.ts';
 import { Tip } from '../ui/primitives.tsx';
 import { ColorField, LineField } from '../ui/style.tsx';
@@ -13,13 +14,15 @@ interface DrawingQuickBarProps {
   onChange?: ((drawing: Drawing) => void) | undefined;
   onSettings?: (() => void) | undefined;
   onClone?: (() => void) | undefined;
+  /** Asks for an alert when the price reaches the drawing. */
+  onAlert?: (() => void) | undefined;
   onDelete?: (() => void) | undefined;
 }
 
 const BUTTON = 'grid size-7 shrink-0 place-items-center rounded-md phone:size-10 phone:rounded-full text-ink-muted hover:bg-panel-hover hover:text-ink disabled:opacity-40 aria-pressed:text-ink';
 
-/** The floating toolbar of the selected drawing: colour, line, text, settings, clone, lock and delete. */
-export function DrawingQuickBar({ drawing, locked, onEdit, onChange, onSettings, onClone, onDelete }: DrawingQuickBarProps) {
+/** The floating toolbar of the selected drawing: colour, line, text, settings, clone, alert, lock and delete. */
+export function DrawingQuickBar({ drawing, locked, onEdit, onChange, onSettings, onClone, onAlert, onDelete }: DrawingQuickBarProps) {
   const style = styleOf(drawing);
   const fixed = locked || drawing.locked === true;
   const restyle = (change: Partial<DrawingStyle>) => onChange?.({ ...drawing, style: { ...drawing.style, ...change } });
@@ -64,6 +67,13 @@ export function DrawingQuickBar({ drawing, locked, onEdit, onChange, onSettings,
         <Tip label="Clone">
           <button type="button" data-testid="drawing-clone" aria-label="Clone drawing" className={BUTTON} onClick={onClone}>
             <Copy className="size-4 phone:size-5" strokeWidth={1.6} />
+          </button>
+        </Tip>
+      )}
+      {onAlert !== undefined && linesOfDrawing(drawing).length > 0 && (
+        <Tip label="Add an alert">
+          <button type="button" data-testid="drawing-alert" aria-label="Add an alert on this drawing" className={BUTTON} onClick={onAlert}>
+            <Bell className="size-4 phone:size-5" strokeWidth={1.6} />
           </button>
         </Tip>
       )}

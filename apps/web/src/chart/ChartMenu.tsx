@@ -23,7 +23,9 @@ import {
   Trash2,
 } from 'lucide-react';
 
+import { linesOfDrawing } from '../drawings/levels.ts';
 import { DRAWING_LABELS, NEEDS_TEXT, type Drawing } from '../drawings/model.ts';
+import { entryTypeAt, type Side } from '../trade/orders.ts';
 import { MenuCheckboxItem, MenuItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuShortcut, PointerMenu } from '../ui/primitives.tsx';
 import type { PaneMenu } from './handle.ts';
 import type { ChartSettings } from './settings.ts';
@@ -37,7 +39,7 @@ export type ChartCommand =
   | { type: 'scale'; change: Partial<PriceScale> }
   | { type: 'settings'; change: Partial<ChartSettings> }
   | { type: 'drawing'; id: string; do: 'settings' | 'text' | 'clone' | 'copy' | 'lock' | 'hide' | 'alert' | 'delete' }
-  | { type: 'indicator'; key: string; do: 'settings' | 'source' | 'hide' | 'duplicate' | 'up' | 'down' | 'remove' }
+  | { type: 'indicator'; key: string; do: 'settings' | 'source' | 'alert' | 'hide' | 'duplicate' | 'up' | 'down' | 'remove' }
   | { type: 'price-alert'; id: string; do: 'edit' | 'pause' | 'remove' };
 
 interface ChartMenuProps {
@@ -46,6 +48,8 @@ interface ChartMenuProps {
   onCommand: (command: ChartCommand) => void;
   formatPrice: (price: number) => string;
   symbol: string;
+  /** The market's newest price: an order on one side of it waits as a limit, on the other as a stop. */
+  last: number | null;
   scale: PriceScale;
   /** Compared instruments hold the scale in percent. */
   comparing: boolean;
@@ -69,7 +73,7 @@ export function ChartMenu(p: ChartMenuProps) {
   const price = menu !== null && (menu.kind === 'chart' || menu.kind === 'price') ? menu.price : null;
   return (
     <PointerMenu at={menu} onClose={p.onClose} data-testid="chart-menu" data-kind={menu?.kind} className="min-w-60">
-      {menu?.kind === 'price' && price !== null && <AtPrice price={price} text={p.formatPrice(price)} symbol={p.symbol} run={run} />}
+      {menu?.kind === 'price' && price !== null && <AtPrice price={price} text={p.formatPrice(price)} symbol={p.symbol} last={p.last} run={run} />}
       {menu?.kind === 'chart' && (
         <>
           <MenuItem data-testid="menu-reset-view" onSelect={() => run({ type: 'reset-view' })}>
@@ -84,7 +88,7 @@ export function ChartMenu(p: ChartMenuProps) {
                 <Copy />
                 Copy price {p.formatPrice(price)}
               </MenuItem>
-              <AtPrice price={price} text={p.formatPrice(price)} symbol={p.symbol} run={run} />
+              <AtPrice price={price} text={p.formatPrice(price)} symbol={p.symbol} last={p.last} run={run} />
             </>
           )}
           <MenuSeparator />
@@ -198,7 +202,8 @@ function SettingsItem({ run }: { run: Run }) {
   );
 }
 
-function AtPrice({ price, text, symbol, run }: { price: number; text: string; symbol: string; run: Run }) {
+function AtPrice({ price, text, symbol, last, run }: { price: number; text: string; symbol: string; last: number | null; run: Run }) {
+  const kind = (side: Side) => (entryTypeAt(side, price, last) === 'LIMIT' ? 'limit' : 'stop');
   return (
     <>
       <MenuItem data-testid="menu-alert" onSelect={() => run({ type: 'alert', price })}>
@@ -208,11 +213,11 @@ function AtPrice({ price, text, symbol, run }: { price: number; text: string; sy
       </MenuItem>
       <MenuItem data-testid="menu-buy" onSelect={() => run({ type: 'buy', price })}>
         <ArrowUp className="text-up!" />
-        Buy {symbol} at {text} limit
+        Buy {symbol} at {text} {kind('BUY')}
       </MenuItem>
       <MenuItem data-testid="menu-sell" onSelect={() => run({ type: 'sell', price })}>
         <ArrowDown className="text-down!" />
-        Sell {symbol} at {text} limit
+        Sell {symbol} at {text} {kind('SELL')}
       </MenuItem>
       <MenuItem data-testid="menu-line" onSelect={() => run({ type: 'line', price })}>
         <MoveHorizontal />
@@ -231,12 +236,10 @@ function Setting({ p, name, label }: { p: ChartMenuProps; name: 'priceLine' | 'c
   );
 }
 
-/** Drawings an alert can watch: a level, or a line whose price at the newest bar is one. */
-const LEVELS = new Set<Drawing['kind']>(['hline', 'hray', 'crossline', 'price_label']);
-
 function DrawingItems({ drawing, editable, run }: { drawing: Drawing; editable: boolean; run: Run }) {
   const act = (what: Extract<ChartCommand, { type: 'drawing' }>['do']) => () => run({ type: 'drawing', id: drawing.id, do: what });
   const locked = drawing.locked === true;
+  const lines = linesOfDrawing(drawing).length;
   return (
     <>
       <MenuLabel>{DRAWING_LABELS[drawing.kind]}</MenuLabel>
@@ -250,10 +253,10 @@ function DrawingItems({ drawing, editable, run }: { drawing: Drawing; editable: 
           Edit text
         </MenuItem>
       )}
-      {LEVELS.has(drawing.kind) && (
+      {lines > 0 && (
         <MenuItem data-testid="menu-drawing-alert" onSelect={act('alert')}>
           <Bell />
-          Alert me at this price
+          {lines === 1 ? 'Alert me at this line' : 'Alert me at one of its lines'}
         </MenuItem>
       )}
       <MenuSeparator />
@@ -299,6 +302,10 @@ function IndicatorItems({ id, indicator, run }: { id: string; indicator: NonNull
           Source code
         </MenuItem>
       )}
+      <MenuItem data-testid="menu-indicator-alert" onSelect={act('alert')}>
+        <Bell />
+        Alert me on this indicator
+      </MenuItem>
       <MenuItem data-testid="menu-indicator-hide" onSelect={act('hide')}>
         {indicator.hidden ? <Eye /> : <EyeOff />}
         {indicator.hidden ? 'Show' : 'Hide'}

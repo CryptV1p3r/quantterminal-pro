@@ -60,6 +60,8 @@ const LABEL_BOX = alpha(PALETTE.panel, 0.88);
 /** Shades of Fibonacci and fan levels, in order. */
 const LEVEL_COLORS = [PALETTE.muted, '#f23645', '#f7a02b', '#b9c95a', '#22ab94', '#4dc4c9', '#5ab0f2', '#8b9cf5', '#b388eb', '#f08ab4'] as const;
 const levelColor = (i: number): string => LEVEL_COLORS[i % LEVEL_COLORS.length] ?? PALETTE.muted;
+/** The lines of a Gann fan: price for time against the line through the second point. */
+export const GANN_SHARES: readonly (readonly [number, string])[] = [[8, '8/1'], [4, '4/1'], [3, '3/1'], [2, '2/1'], [1, '1/1'], [1 / 2, '1/2'], [1 / 3, '1/3'], [1 / 4, '1/4'], [1 / 8, '1/8']];
 const sign = (x: number) => (x > 0 ? '+' : x < 0 ? '−' : '');
 
 /** The line through `a` and `b`, carried on past either end as far as any screen reaches. */
@@ -119,7 +121,7 @@ export function anchoredVwap(bars: readonly NormalizedBar[], from: number): { va
 
 /** Results that depend only on the bars and the anchors, kept while the bars stay the same. */
 const memo = new WeakMap<readonly NormalizedBar[], Map<string, unknown>>();
-function once<T>(bars: readonly NormalizedBar[], key: string, make: () => T): T {
+export function once<T>(bars: readonly NormalizedBar[], key: string, make: () => T): T {
   let known = memo.get(bars);
   if (known === undefined) {
     known = new Map();
@@ -130,7 +132,7 @@ function once<T>(bars: readonly NormalizedBar[], key: string, make: () => T): T 
 }
 
 /** Bars from the one holding `a` to the one holding `b`, in time order. */
-function barSpan(times: readonly number[], a: number, b: number): [number, number] {
+export function barSpan(times: readonly number[], a: number, b: number): [number, number] {
   const at = (t: number) => {
     let lo = 0;
     let hi = times.length;
@@ -255,7 +257,7 @@ class Builder {
       case 'fib_fan':
         return this.fan(a, b, ratiosOf(drawing).map((r) => [r, String(r)]));
       case 'gann_fan':
-        return this.fan(a, b, [[8, '8/1'], [4, '4/1'], [3, '3/1'], [2, '2/1'], [1, '1/1'], [1 / 2, '1/2'], [1 / 3, '1/3'], [1 / 4, '1/4'], [1 / 8, '1/8']]);
+        return this.fan(a, b, GANN_SHARES);
       case 'fib_time':
         return this.verticals(a, [0, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89].map((n) => [a.x + (b.x - a.x) * n, String(n)]), b);
       case 'cyclic': {

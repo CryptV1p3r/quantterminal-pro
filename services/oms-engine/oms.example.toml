@@ -14,7 +14,8 @@ vault_key_file = "~/.quantterminal/oms-vault.key"
 
 [venues.paper]
 kind = "paper"
-taker_fee = 0.0005
+live = true                           # fill at live Binance and Hyperliquid prices
+taker_fee = 0.0005                    # state: <database directory>/paper.state.json
 instruments = { "BTC-USDT" = { tick_size = 0.1, lot_size = 0.001, min_qty = 0.001 } }
 
 [venues.hyperliquid]

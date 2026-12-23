@@ -14,8 +14,11 @@ import { BellRing, BookOpen } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ChangeEvent, type ReactNode } from 'react';
 
 import { PriceAlertList } from './alerts/PriceAlerts.tsx';
-import { alertIdOf, alertText, dragged, levelsOf } from './alerts/priceAlerts.ts';
-import { formatFor, useAlertWatch, usePriceAlerts } from './alerts/usePriceAlerts.ts';
+import { alertIdOf, alertText, dragged, levelsOf, barsFor } from './alerts/priceAlerts.ts';
+import { drawingOptions, indicatorOptions, type AlertOptions } from './alerts/options.ts';
+import { useAlertWatch, type AlertWorld } from './alerts/useAlertWatch.ts';
+import { formatFor, usePriceAlerts } from './alerts/usePriceAlerts.ts';
+import { drawnLines } from './alerts/values.ts';
 import { ChartPane, type ChartAlert, type ChartMarker, type ChartPriceLine, type CompareSeries, type NewDrawing, type RangeRequest } from './chart/ChartPane.tsx';
 import type { LegendStatus } from './chart/ChartLegend.tsx';
 import { ChartMenu } from './chart/ChartMenu.tsx';
@@ -110,7 +113,10 @@ import { SocialPanel } from './social/SocialPanel.tsx';
 import { EMPTY_ACTION, EmptyState as PanelEmpty } from './ui/EmptyState.tsx';
 import { MarketplacePanel } from './marketplace/MarketplacePanel.tsx';
 import { StrategyTester } from './tester/StrategyTester.tsx';
+import { entryTypeAt, tradesOn, type EntryType, type OrderLine, type Side } from './trade/orders.ts';
+import { OrderQuestionDialog } from './trade/OrderQuestionDialog.tsx';
 import { TradePanel, type TicketDraft } from './trade/TradePanel.tsx';
+import { useOrders } from './trade/useOrders.ts';
 import { cn } from './ui/cn.ts';
 import { onPhone } from './ui/phone.ts';
 import { TooltipProvider } from './ui/primitives.tsx';
@@ -191,6 +197,7 @@ const noStored = () => NO_STORED;
 const neverChanges = () => () => undefined;
 const NO_COMPARE: readonly CompareSeries[] = [];
 const NO_ALERTS: readonly ChartAlert[] = [];
+const NO_ORDERS: readonly OrderLine[] = [];
 const NO_BARS: readonly NormalizedBar[] = [];
 const NO_DRAWINGS: readonly Drawing[] = [];
 const NO_STRINGS: readonly string[] = [];
@@ -322,6 +329,7 @@ export function App() {
   const hover = useMemo(createHoverStore, []);
   // The one OMS sign-in every server-backed panel shares (the top bar's OMS menu).
   const omsSession = useOmsSession();
+  const orders = useOrders(omsSession, notice);
   const [omsMenuOpen, setOmsMenuOpen] = useState(false);
   const alertTracker = useRef(new AlertTracker());
   // Phones have a layout of their own around the same charts and panels.
@@ -463,8 +471,8 @@ export function App() {
   const showBook = tapeMarket !== null && (showing('orderflow') || showing('book'));
   // Only the order flow panel's footprint looks back at saved books.
   const recordBook = tapeMarket !== null && showing('orderflow');
-  // Markets with an active price alert stream too, on screen or not.
-  const alertMarkets = useMemo(() => [...new Set(priceAlerts.alerts.filter((a) => a.active).map((a) => a.instrument))].sort().join('\n'), [priceAlerts.alerts]);
+  // Markets with an active alert stream too, on screen or not, in the interval it reads.
+  const alertSeries = useMemo(() => [...new Set(priceAlerts.alerts.filter((a) => a.active).map((a) => `${a.instrument} ${barsFor(a) ?? ''}`))].sort().join('\n'), [priceAlerts.alerts]);
   const liveWants = useMemo((): LiveWant[] => {
     if (!liveSettings.enabled) return [];
     const byMarket = new Map<string, { venue: LiveVenue; symbol: string; timeframes: Set<string>; book: boolean }>();
@@ -479,12 +487,18 @@ export function App() {
       if (showBook && id === tapeMarket) entry.book = true;
       byMarket.set(id, entry);
     }
-    for (const id of alertMarkets === '' ? [] : alertMarkets.split('\n')) {
+    for (const line of alertSeries === '' ? [] : alertSeries.split('\n')) {
+      const [id = '', timeframe = ''] = line.split(' ');
       const m = liveMarketOf(id);
-      if (m !== null && !byMarket.has(id)) byMarket.set(id, { ...m, timeframes: new Set(['1m']), book: false });
+      if (m === null) continue;
+      const tf = timeframe === '' ? null : streamInterval(m.venue, timeframe);
+      const entry = byMarket.get(id);
+      if (entry !== undefined) {
+        if (tf !== null) entry.timeframes.add(tf);
+      } else byMarket.set(id, { ...m, timeframes: new Set([tf ?? '1m']), book: false });
     }
     return [...byMarket.values()].map((e) => ({ venue: e.venue, symbol: e.symbol, timeframes: [...e.timeframes].sort(), book: e.book }));
-  }, [liveSettings.enabled, liveSettings.timeframe, shownPanes, tapeMarket, showBook, alertMarkets]);
+  }, [liveSettings.enabled, liveSettings.timeframe, shownPanes, tapeMarket, showBook, alertSeries]);
   const liveLake = lakeState.status === 'ready' ? lakeState.lake : null;
   const onLiveBarsSaved = useCallback(() => {
     if (liveLake === null) return;
@@ -549,10 +563,14 @@ export function App() {
       want(pane.instrument, pane.timeframe);
       for (const other of pane.compare) want(other, pane.timeframe !== null && seriesCatalog.has(other, pane.timeframe) ? pane.timeframe : null);
     }
+    for (const line of alertSeries === '' ? [] : alertSeries.split('\n')) {
+      const [instrument = '', timeframe = ''] = line.split(' ');
+      if (timeframe !== '') want(instrument, timeframe);
+    }
     if (showing('watchlist') || showing('seasonals')) want(activePane?.instrument ?? null, '1d');
     if (showing('risk')) for (const instrument of riskInstruments) want(instrument, '1d');
     return [...keys].sort();
-  }, [seriesCatalog, panes, activePane?.instrument, liveWants, rightPanel, page, riskInstruments, mobile, phone.page]);
+  }, [seriesCatalog, panes, activePane?.instrument, liveWants, alertSeries, rightPanel, page, riskInstruments, mobile, phone.page]);
   const wantedKey = JSON.stringify(wantedSeries);
   useEffect(() => stored?.want(JSON.parse(wantedKey) as string[]), [stored, wantedKey]);
   const activeStored = seriesCatalog.stored(activePane?.instrument ?? null, activePane?.timeframe ?? null);
@@ -1041,13 +1059,15 @@ export function App() {
 
   const bestOf = useCallback((instrument: string | null) => (feed.tape !== null && instrument !== null && feed.tape.market === instrument ? feed.tape.best : null), [feed.tape]);
   const openTicket = useCallback(
-    (side: 'BUY' | 'SELL', price: number | null) => {
-      setTicketDraft((d) => ({ seq: (d?.seq ?? 0) + 1, side, price }));
+    (side: Side, price: number | null, type: EntryType = 'MARKET') => {
+      setTicketDraft((d) => ({ seq: (d?.seq ?? 0) + 1, side, price, type }));
       openDock('trade');
     },
     [openDock],
   );
-  const charts = useChartCommands({ workspace, dispatch, shown, indicators: indicatorLists, timeZone, alerts: priceAlerts, canEdit, createDrawing, openTicket, openPanel: setRightPanel, openScript: showScript, notice });
+  const marketPrice = active?.bars.at(-1)?.close ?? null;
+  const openWaitingTicket = (side: Side, price: number) => openTicket(side, price, entryTypeAt(side, price, marketPrice));
+  const charts = useChartCommands({ workspace, dispatch, shown, indicators: indicatorLists, timeZone, alerts: priceAlerts, canEdit, createDrawing, openTicket: openWaitingTicket, openPanel: setRightPanel, openScript: showScript, notice });
   const { dialog, setDialog, menu } = charts;
 
   // Named layouts.
@@ -1115,14 +1135,54 @@ export function App() {
   useBackButton(over.length, () => over.at(-1)?.());
 
   // Price alerts, watched while the page is open.
-  useAlertWatch(priceAlerts, quoteSource, (alert, text) => setAlertToast({ text, panel: 'alerts', key: `${alert.id}:${alert.fires}` }));
+  const alertWorld = useMemo<AlertWorld>(
+    () => ({
+      barsOf: (instrument, timeframe) => seriesCatalog.resolve(instrument, timeframe)?.bars ?? null,
+      drawings: workspace.drawings,
+      drawingsLoaded: offline.loaded,
+      scripts: scripts.byId,
+      coreReady,
+    }),
+    [seriesCatalog, workspace.drawings, offline.loaded, scripts.byId, coreReady],
+  );
+  useAlertWatch(priceAlerts, quoteSource, alertWorld, (alert, text) => setAlertToast({ text, panel: 'alerts', key: `${alert.id}:${alert.fires}` }));
   const alertLines = useMemo(
     () =>
       panes.map((pane): readonly ChartAlert[] => {
         const own = priceAlerts.alerts.filter((a) => a.active && a.instrument === pane.instrument);
-        return own.length === 0 ? NO_ALERTS : own.flatMap(levelsOf);
+        if (own.length === 0) return NO_ALERTS;
+        const drawing = (id: string) => workspace.drawings.find((d) => d.id === id) ?? null;
+        const followed = own.flatMap((a) => {
+          const timeframe = barsFor(a);
+          const bars = timeframe === null ? null : (seriesCatalog.resolve(a.instrument, timeframe)?.bars ?? null);
+          return bars === null ? [] : drawnLines(a, bars, { drawing, outputs: () => null }).map((line) => ({ ...line, follows: true }));
+        });
+        return [...own.flatMap(levelsOf), ...followed];
       }),
-    [panes, priceAlerts.alerts],
+    [panes, priceAlerts.alerts, workspace.drawings, seriesCatalog],
+  );
+  /** What an alert on `instrument` can compare: the active chart's indicators, and the drawings on that market. */
+  const alertOptions = (instrument: string): AlertOptions => {
+    const own = instrument === activeInstrument;
+    const timeframe = own ? (active?.bars[0]?.timeframe ?? activePane?.timeframe ?? null) : null;
+    const market = liveMarketOf(instrument);
+    const offered = own ? toolbarTimeframes.map((t) => t.tf) : [...new Set([...seriesCatalog.timeframes(instrument), ...(market === null ? [] : liveIntervals(market.venue))])].sort(byDuration);
+    const drawings = workspace.drawings.filter((d) => d.instrument === instrument && d.hidden !== true);
+    return {
+      indicators: indicatorOptions(activeIndicators.indicators),
+      ...drawingOptions(drawings, own && activePane?.scale.mode === 'log', own ? (active?.bars ?? null) : null, charts.formatPrice),
+      timeframe,
+      intervals: offered,
+      otherBars: own && activePane !== undefined && (activePane.chartType === 'heikin_ashi' || isPriceDriven(activePane.chartType)),
+    };
+  };
+  const orderLines = useMemo(
+    () =>
+      panes.map((pane): readonly OrderLine[] => {
+        const own = orders.lines.filter((line) => tradesOn(line, pane.instrument));
+        return own.length === 0 ? NO_ORDERS : own;
+      }),
+    [panes, orders.lines],
   );
   const moveAlert = (line: string, price: number) => {
     const alert = priceAlerts.alerts.find((a) => a.id === alertIdOf(line));
@@ -1384,6 +1444,7 @@ export function App() {
         return (
           <>
             <PriceAlertList
+              world={alertWorld}
               book={priceAlerts}
               timeZone={timeZone}
               current={activeInstrument === null || active === undefined ? null : { instrument: activeInstrument, price: Number((active.bars.at(-1)?.close ?? 0).toFixed(charts.decimals)) }}
@@ -1455,7 +1516,7 @@ export function App() {
           <AgentPanel lake={openedLake} coreReady={core.status === 'ready'} context={chartContext} paneId={activePane?.id ?? null} paneKey={active?.key ?? null} onTrades={onTesterTrades} />
         );
       case 'trade':
-        return <TradePanel instrument={activeInstrument} lastPrice={active?.bars.at(-1)?.close ?? null} draft={ticketDraft} />;
+        return <TradePanel instrument={activeInstrument} lastPrice={marketPrice} draft={ticketDraft} orders={orders} />;
     }
   };
 
@@ -1508,6 +1569,11 @@ export function App() {
               {...(drawn.step === null ? {} : { boxSize: drawn.step })}
               alerts={replaying === null ? (alertLines[i] ?? NO_ALERTS) : NO_ALERTS}
               onAlertMove={moveAlert}
+              orders={replaying === null ? (orderLines[i] ?? NO_ORDERS) : NO_ORDERS}
+              ordersBusy={orders.busy}
+              marketPrice={lastClose}
+              onOrderMove={orders.move}
+              onOrderClose={orders.close}
               onMenu={(at) => charts.setMenu(at)}
               onHandle={charts.onHandle}
               onAutoScale={(on) => charts.onAutoScale(pane.id, on)}
@@ -1555,7 +1621,7 @@ export function App() {
               }}
               legendExtra={
                 isActive && replaying === null && !mobile ? (
-                  <QuickOrder best={bestOf(pane.instrument)} last={lastClose} onOrder={openTicket} />
+                  <QuickOrder best={bestOf(pane.instrument)} last={lastClose} onOrder={(side, price) => openTicket(side, price)} />
                 ) : undefined
               }
               onIndicator={(key, action) => charts.indicatorAction(i, key, action)}
@@ -1565,6 +1631,7 @@ export function App() {
               }}
               onDrawingDelete={(id) => charts.drawingAction(id, 'delete')}
               onDrawingClone={(drawing) => charts.drawingAction(drawing.id, 'clone')}
+              onDrawingAlert={(drawing) => charts.drawingAction(drawing.id, 'alert')}
               onToolCancel={mobile ? () => dispatch({ type: 'tool', tool: null }) : undefined}
             />
           );
@@ -2072,6 +2139,7 @@ export function App() {
           }}
           onLayoutName={saveLayoutAs}
           onNewLayout={newLayout}
+          alertOptions={alertOptions}
           onAlert={(id, alert) => (id === null ? priceAlerts.add(alert) : priceAlerts.update(id, { ...alert, active: true, firedAt: null, firedPrice: null, fires: 0 }))}
         />
         <ChartMenu
@@ -2080,6 +2148,7 @@ export function App() {
           onCommand={charts.run}
           formatPrice={charts.formatPrice}
           symbol={activeInstrument?.split('@')[0] ?? ''}
+          last={marketPrice}
           scale={activePane?.scale ?? NORMAL_SCALE}
           comparing={(activePane?.compare.length ?? 0) > 0}
           autoScale={charts.autoScale}
@@ -2092,6 +2161,7 @@ export function App() {
           indicators={activePane?.indicators.length ?? 0}
           canPaste={charts.canPaste}
         />
+        <OrderQuestionDialog question={orders.question} onAnswer={orders.answer} />
         {paletteOpen && <CommandPalette commands={commands} onClose={() => setPaletteOpen(false)} />}
       </TooltipProvider>
     </QuoteContext>

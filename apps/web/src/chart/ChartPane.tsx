@@ -47,6 +47,7 @@ import { ChartLegend, type LegendAction, type LegendHandle, type LegendInfo, typ
 import { DrawingQuickBar } from './DrawingQuickBar.tsx';
 import type { ChartHandle, PaneMenu } from './handle.ts';
 import { DisplaySeries, barStyle, candleColors, usesCandles } from './mainSeries.ts';
+import { OrderLayer, type OrderLayerHandle } from './OrderLayer.tsx';
 import { offsetAfterResize } from './resize.ts';
 import { SCALE_FONT_PX, ScaleLabels, countdownText } from './scaleLabels.ts';
 import { TouchAim, type AimTarget, type Aimed } from './TouchAim.tsx';
@@ -64,6 +65,7 @@ import { breakAtGaps, changedFrom, toLineData, type DrawnLine } from '../indicat
 import { EMPTY_SCENE, type OverlayLine, type SessionScene } from '../sessions/model.ts';
 import { SessionLayer } from '../sessions/primitive.ts';
 import type { LiveTap } from '../live/store.ts';
+import type { OrderLine } from '../trade/orders.ts';
 import { indexAtOrBefore, type SyncHub } from '../workspace/sync.ts';
 import { priceDecimals, toCandles, toChartTime, toVolume } from './adapters.ts';
 import { groupedPriceFormat, priceFormatter } from './priceFormat.ts';
@@ -134,6 +136,8 @@ export interface ChartPriceLine {
 export interface ChartAlert {
   id: string;
   price: number;
+  /** It watches a drawing: only a label on the price scale says where that is now. */
+  follows?: boolean;
 }
 
 /** A new drawing, before the workspace gives it an id and owner. */
@@ -150,6 +154,15 @@ interface ChartPaneProps {
   priceLines?: readonly ChartPriceLine[];
   alerts?: readonly ChartAlert[];
   onAlertMove?: (id: string, price: number) => void;
+  /** Orders and positions on this chart's market. */
+  orders?: readonly OrderLine[];
+  /** Lines of `orders` with a change under way. */
+  ordersBusy?: ReadonlySet<string>;
+  /** The market's newest price, which a chart of Heikin Ashi bars or bricks does not show. */
+  marketPrice?: number | null;
+  /** An order was dragged to `price` with the market at `last`. */
+  onOrderMove?: (line: OrderLine, price: number, last: number | null) => void;
+  onOrderClose?: (line: OrderLine) => void;
   drawings?: readonly Drawing[];
   /** Session shading, session profiles and initial balance ranges. */
   sessionScene?: SessionScene;
@@ -207,6 +220,7 @@ interface ChartPaneProps {
   onToolDone?: () => void;
   onDrawingDelete?: (id: string) => void;
   onDrawingClone?: (drawing: Drawing) => void;
+  onDrawingAlert?: (drawing: Drawing) => void;
   /** Set in the phone layout: tools aim with a crosshair a finger pushes, holding opens menus, and this puts the tool down. */
   onToolCancel?: (() => void) | undefined;
 }
@@ -266,6 +280,8 @@ const NO_INDICATORS: readonly ChartIndicator[] = [];
 const NO_MARKERS: readonly ChartMarker[] = [];
 const NO_PRICE_LINES: readonly ChartPriceLine[] = [];
 const NO_ALERTS: readonly ChartAlert[] = [];
+const NO_ORDERS: readonly OrderLine[] = [];
+const NONE_BUSY: ReadonlySet<string> = new Set();
 const NO_DRAWINGS: readonly Drawing[] = [];
 const NO_LINES: readonly OverlayLine[] = [];
 const NO_COMPARE: readonly CompareSeries[] = [];
@@ -341,6 +357,11 @@ export function ChartPane({
   priceLines = NO_PRICE_LINES,
   alerts = NO_ALERTS,
   onAlertMove,
+  orders = NO_ORDERS,
+  ordersBusy = NONE_BUSY,
+  marketPrice = null,
+  onOrderMove,
+  onOrderClose,
   drawings = NO_DRAWINGS,
   sessionScene = EMPTY_SCENE,
   overlayLines = NO_LINES,
@@ -381,6 +402,7 @@ export function ChartPane({
   onToolDone,
   onDrawingDelete,
   onDrawingClone,
+  onDrawingAlert,
   onToolCancel,
 }: ChartPaneProps) {
   const wrapperRef = useRef<HTMLDivElement>(null);
@@ -392,6 +414,9 @@ export function ChartPane({
   const priceLinesRef = useRef<IPriceLine[]>([]);
   const alertLinesRef = useRef(new Map<string, IPriceLine>());
   const draggingAlertRef = useRef<DraggingAlert | null>(null);
+  const ordersRef = useRef<OrderLayerHandle>(null);
+  /** The chart and its main series, for the layers that are components of their own. */
+  const [canvas, setCanvas] = useState<Pick<ChartHandles, 'chart' | 'candles'> | null>(null);
   const shownRef = useRef<{ key: string; bars: readonly NormalizedBar[] }>({ key: '\u0000', bars: [] });
   /** `ts_open` of the newest candle the series holds (React data or live ticks). */
   const lastTimeRef = useRef<number | null>(null);
@@ -436,7 +461,7 @@ export function ChartPane({
   const now = { bars, times, index, instrument, paneId, hub, drawings, selectedDrawing, tool, decimals, pickMode, picksReplay: onReplayPick !== null, chartType, drawingPrefs, alerts, indicators, formats, liveOn, liveTap, liveKey, stepMs, settings, scale, timeZone, phone };
   const live = useRef(now);
   live.current = now;
-  const handlers = { onActivate, onAlertMove, onDrawingCreate, onDrawingChange, onDrawingSelect, onDrawingOpen, onPick, onReplayPick, onPinSelect, onNeedOlder, onToolDone, onMenu, onAutoScale, onHover, onIndicator };
+  const handlers = { onActivate, onAlertMove, onOrderMove, onOrderClose, onDrawingCreate, onDrawingChange, onDrawingSelect, onDrawingOpen, onPick, onReplayPick, onPinSelect, onNeedOlder, onToolDone, onMenu, onAutoScale, onHover, onIndicator };
   const callbacks = useRef(handlers);
   callbacks.current = handlers;
 
@@ -658,6 +683,7 @@ export function ChartPane({
       labels,
       watermark: createTextWatermark(main, { visible: false }),
     };
+    setCanvas({ chart, candles });
 
     /** What a script says about the place under the pointer, beside it. */
     const showTip = (point: Point | null, pane: number) => {
@@ -1149,7 +1175,7 @@ export function ChartPane({
     }
     for (const alert of alerts) {
       const line = lines.get(alert.id);
-      if (line === undefined) lines.set(alert.id, handles.candles.createPriceLine({ price: alert.price, color: PALETTE.mark, title: 'Alert', lineWidth: 1, lineStyle: LineStyle.LargeDashed, axisLabelVisible: true }));
+      if (line === undefined) lines.set(alert.id, handles.candles.createPriceLine({ price: alert.price, color: PALETTE.mark, title: 'Alert', lineWidth: 1, lineStyle: LineStyle.LargeDashed, lineVisible: alert.follows !== true, axisLabelVisible: true }));
       else line.applyOptions({ price: alert.price });
     }
     if (wrapperRef.current !== null) wrapperRef.current.dataset.alerts = String(alerts.length);
@@ -1213,6 +1239,7 @@ export function ChartPane({
     const { candles } = handlesRef.current ?? {};
     let [best, distance]: [ChartAlert | null, number] = [null, within];
     for (const alert of live.current.alerts) {
+      if (alert.follows === true) continue;
       const y = candles?.priceToCoordinate(alert.price) ?? null;
       if (y !== null && Math.abs(y - p.y) <= distance) [best, distance] = [alert, Math.abs(y - p.y)];
     }
@@ -1496,6 +1523,13 @@ export function ChartPane({
     const hit = prefs.hidden ? null : handles.drawings.hit(p);
     const drawing = hit === null ? undefined : live.current.drawings.find((d) => d.id === hit.id);
     if (hit === null || drawing === undefined) {
+      const order = ordersRef.current?.at(p.y, ALERT_PX) ?? null;
+      if (order !== null) {
+        event.stopPropagation();
+        ordersRef.current?.grab(order, p.y);
+        event.currentTarget.setPointerCapture(event.pointerId);
+        return;
+      }
       const alert = alertAt(p);
       const line = alert === null ? undefined : alertLinesRef.current.get(alert.id);
       if (alert !== null && line !== undefined && callbacks.current.onAlertMove !== undefined) {
@@ -1559,6 +1593,10 @@ export function ChartPane({
       paintDrawings();
       return;
     }
+    if (ordersRef.current?.dragging() === true && p !== null) {
+      ordersRef.current.drag(p.y);
+      return;
+    }
     const alertDrag = draggingAlertRef.current;
     if (alertDrag !== null && p !== null) {
       const price = handles.candles.coordinateToPrice(p.y);
@@ -1574,7 +1612,7 @@ export function ChartPane({
       const over = hit !== null;
       const fixed = prefs.locked || (hit !== null && list.find((d) => d.id === hit.id)?.locked === true);
       const overPin = handles.collab.pinAt(p) !== null;
-      const overAlert = current === null && !over && alertAt(p) !== null;
+      const overAlert = current === null && !over && (alertAt(p) !== null || (ordersRef.current?.at(p.y, ALERT_PX) ?? null) !== null);
       container.style.cursor =
         current === 'zoom' ? 'zoom-in' : current !== null || picking ? 'crosshair' : overPin ? 'pointer' : over ? (fixed ? 'pointer' : 'move') : overAlert ? 'ns-resize' : '';
     }
@@ -1627,6 +1665,7 @@ export function ChartPane({
       return;
     }
     reportAutoScale();
+    if (ordersRef.current?.dragging() === true) return ordersRef.current.drop();
     const dragging = draggingRef.current;
     const alertDrag = draggingAlertRef.current;
     if ((dragging === null && alertDrag === null) || handles === null) return;
@@ -1846,6 +1885,7 @@ export function ChartPane({
       data-panes={paneCount}
       data-indicator-lines={indicators.reduce((n, i) => n + i.series.length, 0)}
       data-drawings={drawings.length}
+      data-orders={orders.length}
       className="@container relative h-full w-full"
     >
       <div
@@ -1858,6 +1898,7 @@ export function ChartPane({
         onPointerCancel={() => {
           endPress();
           dropDrag();
+          ordersRef.current?.cancel();
         }}
         onPointerLeave={() => {
           cutXRef.current = null;
@@ -1866,6 +1907,24 @@ export function ChartPane({
         onDoubleClick={onDoubleClick}
         onContextMenu={onContextMenu}
       />
+      {canvas !== null && orders.length > 0 && (
+        <OrderLayer
+          ref={ordersRef}
+          chart={canvas.chart}
+          series={canvas.candles}
+          gone={() => handlesRef.current === null}
+          lines={orders}
+          busy={ordersBusy}
+          decimals={decimals}
+          lastPrice={marketPrice}
+          tap={liveOn ? liveTap : null}
+          tapKey={liveOn ? liveKey : null}
+          phone={phone}
+          onMove={(line, price, last) => callbacks.current.onOrderMove?.(line, price, last)}
+          onClose={(line) => callbacks.current.onOrderClose?.(line)}
+          onActivate={() => callbacks.current.onActivate?.()}
+        />
+      )}
       <div ref={cutRef} data-testid="replay-cut" className="pointer-events-none absolute top-0 z-[1] border-l-2 border-mark bg-canvas/65" style={{ visibility: 'hidden' }}>
         <span className="tnum absolute bottom-2 left-0 rounded bg-mark px-1.5 py-0.5 text-[12.5px] whitespace-nowrap text-canvas" />
       </div>
@@ -1916,6 +1975,7 @@ export function ChartPane({
           onChange={onDrawingChange}
           onSettings={onDrawingOpen === undefined ? undefined : () => onDrawingOpen(selected)}
           onClone={onDrawingClone === undefined ? undefined : () => onDrawingClone(selected)}
+          onAlert={onDrawingAlert === undefined ? undefined : () => onDrawingAlert(selected)}
           onDelete={onDrawingDelete === undefined ? undefined : () => onDrawingDelete(selected.id)}
         />
       )}
