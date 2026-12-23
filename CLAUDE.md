@@ -127,7 +127,8 @@ fail in every language until all of them agree.
   `scripts/reference/indicator_fixtures.py` (TA-Lib call, or a naive formula in the
   definitional section), regenerate with `uv run scripts/reference/indicator_fixtures.py`, then
   `cargo test -p quant-core --test indicators`. The tests fail if a catalog id has no reference
-  case, and `verify.sh` fails if the committed fixtures differ from a fresh regeneration. Then give it a look in
+  case, and `verify.sh` fails if the committed fixtures differ from a fresh regeneration. A TA-Lib-family id also needs its
+  TA-Lib call in `tests/indicators_talib.rs`, which fails without one. Then give it a look in
   `apps/web/src/indicators/looks.ts` (short name, colours, levels); without one it is a plain line per output.
 
 ## Chart scripts (`crates/quant-core/src/script`, `apps/web/src/scripts`)
