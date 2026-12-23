@@ -69,6 +69,14 @@ uv sync && pnpm install
 bash scripts/verify.sh
 ```
 
+### Your keys stay yours
+
+The app reads exchange keys from environment variables or from private files in `~/.quantterminal`, never from the code.
+Git ignores key, token and account files, and `scripts/check_secrets.py`, the first of the gates above, fails when a file
+holds something that looks like a key, a token, a password or a wallet recovery phrase. It says where, never what.
+`uv run --no-project scripts/check_secrets.py --history` looks through every past version too. A real key that was pushed
+once is known to others: cancel it at the exchange, then make a new one.
+
 ## Charting
 
 * 133 indicators from the Rust core plus a volume profile of the bars on screen. Add the same one twice, change its

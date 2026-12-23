@@ -4,7 +4,8 @@
 #   bash scripts/verify.sh            # everything
 #   QT_SKIP_E2E=1 bash scripts/verify.sh   # skip Playwright (no Chrome available)
 #
-# Gates: rustfmt, clippy (-D warnings), cargo check --release, cargo test, wasm32 build check,
+# Gates: no keys, tokens or passwords in any file (scripts/check_secrets.py),
+# rustfmt, clippy (-D warnings), cargo check --release, cargo test, wasm32 build check,
 # sample marketplace modules (fmt, clippy, byte-identical rebuild), indicator, quant-check,
 # order flow, risk and social reference fixtures reproducible from TA-Lib / NumPy / SciPy /
 # plain Python, ruff, mypy --strict, pytest (incl. the
@@ -32,6 +33,10 @@ export RUSTFLAGS="-D warnings"
 export QT_REQUIRE_CROSS_LANGUAGE=1
 
 step() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
+
+# First, and before anything is built: a finding names the place, never the value.
+step "Secrets: no keys, tokens or passwords in the repository"
+uv run --quiet --no-project scripts/check_secrets.py
 
 step "Rust: fmt"
 cargo fmt --all --check
@@ -94,6 +99,7 @@ uv run mypy
 
 step "Python: pytest"
 uv run pytest packages/sdk-python
+uv run pytest scripts/tests
 
 # The OMS suite includes the cross-language tests against the TypeScript dYdX daemon.
 step "OMS: pytest (engine, venues, API, server, daemon integration)"

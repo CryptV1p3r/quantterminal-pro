@@ -9,14 +9,14 @@ research OS, built to surpass TradingView. Full product spec: `docs/SPEC.md`.
    `pass`, `unimplemented!()`, stubbed or mock math. If something is out of scope for the current
    phase, leave it out entirely and say so in the phase notes below.
 2. **Falsifiable verification gates.** Nothing is "done" until `bash scripts/verify.sh` passes:
-   rustfmt, `cargo clippy -D warnings`, `cargo check --release`, `cargo test`, wasm32 check,
+   the check for secrets, rustfmt, `cargo clippy -D warnings`, `cargo check --release`, `cargo test`, wasm32 check,
    ruff, `mypy --strict`, `pytest`, `tsc --noEmit`, vitest, vite build, Playwright E2E.
    When a gate fails, re-run only the failing gate while fixing, then the full script once.
 3. **Security.** Never store or log master wallet private keys. DEX execution uses delegated
    keys only: Hyperliquid agent keys approved by an EIP-712 signature; on dYdX v4 (no EIP-712
    trading) permissioned trading keys, i.e. an authenticator limited to placing and cancelling
    orders on one subaccount. Secrets come from env vars or mode-600 files, never config files.
-   Never commit `.env`, keys, or account data.
+   Never commit `.env`, keys, or account data. `scripts/check_secrets.py` refuses what looks like one.
 4. **Phase order is strict:** 1 Monorepo, primitives, DuckDB/Parquet, Rust/WASM core, Export/SDK →
    2 Server-side OCO/OTO OMS and connectors → 3 1–16 chart parity and 6 quant checks →
    4 Order flow/footprint, custom sessions, NL screener → 5 Agentic chart-to-backtest and risk
@@ -156,6 +156,7 @@ fail in every language until all of them agree.
 
 ```bash
 bash scripts/verify.sh                       # all gates (QT_SKIP_E2E=1 to skip Playwright)
+uv run --no-project scripts/check_secrets.py # keys, tokens, passwords in any file (--history: every version)
 cargo test -p quant-core                     # Rust
 cargo check -p quant-core --target wasm32-unknown-unknown --no-default-features --features wasm
 bash scripts/build-wasm.sh                   # release-wasm build + wasm-bindgen → packages/quant-wasm/pkg
@@ -208,6 +209,10 @@ y-indexeddb 9.0, pycrdt 0.14 (server), vite-plugin-pwa 2.0 + workbox 7.4, CodeMi
 
 ## Gotchas learned
 
+* The check for secrets (`scripts/check_secrets.py`) prints the place and the kind, never the value, because CI logs are public with the
+  repository. Made-up values in tests say `test`, `example` or `0123456789`; a published example key goes into its `PUBLIC` list by hash.
+  Its own tests put their keys together when they run: written out, GitHub's push protection would refuse them. `.gitignore` and
+  `SECRET_FILES` name the same files (tested), so give a new kind of key file to both.
 * DuckDB 2.0 Python: use `con.sql(q, params=...).to_arrow_table()` (`fetch_arrow_table` is gone
   on connections), and drain results with `fetchall()`; a half-fetched result blocks the
   connection (`ResourceInUseException`).
