@@ -111,8 +111,11 @@ fail in every language until all of them agree.
 * The 73 TA-Lib-family indicators (11 of them candlestick patterns, `cdl_*`, returning `+100`/`-100`/`0`, pinned on `candles.json`) reproduce **TA-Lib 0.8.4** exactly, quirks included: EMA and
   Wilder averages seed with the SMA of the first `n` values; MACD seeds its fast EMA on the slow
   EMA's first bar (APO/PPO do not); ADOSC seeds both EMAs with the first A/D value; ATR/RSI/ADX
-  start one bar later than Pine (first true range needs a previous close). Deliberate
-  deviation: only exact zero counts as zero (TA-Lib's `1e-8` epsilon breaks micro-priced coins).
+  start one bar later than Pine (first true range needs a previous close). `tests/indicators_talib.rs` compares each with
+  the `ta-lib` crate itself (a dev-dependency, by TA-Lib's maintainer) at periods 2 to 40 and on random, micro-priced and flat series.
+* Never compare averages of prices with `==`, `<` or `>`: two sums of the same prices differ in the last bit, which made MFI and
+  Klinger count a still price as a move on 5 to 7 % of 1m candles. `kernels::same` is TA-Lib's band (`1e-14` of the values). Without
+  any movement RSI and IMI are the neutral 50, in the screener's SQL and in `ta.rsi` too.
 * The 60 TradingView built-ins TA-Lib lacks follow the formulas in their doc comments and are
   pinned by `definitional.json` (plain Python loops whose building blocks are first asserted
   equal to TA-Lib). Ichimoku spans/lagging and Alligator lines are returned **unshifted** with an

@@ -407,7 +407,7 @@ impl Gen<'_> {
                 Self::enough(
                     n + 1 + o,
                     &format!(
-                        "CASE WHEN 2 * coalesce({g}, 0) - {s} = 0 THEN 0 ELSE 100 * coalesce({g}, 0) / (2 * coalesce({g}, 0) - {s}) END"
+                        "CASE WHEN 2 * coalesce({g}, 0) - {s} = 0 THEN 50 ELSE 100 * coalesce({g}, 0) / (2 * coalesce({g}, 0) - {s}) END"
                     ),
                 )
             }

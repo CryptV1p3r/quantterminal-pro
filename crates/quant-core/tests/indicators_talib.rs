@@ -7,11 +7,9 @@
 //! the exact value is 0 (`1e-11`, scaled down to the level of an output in price units, plus
 //! `1e-13` of the price level, squared for the variance).
 //!
-//! [`differs`] lists where quant-core differs from TA-Lib 0.8.4: a flat start (RSI) or a window
-//! of body-less candles (IMI) reads 0 where TA-Lib reads its neutral 50, and where rounding
-//! leaves residue in a flat window (CCI, the stochastic of RSI, MFI's typical prices), TA-Lib
-//! reads a difference within `1e-14` of the values compared as zero, and (CORREL) a window
-//! flat to rounding as constant.
+//! Nothing is left out: on flat stretches both read RSI and IMI as the neutral 50, and both take
+//! a difference within `1e-14` of the values compared for rounding, not for a move (MFI, CCI,
+//! CORREL, the stochastics).
 
 use quant_core::indicators::registry::{self, Reference};
 use quant_core::indicators::{BarInput, beta, correl};
@@ -459,115 +457,6 @@ fn talib_ids() -> Vec<&'static str> {
     ids
 }
 
-/// How a bar is compared where quant-core's convention differs from TA-Lib's.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Differs {
-    /// quant-core's documented value, then TA-Lib's.
-    Expect(f64, f64),
-    /// TA-Lib reads a difference within its band as zero; quant-core divides it.
-    Skip,
-}
-
-/// TA-Lib's zero test: `a - b` within `1e-14` of the values compared.
-fn within_band(a: f64, b: f64) -> bool {
-    (a - b).abs() <= 1e-14 * (a.abs() + b.abs())
-}
-
-/// Per bar, where `id`'s outputs differ from TA-Lib by quant-core's convention.
-fn differs(id: &str, m: &Map<String, Value>, d: &Bars) -> Vec<Option<Differs>> {
-    let n = d.close.len();
-    let mut out = vec![None; n];
-    let window = |t: usize, len: usize| (t + 1).saturating_sub(len)..=t;
-    // RSI: no movement since the first bar reads 0 (TA-Lib 50).
-    let still = |t: usize| d.close[..=t].iter().all(|&c| c == d.close[0]);
-    let typical: Vec<f64> = (0..n)
-        .map(|i| (d.high[i] + d.low[i] + d.close[i]) / 3.0)
-        .collect();
-    match id {
-        "rsi" => {
-            for (t, o) in out.iter_mut().enumerate() {
-                if still(t) {
-                    *o = Some(Differs::Expect(0.0, 50.0));
-                }
-            }
-        }
-        // IMI: a window of body-less candles reads 0 (TA-Lib 50).
-        "imi" => {
-            let p = usize::try_from(int(m, "period")).expect("period");
-            for (t, o) in out.iter_mut().enumerate().skip(p - 1) {
-                if window(t, p).all(|i| d.open[i] == d.close[i]) {
-                    *o = Some(Differs::Expect(0.0, 50.0));
-                }
-            }
-        }
-        "cci" => {
-            let p = usize::try_from(int(m, "period")).expect("period");
-            for (t, o) in out.iter_mut().enumerate().skip(p - 1) {
-                let w = &typical[t + 1 - p..=t];
-                let avg = w.iter().sum::<f64>() / p as f64;
-                let dev = w.iter().map(|x| (x - avg).abs()).sum::<f64>() / p as f64;
-                let band = 1e-14 * avg.abs();
-                if (w[p - 1] - avg).abs() <= band || dev <= band {
-                    *o = Some(Differs::Skip);
-                }
-            }
-        }
-        "mfi" => {
-            let p = usize::try_from(int(m, "period")).expect("period");
-            for (t, o) in out.iter_mut().enumerate().skip(p) {
-                if window(t, p).any(|i| {
-                    typical[i] != typical[i - 1] && within_band(typical[i], typical[i - 1])
-                }) {
-                    *o = Some(Differs::Skip);
-                }
-            }
-        }
-        // CORREL: TA-Lib reads a window whose squared deviations are within `1e-14` of its
-        // squares about a value in the window as constant.
-        "correl" => {
-            let p = usize::try_from(int(m, "period")).expect("period");
-            let constant = |x: &[f64]| {
-                let c = x[x.len() - 1];
-                let (s, s2) = x.iter().fold((0.0, 0.0), |(s, s2), v| {
-                    (s + (v - c), s2 + (v - c) * (v - c))
-                });
-                s2 - s * s / x.len() as f64 <= 1e-14 * s2
-            };
-            for (t, o) in out.iter_mut().enumerate().skip(p - 1) {
-                if constant(&d.close[t + 1 - p..=t]) || constant(&d.benchmark[t + 1 - p..=t]) {
-                    *o = Some(Differs::Skip);
-                }
-            }
-        }
-        "stochrsi" => {
-            let k = Core::new();
-            let rp = int(m, "rsi_period");
-            let Some(rsi) = talib(n, |e, [x]| k.rsi(0, e, &d.close, rp, x)) else {
-                return out;
-            };
-            let rsi = &rsi[0];
-            let sp = usize::try_from(int(m, "stoch_period")).expect("period");
-            let ks = usize::try_from(int(m, "k_smoothing")).expect("period");
-            let dp = usize::try_from(int(m, "d_period")).expect("period");
-            let flat_k = |u: usize| {
-                let w = &rsi[window(u, sp)];
-                let hi = w.iter().copied().fold(f64::MIN, f64::max);
-                let lo = w.iter().copied().fold(f64::MAX, f64::min);
-                within_band(hi, lo)
-            };
-            for (t, o) in out.iter_mut().enumerate() {
-                let raw = window(t, ks + dp - 1);
-                let rsi_bars = window(t, ks + dp + sp - 2);
-                if raw.clone().any(flat_k) || rsi_bars.clone().any(still) {
-                    *o = Some(Differs::Skip);
-                }
-            }
-        }
-        _ => {}
-    }
-    out
-}
-
 /// What one indicator run compared.
 #[derive(Debug, Default)]
 struct Checked {
@@ -606,7 +495,6 @@ fn check(label: &str, id: &str, m: &Map<String, Value>, d: &Bars) -> Checked {
         "linearreg_angle" => (1e-12 * price).to_degrees(),
         _ => 0.0,
     };
-    let rules = differs(id, m, d);
     let mut checked = Checked::default();
     for (j, (a, b)) in mine.iter().zip(&theirs).enumerate() {
         let finite: Vec<f64> = b.iter().filter(|x| !x.is_nan()).map(|x| x.abs()).collect();
@@ -621,17 +509,11 @@ fn check(label: &str, id: &str, m: &Map<String, Value>, d: &Bars) -> Checked {
         let scale = if id == "var" { price * price } else { price };
         let floor = 1e-11 * unit + 1e-13 * scale + slope;
         for (i, (&x, &y)) in a.iter().zip(b).enumerate() {
-            let ok = match rules[i] {
-                _ if x.is_nan() || y.is_nan() => {
-                    if x.is_nan() && y.is_nan() {
-                        continue;
-                    }
-                    false
-                }
-                Some(Differs::Skip) => continue,
-                Some(Differs::Expect(v, w)) => x == v && y == w,
-                None => (x - y).abs() <= tolerance * (y.abs() + level) + floor,
-            };
+            if x.is_nan() && y.is_nan() {
+                continue;
+            }
+            // False when only one of the two is NaN.
+            let ok = (x - y).abs() <= tolerance * (y.abs() + level) + floor;
             checked.values += 1;
             checked.nonzero += usize::from(y != 0.0);
             if !ok {

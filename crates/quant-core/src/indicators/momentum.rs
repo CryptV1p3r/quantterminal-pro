@@ -2,7 +2,7 @@
 
 use super::kernels::{
     ema_alpha, ema_from, ema_seeded, max_from, mean, min_from, nan_vec, pvariance, rolling_apply,
-    rolling_extreme, sma_from, true_range_at, wma_from, zip_map,
+    rolling_extreme, same, sma_from, true_range_at, wma_from, zip_map,
 };
 use super::{MaType, Result, Signalled, check_fast_slow, check_inputs, check_period, price};
 
@@ -46,14 +46,15 @@ fn gain_loss(x: &[f64], period: usize) -> (Vec<f64>, Vec<f64>) {
 }
 
 /// Relative Strength Index (Wilder): `100 g / (g + l)` of the smoothed average gain and loss;
-/// `0` when there was no movement at all. Warm-up `period`. *TA-Lib `RSI`.*
+/// the neutral `50` when there was no movement at all. Warm-up `period`. *TA-Lib `RSI`.*
 pub fn rsi(input: &[f64], period: usize) -> Result<Vec<f64>> {
     check_period("period", period, 1)?;
     check_inputs(&[("input", input)])?;
     let (g, l) = gain_loss(input, period);
     Ok(zip_map(&g, &l, |g, l| {
-        if g + l == 0.0 {
-            0.0
+        // In a long flat stretch both only decay; below the normal doubles their ratio is noise.
+        if g + l < f64::MIN_POSITIVE {
+            50.0
         } else {
             100.0 * (g / (g + l))
         }
@@ -162,11 +163,11 @@ fn stoch_core(
     let mut raw = nan_vec(len);
     for t in 0..len {
         if !hh[t].is_nan() {
-            let diff = (hh[t] - ll[t]) / 100.0;
-            raw[t] = if diff == 0.0 {
+            // A flat RSI wobbles in its last bits, which would read as anything from 0 to 100.
+            raw[t] = if same(hh[t], ll[t]) {
                 0.0
             } else {
-                (close[t] - ll[t]) / diff
+                (close[t] - ll[t]) / ((hh[t] - ll[t]) / 100.0)
             };
         }
     }
@@ -414,7 +415,8 @@ pub fn adxr(high: &[f64], low: &[f64], close: &[f64], period: usize) -> Result<V
 }
 
 /// Commodity Channel Index on the typical price:
-/// `(tp - mean) / (0.015 * mean absolute deviation)`; `0` when the window holds one price.
+/// `(tp - mean) / (0.015 * mean absolute deviation)`; `0` when the window holds one price, up to
+/// rounding.
 /// Warm-up `period - 1`. *TA-Lib `CCI`.*
 pub fn cci(high: &[f64], low: &[f64], close: &[f64], period: usize) -> Result<Vec<f64>> {
     check_period("period", period, 1)?;
@@ -426,12 +428,13 @@ pub fn cci(high: &[f64], low: &[f64], close: &[f64], period: usize) -> Result<Ve
             return 0.0;
         }
         let avg = mean(w);
-        let dev = w.iter().map(|v| (v - avg).abs()).sum::<f64>();
+        let dev = w.iter().map(|v| (v - avg).abs()).sum::<f64>() / w.len() as f64;
         let last = w[w.len() - 1] - avg;
-        if last == 0.0 || dev == 0.0 {
+        let band = 1e-14 * avg.abs();
+        if last.abs() <= band || dev <= band {
             0.0
         } else {
-            last / (0.015 * (dev / w.len() as f64))
+            last / (0.015 * dev)
         }
     }))
 }
@@ -498,11 +501,10 @@ pub fn willr(high: &[f64], low: &[f64], close: &[f64], period: usize) -> Result<
             if hh[t].is_nan() {
                 return f64::NAN;
             }
-            let diff = (hh[t] - ll[t]) * -0.01;
-            if diff == 0.0 {
+            if same(hh[t], ll[t]) {
                 0.0
             } else {
-                (hh[t] - close[t]) / diff
+                (hh[t] - close[t]) / ((hh[t] - ll[t]) * -0.01)
             }
         })
         .collect())
@@ -659,7 +661,7 @@ pub fn imi(open: &[f64], close: &[f64], period: usize) -> Result<Vec<f64>> {
             }
         }
         *slot = if up + down == 0.0 {
-            0.0
+            50.0
         } else {
             100.0 * (up / (up + down))
         };
