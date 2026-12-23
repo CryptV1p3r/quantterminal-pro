@@ -102,7 +102,7 @@ test('reads only the saved bars that a chart or panel shows', async ({ page }) =
   await expect(page.getByTestId('lake-error')).toHaveCount(0);
 });
 
-test('panels and the phone deck read the saved bars they need', async ({ page }) => {
+test('panels and the phone read the saved bars they need', async ({ page }) => {
   test.setTimeout(60_000);
   const daily = (symbol: string, venue: string, seed: number) => walk({ symbol, venue, timeframe: '1d', stepMs: 86_400_000, count: 200, price: 100, seed, start: Date.UTC(2025, 0, 1) });
   await page.goto('/');
@@ -130,15 +130,19 @@ test('panels and the phone deck read the saved bars they need', async ({ page })
   await expect(page.getByTestId('risk-error')).toHaveCount(0);
   await expect(status).toHaveAttribute('data-loaded-bars', '920');
 
-  // On a phone the card on screen and its neighbours are read, the rest when swiped to.
+  // On a phone the market on screen is read, and another one when it is picked.
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload();
-  await expect(page.getByTestId('mobile-card')).toHaveCount(5, { timeout: LAKE_OPEN_TIMEOUT });
-  const card = (i: number) => page.getByTestId('mobile-card').nth(i);
-  await expect(card(0).getByTestId('chart-pane')).toHaveAttribute('data-bars', '200');
-  await page.getByRole('button', { name: /^Chart 5:/ }).click();
-  await expect(card(4)).toHaveAttribute('data-key', 'NVDA@nasdaq 1d');
-  await expect(card(4).getByTestId('chart-pane')).toHaveAttribute('data-bars', '200');
+  const symbol = page.getByTestId('phone-symbol');
+  const chart = page.getByTestId('chart-pane').first();
+  await expect(symbol).toHaveAttribute('data-instrument', 'ESZ6@cme', { timeout: LAKE_OPEN_TIMEOUT });
+  await expect(chart).toHaveAttribute('data-bars', '120');
+  await page.getByTestId('phone-close').click();
+  await page.getByTestId('watchlist-row').filter({ hasText: 'NVDA' }).click();
+  await expect(symbol).toHaveAttribute('data-instrument', 'NVDA@nasdaq');
+  // It has daily bars only, so the chart leaves the minutes.
+  await expect(page.getByTestId('phone-interval')).toHaveAttribute('data-timeframe', '1d');
+  await expect(chart).toHaveAttribute('data-bars', '200');
 });
 
 test('works offline: DuckDB and its extensions come from this app', async ({ context, page }) => {

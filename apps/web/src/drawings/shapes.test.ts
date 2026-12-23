@@ -161,6 +161,13 @@ describe('hit testing', () => {
     expect(hitTest([trend, level], { x: 500, y: 100 }, null)).toEqual({ id: 'hline', anchor: null });
   });
 
+  it('gives a finger the nearest of two handles it covers', () => {
+    const narrow = place(make('trendline', [at(10, 300), at(12, 300)]));
+    const finger = (x: number) => hitTest([narrow], { x, y: 100 }, 'trendline', undefined, 22);
+    expect(finger(104)?.anchor).toBe(0);
+    expect(finger(116)?.anchor).toBe(1);
+  });
+
   it('selects filled shapes from the inside, and strokes as a whole', () => {
     expect(hitTest([boxed], { x: 700, y: 250 }, null)?.id).toBe('rectangle');
     expect(hitTest([boxed], { x: 900, y: 250 }, null)).toBeNull();

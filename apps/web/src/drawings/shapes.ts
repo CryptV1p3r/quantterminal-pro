@@ -739,7 +739,12 @@ const strokes = (kind: Drawing['kind']) => kind === 'brush' || kind === 'highlig
 export function hitTest(placed: readonly PlacedDrawing[], p: Point, selectedId: string | null, measure: ShapeWorld['measure'] = (text, size) => text.length * size * 0.6, tolerance = HIT_TOLERANCE): Hit | null {
   const selected = placed.find((d) => d.drawing.id === selectedId);
   if (selected !== undefined && !strokes(selected.drawing.kind)) {
-    const anchor = selected.handles.findIndex((q) => Math.hypot(p.x - q.x, p.y - q.y) <= tolerance + 2);
+    // Two points can be closer to each other than a finger is wide: the nearest one is meant.
+    let [anchor, distance] = [-1, tolerance + 2];
+    selected.handles.forEach((q, i) => {
+      const away = Math.hypot(p.x - q.x, p.y - q.y);
+      if (away <= distance && (anchor < 0 || away < distance)) [anchor, distance] = [i, away];
+    });
     if (anchor >= 0) return { id: selected.drawing.id, anchor };
   }
   for (let i = placed.length - 1; i >= 0; i -= 1) {

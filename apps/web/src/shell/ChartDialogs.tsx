@@ -23,7 +23,7 @@ import { GoToDialog, IntervalDialog, ShortcutsDialog } from './QuickDialogs.tsx'
 export type ChartDialog =
   | { kind: 'indicator'; pane: number; key: string }
   | { kind: 'drawing'; id: string }
-  | { kind: 'chart' | 'goto' | 'shortcuts' | 'layout-name' }
+  | { kind: 'chart' | 'goto' | 'shortcuts' | 'layout-name' | 'new-layout' }
   | { kind: 'interval'; text: string }
   | { kind: 'price-alert'; draft: AlertDraft };
 
@@ -51,6 +51,7 @@ interface ChartDialogsProps {
   intervalAvailable: (tf: string) => boolean;
   onInterval: (tf: string) => void;
   onLayoutName: (name: string) => void;
+  onNewLayout: (name: string) => void;
   onAlert: (id: string | null, alert: NewAlert) => void;
 }
 
@@ -87,6 +88,8 @@ export function ChartDialogs(p: ChartDialogsProps) {
       return <IntervalDialog initial={dialog.text} available={p.intervalAvailable} onPick={p.onInterval} onClose={onClose} />;
     case 'layout-name':
       return <NameDialog title="Save layout" action="Save" initial="" taken={p.layoutNames} replaces onName={p.onLayoutName} onClose={onClose} />;
+    case 'new-layout':
+      return <NameDialog title="New layout" action="Create" initial="" taken={p.layoutNames} onName={p.onNewLayout} onClose={onClose} />;
     case 'price-alert':
       return <PriceAlertDialog draft={dialog.draft} timeZone={p.timeZone} onSave={(alert) => p.onAlert(dialog.draft.id, alert)} onClose={onClose} />;
     case 'shortcuts':

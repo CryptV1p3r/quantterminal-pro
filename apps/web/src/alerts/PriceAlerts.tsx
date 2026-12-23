@@ -3,6 +3,7 @@ import { useState } from 'react';
 
 import { PairMark } from '../coins/PairMark.tsx';
 import { cn } from '../ui/cn.ts';
+import { onPhone } from '../ui/phone.ts';
 import { localInput, zonedTime } from '../shell/zonedTime.ts';
 import { Dialog, DialogContent, Tip } from '../ui/primitives.tsx';
 import { FIELD, FieldRow, SwitchRow } from '../ui/style.tsx';
@@ -230,7 +231,7 @@ export function PriceAlertList({ book, timeZone, current, onEdit, onSelect }: Pr
           New
         </button>
       </header>
-      {book.alerts.length === 0 && <p className="pb-1 text-[13px] text-ink-muted">None yet. Right-click a chart, or use the plus beside its price scale, to be told when a price is reached.</p>}
+      {book.alerts.length === 0 && <p className="pb-1 text-[13px] text-ink-muted">None yet. {onPhone() ? 'Hold a finger on the chart, then tap the plus beside its price scale,' : 'Right-click a chart, or use the plus beside its price scale,'} to be told when a price is reached.</p>}
       <ul className="flex max-h-56 flex-col gap-1 overflow-y-auto">
         {book.alerts.map((a) => (
           <li key={a.id} data-testid="price-alert" data-active={a.active} data-fires={a.fires} className="group flex items-center gap-2 rounded-lg bg-panel-raised py-1 pr-1 pl-2.5 text-[13.5px]">

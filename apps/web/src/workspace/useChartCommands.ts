@@ -98,7 +98,7 @@ export function useChartCommands(deps: ChartCommandDeps) {
     setDialog({ kind: 'price-alert', draft: { id: null, instrument: pane.instrument, price: Number(at.toFixed(decimals)), ...(last === undefined ? {} : { last: Number(last.toFixed(decimals)) }) } });
   };
 
-  const snapshot = async (to: 'file' | 'clipboard') => {
+  const snapshot = async (to: 'file' | 'clipboard' | 'share') => {
     const picture = chart()?.screenshot() ?? null;
     const newest = bars?.at(-1);
     if (picture === null || newest === undefined || pane === undefined) return;
@@ -125,10 +125,18 @@ export function useChartCommands(deps: ChartCommandDeps) {
       }
       const stamp = new Date(now).toISOString().slice(0, 16).replace('T', '_').replace(':', '-');
       const name = `${[newest.symbol, newest.venue, newest.timeframe].map((s) => s.replace(/[^A-Za-z0-9._-]+/g, '_')).join('_')}_${stamp}.png`;
-      downloadFile(new Uint8Array(await (await compose()).arrayBuffer()), name, 'image/png');
+      const image = await compose();
+      const file = new File([image], name, { type: 'image/png' });
+      if (to === 'share' && navigator.canShare?.({ files: [file] })) {
+        await navigator.share({ files: [file], title: `${newest.symbol} ${newest.timeframe}` });
+        return;
+      }
+      downloadFile(new Uint8Array(await image.arrayBuffer()), name, 'image/png');
       notice(`Saved ${name}`);
     } catch (error) {
-      notice(`The chart image could not be ${to === 'file' ? 'saved' : 'copied'}: ${error instanceof Error ? error.message : String(error)}`);
+      // Closing the phone's share sheet without choosing anyone is not a failure.
+      if (error instanceof DOMException && error.name === 'AbortError') return;
+      notice(`The chart image could not be ${to === 'file' ? 'saved' : to === 'share' ? 'shared' : 'copied'}: ${error instanceof Error ? error.message : String(error)}`);
     }
   };
 

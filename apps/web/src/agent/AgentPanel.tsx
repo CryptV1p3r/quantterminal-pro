@@ -256,10 +256,10 @@ export function AgentPanel({ lake, coreReady, context, paneId, paneKey, onTrades
           }}
           rows={2}
           spellCheck={false}
-          className="min-w-80 flex-1 resize-y rounded-md bg-panel-raised px-2 py-1 font-mono"
+          className="min-w-80 flex-1 resize-y phone:min-w-full rounded-md bg-panel-raised px-2 py-1 font-mono"
           aria-label="Chart-to-backtest request"
         />
-        <div className="flex flex-col gap-1">
+        <div className="flex flex-col gap-1 phone:w-full phone:flex-row phone:gap-2 phone:[&>*]:grid phone:[&>*]:min-h-10 phone:[&>*]:flex-1 phone:[&>*]:place-items-center">
           <button type="button" data-testid="agent-run" className={button} disabled={lake === null || !coreReady || busy !== null} onClick={() => void go()}>
             Run pipeline
           </button>
@@ -276,7 +276,7 @@ export function AgentPanel({ lake, coreReady, context, paneId, paneKey, onTrades
             />
           </label>
         </div>
-        <div className="max-w-64 text-[13px] text-ink-muted">
+        <div className="max-w-64 text-[13px] text-ink-muted phone:max-w-none">
           {key === null
             ? 'Preparing the signing key…'
             : `Certificates are signed with this browser's Ed25519 key ${key.keyId}${key.persistent ? '' : ' (this page only)'}; the private key cannot be exported.`}
@@ -291,7 +291,7 @@ export function AgentPanel({ lake, coreReady, context, paneId, paneKey, onTrades
       )}
       {run !== null && (
         <>
-          <ol data-testid="agent-steps" className="grid grid-cols-6 gap-1">
+          <ol data-testid="agent-steps" className="grid grid-cols-6 gap-1 phone:grid-cols-2">
             {AGENT_STEPS.map((name, i) => {
               const step = run.steps.find((s) => s.name === name);
               return (

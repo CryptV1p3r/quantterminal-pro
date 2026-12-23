@@ -185,9 +185,9 @@ export function TradePanel({ instrument, lastPrice, draft }: TradePanelProps) {
   }
 
   return (
-    <div data-testid="trade-panel" className="grid h-full min-h-0 grid-cols-[minmax(300px,340px)_1fr] text-[13px]">
+    <div data-testid="trade-panel" className="grid h-full min-h-0 grid-cols-[minmax(300px,340px)_1fr] text-[13px] phone:h-auto phone:grid-cols-1">
       <form
-        className="flex min-h-0 flex-col gap-2 overflow-y-auto border-r border-panel-edge p-3"
+        className="flex min-h-0 flex-col gap-2 overflow-y-auto border-r border-panel-edge p-3 phone:gap-3 phone:border-r-0 phone:p-4"
         onSubmit={(e) => {
           e.preventDefault();
           if (problem !== null) return;
@@ -220,7 +220,7 @@ export function TradePanel({ instrument, lastPrice, draft }: TradePanelProps) {
               role="radio"
               aria-checked={side === s}
               data-testid={`trade-side-${s.toLowerCase()}`}
-              className={cn('h-7 rounded text-[13px] font-semibold', side === s ? (s === 'BUY' ? 'bg-up text-[#06120f]' : 'bg-down text-[#170707]') : 'text-ink-muted hover:text-ink')}
+              className={cn('h-7 rounded text-[13px] font-semibold phone:h-10 phone:text-[15px]', side === s ? (s === 'BUY' ? 'bg-up text-[#06120f]' : 'bg-down text-[#170707]') : 'text-ink-muted hover:text-ink')}
               onClick={() => {
                 setSide(s);
                 fillExits(s, reference);
@@ -272,7 +272,7 @@ export function TradePanel({ instrument, lastPrice, draft }: TradePanelProps) {
             type="button"
             data-testid="trade-preview"
             disabled={!connected || busy || symbol === '' || !(Number(qty) > 0)}
-            className="h-8 rounded-md bg-panel-raised px-3 text-ink hover:bg-panel-hover disabled:opacity-40"
+            className="h-8 rounded-md bg-panel-raised px-3 text-ink phone:h-11 phone:px-4 phone:text-[15px] hover:bg-panel-hover disabled:opacity-40"
             onClick={() =>
               void run(async () => {
                 const p = await omsRequest<PreviewRow>(oms, 'POST', '/v1/preview', {
@@ -295,7 +295,7 @@ export function TradePanel({ instrument, lastPrice, draft }: TradePanelProps) {
             data-testid="trade-submit"
             disabled={!connected || busy || problem !== null}
             title={!connected ? 'Connect the OMS first' : (problem ?? '')}
-            className={cn('h-8 flex-1 rounded-md font-semibold disabled:opacity-40', side === 'BUY' ? 'bg-up text-[#06120f] hover:brightness-110' : 'bg-down text-[#170707] hover:brightness-110')}
+            className={cn('h-8 flex-1 rounded-md font-semibold disabled:opacity-40 phone:h-11 phone:text-[15px]', side === 'BUY' ? 'bg-up text-[#06120f] hover:brightness-110' : 'bg-down text-[#170707] hover:brightness-110')}
           >
             {side === 'BUY' ? 'Buy' : 'Sell'} {qty} {symbol}
           </button>
@@ -328,7 +328,7 @@ export function TradePanel({ instrument, lastPrice, draft }: TradePanelProps) {
         <div className="min-h-0 flex-1 overflow-auto">
           <table data-testid="trade-brackets" className="w-full text-left text-[13px]">
             <thead className="sticky top-0 bg-panel text-[13px] text-ink-faint">
-              <tr className="[&>th]:px-3 [&>th]:py-1.5 [&>th]:font-normal">
+              <tr className="[&>th]:px-3 [&>th]:py-1.5 [&>th]:font-normal [&>th]:whitespace-nowrap">
                 <th>Symbol</th>
                 <th>Side</th>
                 <th className="text-right">Qty</th>
@@ -381,7 +381,7 @@ export function TradePanel({ instrument, lastPrice, draft }: TradePanelProps) {
           </div>
           <table data-testid="trade-positions" className="tnum w-full text-left text-[13px]">
             <thead className="text-[13px] text-ink-faint">
-              <tr className="[&>th]:px-3 [&>th]:py-1.5 [&>th]:font-normal">
+              <tr className="[&>th]:px-3 [&>th]:py-1.5 [&>th]:font-normal [&>th]:whitespace-nowrap">
                 <th>Symbol</th>
                 <th>Venue</th>
                 <th className="text-right">Net qty</th>

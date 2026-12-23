@@ -57,8 +57,7 @@ from environment variables or mode-600 files only. The dYdX daemon starts too wh
 `QT_DAEMON_TOKEN_FILE` is set.
 
 Desktop app: see [`apps/desktop`](apps/desktop/README.md) (Tauri v2, embeds the web build).
-Phones and tablets get the touch layout of the same workstation; install it from the browser
-menu to keep it offline.
+Phones and small tablets get a layout of their own, see [On your phone](#on-your-phone).
 
 Run every verification gate (Rust, WASM, Python, TypeScript, Playwright, the desktop smoke test
 and the launcher self-test):
@@ -88,6 +87,33 @@ bash scripts/verify.sh
 * Every symbol you open gets a tab, and so does every tool page. `+` opens the **New tab** page: your saved layouts
   (star the ones to keep first), a new layout, a symbol, or a tool such as the heatmaps, the screener, the calendar or
   the risk cockpit. **Show beside the chart** moves a tool from its page to the side panel.
+
+## On your phone
+
+A phone shows one chart over the whole screen, with two bars at the bottom:
+
+* **Left bar:** tap the symbol to search another one, swipe along it for the next one of the watchlist, tap the interval
+  for date ranges and intervals. Hold an interval to make it a favorite.
+* **Right bar:** the pencil has the 42 drawing tools, the arrows open the trade page, the dots open every other tool:
+  layouts, indicators, compare, alerts, replay, the tester, the heatmaps and the rest.
+* **On the chart:** one finger moves it, two fingers stretch it. Hold for the cross hair and the plus that sets an alert at
+  a price, or hold a drawing for its menu. Tap an indicator's name for its buttons.
+* **Drawing:** drag anywhere to aim, so the finger never hides the point, then tap to place it. The small bar with your
+  favorite tools can be moved, and switched off in the drawing sheet.
+* The **X** closes the chart and leads to the watchlist, with the heatmaps and the alerts one tap away. The phone's back
+  button closes whatever is on top.
+
+To try it on the computer, make the browser window narrow or add `?mobile=1` to the address.
+
+The app answers only the computer it runs on (127.0.0.1), so an Android phone reaches it through its USB cable:
+
+1. Turn on USB debugging on the phone and plug it in.
+2. Open `chrome://inspect/#devices` in Chrome on the computer and choose **Port forwarding**.
+3. Check **Enable port forwarding**, and add port `4173` with the address `localhost:4173`. Add `8710` with `localhost:8710`
+   too if you want to send paper orders from the phone.
+4. Open `http://localhost:4173` in Chrome on the phone and install it from the browser menu.
+
+Once installed it opens without the computer too, with the bars saved on the phone and live crypto prices.
 
 ## Your own indicators
 

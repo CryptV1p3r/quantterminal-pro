@@ -36,6 +36,16 @@ describe('series catalog', () => {
     expect(catalog.timeframes('BTCUSDT@binance')[0]).toBe('1m');
   });
 
+  it('names the nearest interval an instrument has bars for', () => {
+    expect(catalog.nearest('BTCUSDT@binance', '15m')).toBe('15m');
+    // Five-minute bars cannot show minutes: the next coarser interval it is.
+    expect(catalog.nearest('ETHUSDT@binance', '1m')).toBe('5m');
+    const daily = new SeriesCatalog(groupSeries(bars('BTCUSDT', '1d', 10, 86_400_000)));
+    expect(daily.nearest('BTCUSDT@binance', '1m')).toBe('1d');
+    expect(daily.nearest('BTCUSDT@binance', '1M')).toBe(daily.timeframes('BTCUSDT@binance').at(-1));
+    expect(daily.nearest('ETHUSDT@binance', '1m')).toBeNull();
+  });
+
   it('prefers native bars, otherwise resamples the coarsest series that fits, and caches', () => {
     const native = catalog.resolve('BTCUSDT@binance', '1h');
     expect(native?.resampledFrom).toBeNull();

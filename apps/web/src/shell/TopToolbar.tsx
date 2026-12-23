@@ -33,7 +33,7 @@ function unitOf(tf: string): string {
   return UNIT_GROUPS[tf.at(-1) ?? ''] ?? 'Other';
 }
 
-const BADGE_TEXT: Record<Badge, string> = {
+export const BADGE_TEXT: Record<Badge, string> = {
   off: 'Live data off',
   idle: 'This chart is not a live market',
   connecting: 'Connecting',
@@ -41,7 +41,7 @@ const BADGE_TEXT: Record<Badge, string> = {
   reconnecting: 'Reconnecting',
   offline: 'Offline',
 };
-const BADGE_DOT: Record<Badge, string> = {
+export const BADGE_DOT: Record<Badge, string> = {
   off: 'bg-ink-faint',
   idle: 'bg-ink-faint',
   connecting: 'bg-warn',

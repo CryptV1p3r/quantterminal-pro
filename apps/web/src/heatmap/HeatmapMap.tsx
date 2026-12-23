@@ -32,7 +32,8 @@ interface HeatmapMapProps {
 }
 
 const ZOOM_MS = 170;
-const CLICK_SLACK = 4;
+/** How far a press may wander and still be a click; a fingertip rolls further than a mouse. */
+const CLICK_SLACK = { mouse: 4, touch: 10 };
 const KEYS: Record<string, Direction> = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
 const calm = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -203,7 +204,7 @@ export function HeatmapMap({ ref, tiles, look, step, label, mapKey, onOpenGroup,
     const other = [...pointers.current].find(([id]) => id !== event.pointerId)?.[1];
     pointers.current.set(event.pointerId, at);
     const down = press.current;
-    if (down !== null && !down.moved && Math.hypot(at.x - down.x, at.y - down.y) > CLICK_SLACK) down.moved = true;
+    if (down !== null && !down.moved && Math.hypot(at.x - down.x, at.y - down.y) > (event.pointerType === 'mouse' ? CLICK_SLACK.mouse : CLICK_SLACK.touch)) down.moved = true;
     if (down?.moved !== true) return;
     setHover(null);
     const c = latestCamera.current;

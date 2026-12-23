@@ -112,6 +112,13 @@ export class SeriesCatalog {
     return this.sourceOf(instrument, timeframe) !== null;
   }
 
+  /** `timeframe` when `instrument` can be shown in it, otherwise the next coarser one it has, or its coarsest. */
+  nearest(instrument: string, timeframe: string): string | null {
+    if (this.has(instrument, timeframe)) return timeframe;
+    const offered = this.timeframes(instrument);
+    return offered.find((tf) => duration(tf) > duration(timeframe)) ?? offered.at(-1) ?? null;
+  }
+
   /** The lake series behind `instrument` in `timeframe`; `null` when there is none or it is not the lake's. */
   stored(instrument: string | null, timeframe: string | null): StoredSeries | null {
     const series = this.sourceOf(instrument, timeframe)?.series;

@@ -153,25 +153,25 @@ export function ScreenerPanel({ lake, coreReady, alerts, instruments, onSelect }
   const highlighted = compiled !== null && 'error' in compiled && compiled.span !== null ? splitAtSpan(query, compiled.span[0], compiled.span[1]) : null;
 
   return (
-    <div data-testid="screener-panel" className="grid h-full min-h-0 grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)] gap-3 p-3 text-xs">
-      <section className="flex min-h-0 flex-col gap-2 overflow-auto pr-1">
-        <form className="flex items-center gap-2" onSubmit={scan}>
+    <div data-testid="screener-panel" className="grid h-full min-h-0 grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)] gap-3 p-3 text-xs phone:grid-cols-1 phone:content-start phone:gap-6 phone:overflow-auto">
+      <section className="flex min-h-0 min-w-0 flex-col gap-2 overflow-auto pr-1 phone:min-h-auto phone:gap-3 phone:overflow-visible phone:pr-0">
+        <form className="flex items-center gap-2 phone:flex-wrap" onSubmit={scan}>
           <input
             data-testid="screener-query"
             aria-label="Screen in plain English"
-            className="min-w-0 flex-1 rounded-md bg-panel-raised px-2 py-1 text-sm"
+            className="min-w-0 flex-1 rounded-md bg-panel-raised px-2 py-1 text-sm phone:flex-none phone:basis-full"
             value={query}
             spellCheck={false}
             onChange={(e) => setQuery(e.target.value)}
           />
-          <select data-testid="screener-timeframe" aria-label="Bar timeframe" className="rounded-md bg-panel-raised px-1 py-1" value={timeframe} onChange={(e) => setTimeframe(e.target.value)}>
+          <select data-testid="screener-timeframe" aria-label="Bar timeframe" className="rounded-md bg-panel-raised px-1 py-1 phone:min-w-0 phone:flex-1" value={timeframe} onChange={(e) => setTimeframe(e.target.value)}>
             {TIMEFRAMES.map((tf) => (
               <option key={tf} value={tf}>
                 {tf === '' ? 'Bars: auto' : `Bars: ${tf}`}
               </option>
             ))}
           </select>
-          <select data-testid="screener-intraday" aria-label="Intraday timeframe" className="rounded-md bg-panel-raised px-1 py-1" value={intraday} onChange={(e) => setIntraday(e.target.value)}>
+          <select data-testid="screener-intraday" aria-label="Intraday timeframe" className="rounded-md bg-panel-raised px-1 py-1 phone:min-w-0 phone:flex-1" value={intraday} onChange={(e) => setIntraday(e.target.value)}>
             {TIMEFRAMES.filter((tf) => tf !== '1d').map((tf) => (
               <option key={tf} value={tf}>
                 {tf === '' ? 'Intraday: auto' : `Intraday: ${tf}`}
@@ -187,9 +187,9 @@ export function ScreenerPanel({ lake, coreReady, alerts, instruments, onSelect }
             {busy ? 'Scanning…' : 'Scan'}
           </button>
         </form>
-        <div className="flex flex-wrap gap-1">
+        <div className="no-scrollbar flex flex-wrap gap-1 phone:-mx-3 phone:flex-nowrap phone:gap-2 phone:overflow-x-auto phone:px-3">
           {EXAMPLES.map((ex) => (
-            <button key={ex} type="button" data-testid="screener-example" className="rounded-md bg-panel-raised px-1.5 py-0.5 text-ink-muted hover:bg-panel-hover" onClick={() => setQuery(ex)}>
+            <button key={ex} type="button" data-testid="screener-example" className="rounded-md bg-panel-raised px-1.5 py-0.5 text-ink-muted hover:bg-panel-hover phone:shrink-0 phone:rounded-full phone:px-4" onClick={() => setQuery(ex)}>
               {ex}
             </button>
           ))}
@@ -303,7 +303,7 @@ export function ScreenerPanel({ lake, coreReady, alerts, instruments, onSelect }
         </div>
       </section>
 
-      <section className="flex min-h-0 flex-col gap-2 overflow-auto border-l border-panel-edge pl-3">
+      <section className="flex min-h-0 min-w-0 flex-col gap-2 overflow-auto border-l border-panel-edge pl-3 phone:min-h-auto phone:gap-3 phone:overflow-visible phone:border-l-0 phone:pl-0">
         <h3 className="font-semibold text-ink">Alert on this scan</h3>
         <div className="flex flex-wrap items-center gap-2 text-ink-muted">
           <input

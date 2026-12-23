@@ -73,7 +73,7 @@ export function DrawingSettings({ drawing, timeZone, onChange, onClose }: Drawin
                 <NumberField
                   label={`Price ${i + 1}`}
                   testId={`anchor-price-${i}`}
-                  className="w-24"
+                  className="w-24 phone:w-28"
                   value={Number(anchor.price.toPrecision(12))}
                   min={-1e12}
                   max={1e12}
@@ -84,7 +84,7 @@ export function DrawingSettings({ drawing, timeZone, onChange, onClose }: Drawin
                   type="datetime-local"
                   aria-label={`Time ${i + 1}`}
                   data-testid={`anchor-time-${i}`}
-                  className={cn(FIELD, 'tnum w-44')}
+                  className={cn(FIELD, 'tnum w-44 phone:min-w-0 phone:shrink')}
                   value={localInput(anchor.time, timeZone)}
                   onChange={(e) => {
                     const time = zonedTime(e.target.value, timeZone);

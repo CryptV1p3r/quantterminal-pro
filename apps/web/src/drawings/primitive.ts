@@ -163,9 +163,14 @@ export class DrawingsPrimitive extends PluginBase {
     return all.flatMap((drawing) => (drawing.hidden === true ? [] : (placeDrawing(drawing, world) ?? [])));
   }
 
-  /** The drawing under a pixel position. */
-  hit(p: Point): Hit | null {
-    return hitTest(this.place(), p, this.scene.selected, measureText);
+  /** The drawing under a pixel position, or within `tolerance` of it. */
+  hit(p: Point, tolerance?: number): Hit | null {
+    return hitTest(this.place(), p, this.scene.selected, measureText, tolerance);
+  }
+
+  /** Where the point a hit is about is drawn. */
+  handleAt({ id, anchor }: Hit): Point | null {
+    return anchor === null ? null : (this.place().find((d) => d.drawing.id === id)?.handles[anchor] ?? null);
   }
 
   /** The box of a drawing's text, where its editor opens. */

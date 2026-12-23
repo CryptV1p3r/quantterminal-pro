@@ -54,6 +54,8 @@ interface WatchlistProps {
 /** Watched markets and the series in the lake, with last price and 24 h change; a click charts one. */
 export function Watchlist({ favorites, lake, active, onPick, onAdd, onRemove, onBrowse, canAdd }: WatchlistProps) {
   const [sort, setSort] = useState<WatchSort>('manual');
+  /** On a phone, where nothing hovers, this shows what takes a row away. */
+  const [editing, setEditing] = useState(false);
   const source = useContext(QuoteContext);
   const sorted = (list: readonly string[]) => {
     if (sort === 'manual') return list;
@@ -68,15 +70,20 @@ export function Watchlist({ favorites, lake, active, onPick, onAdd, onRemove, on
   return (
     <section data-testid="watchlist" aria-label="Watchlist" className="flex min-h-0 flex-1 flex-col">
       <header className="flex h-[50px] shrink-0 items-center gap-1 pr-2.5 pl-4">
-        <h2 className="text-[17px] font-semibold text-ink">Watchlist</h2>
+        <h2 className="text-[17px] font-semibold text-ink phone:text-[24px]">Watchlist</h2>
         <div className="flex-1" />
+        {favorites.length > 0 && (
+          <button type="button" data-testid="watchlist-edit" aria-pressed={editing} className="hidden rounded-lg px-3 text-[15px] text-ink-muted active:bg-panel-hover aria-pressed:text-ink phone:block" onClick={() => setEditing(!editing)}>
+            {editing ? 'Done' : 'Edit'}
+          </button>
+        )}
         <Tip label="Add this chart's symbol">
-          <button type="button" data-testid="watchlist-add" aria-label="Add this chart's symbol" disabled={!canAdd} className="grid size-8 place-items-center rounded-lg text-ink-muted hover:bg-panel-hover hover:text-ink disabled:opacity-35" onClick={onAdd}>
+          <button type="button" data-testid="watchlist-add" aria-label="Add this chart's symbol" disabled={!canAdd} className="grid size-8 phone:size-11 place-items-center rounded-lg text-ink-muted hover:bg-panel-hover hover:text-ink disabled:opacity-35" onClick={onAdd}>
             <Plus className="size-[21px]" strokeWidth={1.5} />
           </button>
         </Tip>
         <Tip label="Browse every market">
-          <button type="button" data-testid="live-markets" aria-label="Browse every market" className="grid size-8 place-items-center rounded-lg text-ink-muted hover:bg-panel-hover hover:text-ink" onClick={onBrowse}>
+          <button type="button" data-testid="live-markets" aria-label="Browse every market" className="grid size-8 phone:size-11 place-items-center rounded-lg text-ink-muted hover:bg-panel-hover hover:text-ink" onClick={onBrowse}>
             <LayoutList className="size-[19px]" strokeWidth={1.5} />
           </button>
         </Tip>
@@ -105,7 +112,7 @@ export function Watchlist({ favorites, lake, active, onPick, onAdd, onRemove, on
       <div role="list" className="min-h-0 flex-1 overflow-y-auto">
         {watched.length === 0 && <p className="px-4 py-3 text-[14px] text-ink-muted">Star a market, or use + to add the chart's symbol.</p>}
         {watched.map((i) => (
-          <Row key={i} instrument={i} active={i === active} onPick={onPick} onRemove={onRemove} />
+          <Row key={i} instrument={i} active={i === active} onPick={onPick} onRemove={onRemove} editing={editing} />
         ))}
         {loaded.length > 0 && <div className="border-b border-panel-edge px-4 pt-4 pb-1.5 text-[13px] text-ink-faint">Saved bars</div>}
         {loaded.map((i) => (
@@ -116,7 +123,7 @@ export function Watchlist({ favorites, lake, active, onPick, onAdd, onRemove, on
   );
 }
 
-function Row({ instrument, active, onPick, onRemove }: { instrument: string; active: boolean; onPick: (i: string) => void; onRemove?: (i: string) => void }) {
+function Row({ instrument, active, onPick, onRemove, editing = false }: { instrument: string; active: boolean; onPick: (i: string) => void; onRemove?: (i: string) => void; editing?: boolean }) {
   const quote = useQuote(instrument);
   const description = useDescription(instrument);
   const [symbol = ''] = instrument.split('@');
@@ -128,8 +135,8 @@ function Row({ instrument, active, onPick, onRemove }: { instrument: string; act
       aria-current={active}
       tabIndex={0}
       className={cn(
-        'group relative flex h-[53px] cursor-pointer items-center gap-2.5 border-b border-panel-edge pr-4 pl-3.5 outline-none hover:bg-panel-raised focus-visible:bg-panel-raised',
-        active && 'bg-panel-hover hover:bg-panel-hover',
+        'group relative flex h-[53px] phone:h-[62px] cursor-pointer items-center gap-2.5 border-b border-panel-edge pr-4 pl-3.5 outline-none hover:bg-panel-raised focus-visible:bg-panel-raised',
+        active && 'bg-panel-hover hover:bg-panel-hover phone:bg-canvas',
       )}
       onClick={() => onPick(instrument)}
       onKeyDown={(e) => {
@@ -141,7 +148,7 @@ function Row({ instrument, active, onPick, onRemove }: { instrument: string; act
         <div className="truncate text-[15.5px] font-medium text-ink">{symbol}</div>
         <div className="truncate text-[14px] text-ink-muted">{description}</div>
       </div>
-      <div className={cn('text-right leading-[21px] whitespace-nowrap', onRemove !== undefined && 'group-hover:opacity-0')}>
+      <div className={cn('text-right leading-[21px] whitespace-nowrap', onRemove !== undefined && 'group-hover:opacity-0', editing && 'opacity-0')}>
         <PriceText price={quote.price} of={instrument} className="block text-[15.5px] font-medium text-ink" />
         <div className={cn('tnum text-[14px]', toneOf(quote.changePct))}>
           {formatChange(quote.change, quote.price)} <span className="ml-1.5">{formatChangePct(quote.changePct)}</span>
@@ -152,7 +159,7 @@ function Row({ instrument, active, onPick, onRemove }: { instrument: string; act
           type="button"
           data-testid="watchlist-remove"
           aria-label={`Remove ${symbol} from the watchlist`}
-          className="absolute right-3 hidden size-8 place-items-center rounded-lg text-ink-muted group-hover:grid hover:bg-edge-strong hover:text-ink"
+          className={cn('absolute right-3 hidden size-8 place-items-center rounded-lg text-ink-muted group-hover:grid hover:bg-edge-strong hover:text-ink phone:size-11', editing && 'grid text-ink')}
           onClick={(e) => {
             e.stopPropagation();
             onRemove(instrument);

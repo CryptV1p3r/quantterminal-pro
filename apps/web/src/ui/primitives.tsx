@@ -9,6 +9,9 @@ import type { ComponentProps, ReactNode } from 'react';
 import { cn } from './cn.ts';
 
 const SURFACE = 'rounded-xl border border-edge-strong/70 bg-panel-raised text-ink shadow-[0_12px_32px_rgba(0,0,0,0.55)]';
+/** On a phone a dialog is a sheet at the bottom edge, as wide as the screen. */
+const PHONE_SHEET =
+  'phone:top-auto phone:bottom-0 phone:left-0 phone:max-h-[calc(var(--phone-height)-env(safe-area-inset-top)-24px)] phone:w-full phone:max-w-none phone:translate-x-0 phone:rounded-t-[20px] phone:rounded-b-none phone:border-x-0 phone:border-b-0 phone:pb-[env(safe-area-inset-bottom)] phone:mb-(--keyboard) phone:data-[state=open]:animate-slide-up';
 
 export function TooltipProvider({ delayDuration = 350, ...props }: ComponentProps<typeof TooltipPrimitive.Provider>) {
   return <TooltipPrimitive.Provider delayDuration={delayDuration} skipDelayDuration={150} {...props} />;
@@ -80,13 +83,14 @@ export function DialogContent({
       <DialogPrimitive.Content
         className={cn(
           SURFACE,
-          'fixed top-[12vh] left-1/2 z-[60] flex max-h-[76vh] w-[min(640px,calc(100vw-2rem))] -translate-x-1/2 flex-col outline-none data-[state=open]:animate-pop-in',
+          'touch fixed top-[12vh] left-1/2 z-[60] flex max-h-[76vh] w-[min(640px,calc(100vw-2rem))] -translate-x-1/2 flex-col outline-none data-[state=open]:animate-pop-in',
+          PHONE_SHEET,
           className,
         )}
         {...props}
       >
-        <div className="flex h-12 shrink-0 items-center gap-2 pr-2.5 pl-4">
-          <DialogPrimitive.Title className="text-sm font-semibold text-ink">{title}</DialogPrimitive.Title>
+        <div className="flex h-12 shrink-0 items-center gap-2 pr-2.5 pl-4 phone:h-14 phone:pl-5">
+          <DialogPrimitive.Title className="text-sm font-semibold text-ink phone:text-[18px]">{title}</DialogPrimitive.Title>
           {description === undefined ? (
             <DialogPrimitive.Description className="sr-only">{title}</DialogPrimitive.Description>
           ) : (
@@ -94,9 +98,9 @@ export function DialogContent({
           )}
           <DialogPrimitive.Close
             aria-label="Close"
-            className="ml-auto grid size-7 place-items-center rounded text-ink-muted hover:bg-panel-hover hover:text-ink"
+            className="ml-auto grid size-7 place-items-center rounded text-ink-muted hover:bg-panel-hover hover:text-ink phone:size-10 phone:rounded-full"
           >
-            <XIcon className="size-4" />
+            <XIcon className="size-4 phone:size-5" />
           </DialogPrimitive.Close>
         </div>
         {children}
@@ -130,7 +134,7 @@ export function PointerMenu({ at, onClose, children, ...props }: { at: { x: numb
 
 /** The keys of a menu item, at its right edge. */
 export function MenuShortcut({ children }: { children: ReactNode }) {
-  return <span className="ml-auto pl-6 text-[12px] text-ink-faint">{children}</span>;
+  return <span className="ml-auto pl-6 text-[12px] text-ink-faint phone:hidden">{children}</span>;
 }
 
 export function MenuContent({ className, sideOffset = 6, align = 'start', ...props }: ComponentProps<typeof MenuPrimitive.Content>) {
@@ -152,7 +156,7 @@ export function MenuContent({ className, sideOffset = 6, align = 'start', ...pro
 }
 
 const ITEM =
-  'relative flex h-8 cursor-default items-center gap-2.5 rounded-lg px-2 text-[14px] text-ink outline-none select-none data-[disabled]:pointer-events-none data-[disabled]:opacity-40 data-[highlighted]:bg-panel-hover [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-ink-muted';
+  'relative flex h-8 phone:h-11 phone:text-[15px] cursor-default items-center gap-2.5 rounded-lg px-2 text-[14px] text-ink outline-none select-none data-[disabled]:pointer-events-none data-[disabled]:opacity-40 data-[highlighted]:bg-panel-hover [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-ink-muted';
 
 export function MenuItem({ className, ...props }: ComponentProps<typeof MenuPrimitive.Item>) {
   return <MenuPrimitive.Item className={cn(ITEM, className)} {...props} />;

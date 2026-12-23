@@ -1,6 +1,7 @@
 import type { BarSeriesSummary, MarketStore, UniverseSummary } from '@quantterminal/sdk';
 import { Camera, ChevronDown, ChevronLeft, CircleDot, Copy, Download, Expand, Hexagon, Info, Minus, Palette, Plus, RefreshCw, Search, Shapes, Shrink, X, type LucideIcon } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { flushSync } from 'react-dom';
 
 import { downloadFile } from '../data/download.ts';
 import { toneOf } from '../shell/quotes.ts';
@@ -127,10 +128,10 @@ export function HeatmapPage({ active, store, summaries, watched, version, onWrit
   const isMap = settings.mode === 'map';
   return (
     <section data-testid="heatmap-page" data-universe={view.universe} data-tiles={shown.length} aria-label={title} className={cn('flex min-h-0 flex-col bg-canvas', full ? 'fixed inset-0 z-40' : 'size-full')}>
-      <header className="flex h-16 shrink-0 items-center gap-2 pr-4 pl-3">
+      <header className="relative flex h-16 shrink-0 items-center gap-2 pr-4 pl-3 phone:pr-3 phone:pl-1.5">
         <Menu modal={false}>
           <MenuTrigger asChild>
-            <button type="button" data-testid="heatmap-kind" className="flex h-11 min-w-0 items-center gap-2 rounded-lg px-2.5 text-[27px] font-semibold tracking-[-0.01em] text-ink hover:bg-panel-raised data-[state=open]:bg-panel-raised">
+            <button type="button" data-testid="heatmap-kind" className="flex h-11 min-w-0 items-center gap-2 rounded-lg px-2.5 text-[27px] font-semibold tracking-[-0.01em] phone:text-[24px] text-ink hover:bg-panel-raised data-[state=open]:bg-panel-raised">
               <h1 className="truncate">{title}</h1>
               <ChevronDown className="size-5 shrink-0" />
             </button>
@@ -164,7 +165,7 @@ export function HeatmapPage({ active, store, summaries, watched, version, onWrit
         <Menu modal={false}>
           <Tip label="Take a snapshot">
             <MenuTrigger asChild>
-              <button type="button" data-testid="heatmap-snapshot" aria-label="Take a snapshot" disabled={!isMap || shown.length === 0} className={SQUARE}>
+              <button type="button" data-testid="heatmap-snapshot" aria-label="Take a snapshot" disabled={!isMap || shown.length === 0} className={cn(SQUARE, 'phone:hidden')}>
                 <Camera className="size-5" strokeWidth={1.5} />
               </button>
             </MenuTrigger>
@@ -226,13 +227,13 @@ export function HeatmapPage({ active, store, summaries, watched, version, onWrit
           </PopoverContent>
         </Popover>
         <Tip label={full ? 'Leave full screen' : 'Full screen'}>
-          <button type="button" data-testid="heatmap-fullscreen" aria-label={full ? 'Leave full screen' : 'Full screen'} aria-pressed={full} className={SQUARE} onClick={toggleFull}>
+          <button type="button" data-testid="heatmap-fullscreen" aria-label={full ? 'Leave full screen' : 'Full screen'} aria-pressed={full} className={cn(SQUARE, 'phone:hidden')} onClick={toggleFull}>
             {full ? <Shrink className="size-5" strokeWidth={1.5} /> : <Expand className="size-5" strokeWidth={1.5} />}
           </button>
         </Tip>
       </header>
 
-      <div className="no-scrollbar flex h-14 shrink-0 items-center gap-2 overflow-x-auto border-b border-panel-edge px-5 pb-1.5">
+      <div className="no-scrollbar flex h-14 shrink-0 items-center gap-2 overflow-x-auto border-b border-panel-edge px-5 pb-1.5 phone:px-3">
         {siblings.length > 1 ? (
           <Picker testId="heatmap-universe" label="Market" value={view.universe} options={siblings.map((u) => [u.id, u.label])} onPick={(id) => change({ universe: id })} outlined />
         ) : (
@@ -279,9 +280,9 @@ export function HeatmapPage({ active, store, summaries, watched, version, onWrit
         )}
       </div>
 
-      <footer className="flex h-14 shrink-0 items-end gap-5 px-1.5 pr-4">
+      <footer className="flex h-14 shrink-0 items-end gap-5 px-1.5 pr-4 phone:h-auto phone:flex-col-reverse phone:items-stretch phone:gap-0 phone:pr-1.5">
         {isMap && <Legend steps={steps} value={step} onPick={(s) => setStep(step === s ? null : s)} />}
-        <div className="flex h-14 min-w-0 flex-1 items-center justify-end gap-4 text-[13px] text-ink-muted">
+        <div className="flex h-14 min-w-0 flex-1 items-center justify-end gap-4 text-[13px] text-ink-muted phone:h-11 phone:flex-none phone:justify-between phone:gap-2 phone:pl-1.5">
           {shown.length > 0 && (
             <p data-testid="heatmap-breadth" className="tnum hidden shrink-0 gap-3 @[1000px]:flex">
               <span>
@@ -297,7 +298,7 @@ export function HeatmapPage({ active, store, summaries, watched, version, onWrit
           )}
           <Status map={map} kind={universe.kind} sources={sources} filtered={map.data?.hidden ?? 0} />
           {isMap && (
-            <div className="flex shrink-0 items-center rounded-lg bg-panel-raised">
+            <div className="flex shrink-0 items-center rounded-lg bg-panel-raised phone:hidden">
               <Tip label="Zoom out" shortcut="−">
                 <button type="button" data-testid="heatmap-zoom-out" aria-label="Zoom out" disabled={!zoomed} className={ZOOM} onClick={() => handle.current?.zoom(1 / 1.8)}>
                   <Minus className="size-4" />
@@ -359,7 +360,7 @@ function Picker<T extends string>({ testId, label, icon: Icon, value, options, o
 /** The seven colours with their figures; one of them picked dims every other tile. */
 function Legend({ steps, value, onPick }: { steps: Steps; value: number | null; onPick: (step: number) => void }) {
   return (
-    <div role="group" aria-label="Color scale" data-testid="heatmap-legend" className="tnum flex shrink-0 gap-px text-center text-[12.5px]">
+    <div role="group" aria-label="Color scale" data-testid="heatmap-legend" className="tnum flex shrink-0 gap-px text-center text-[12.5px] phone:pb-1">
       {HEAT.map((color, i) => {
         const at = i - 3;
         const label = stepLabel(at === 0 ? 0 : (steps[Math.abs(at) - 1] ?? 0) * Math.sign(at));
@@ -372,7 +373,7 @@ function Legend({ steps, value, onPick }: { steps: Steps; value: number | null; 
             aria-pressed={value === at}
             aria-label={`Only tiles around ${label}`}
             title={`Only tiles around ${label}`}
-            className={cn('w-[clamp(40px,4.4cqw,72px)] pt-2 transition-opacity', value !== null && value !== at ? 'text-ink-faint opacity-45 hover:opacity-100' : 'text-ink')}
+            className={cn('w-[clamp(40px,4.4cqw,72px)] pt-2 transition-opacity phone:min-w-0 phone:flex-1', value !== null && value !== at ? 'text-ink-faint opacity-45 hover:opacity-100' : 'text-ink')}
             onClick={() => onPick(at)}
           >
             {label}
@@ -388,7 +389,14 @@ function Legend({ steps, value, onPick }: { steps: Steps; value: number | null; 
 function FindBox({ tiles, onFind }: { tiles: readonly Tile[]; onFind: (tile: Tile) => void }) {
   const [text, setText] = useState('');
   const [at, setAt] = useState(0);
+  /** On a phone it is a button that opens over the whole header. */
+  const [open, setOpen] = useState(false);
   const input = useRef<HTMLInputElement>(null);
+  const openField = () => {
+    // Safari brings the keyboard up only for a focus within the tap itself.
+    flushSync(() => setOpen(true));
+    input.current?.focus();
+  };
   const query = text.trim().toLowerCase();
   const found = useMemo(() => {
     if (query === '') return [];
@@ -408,62 +416,73 @@ function FindBox({ tiles, onFind }: { tiles: readonly Tile[]; onFind: (tile: Til
     onFind(tile);
   };
   return (
-    <div className="relative w-[clamp(150px,20cqw,240px)] shrink-0">
-      <Search className="pointer-events-none absolute top-1/2 left-3 size-[18px] -translate-y-1/2 text-ink-muted" strokeWidth={1.6} />
-      <input
-        ref={input}
-        data-testid="heatmap-find"
-        role="combobox"
-        aria-expanded={found.length > 0}
-        aria-controls="heatmap-found"
-        aria-label="Find on the map"
-        placeholder="Find a symbol"
-        value={text}
-        className="h-10 w-full rounded-lg border border-edge-strong bg-transparent pr-8 pl-10 text-[14px] text-ink outline-none placeholder:text-ink-faint focus:border-ink-faint"
-        onChange={(e) => {
-          setText(e.target.value);
-          setAt(0);
-        }}
-        onBlur={() => window.setTimeout(() => document.activeElement !== input.current && setText(''), 150)}
-        onKeyDown={(e) => {
-          if (e.key === 'ArrowDown') setAt((n) => Math.min(found.length - 1, n + 1));
-          else if (e.key === 'ArrowUp') setAt((n) => Math.max(0, n - 1));
-          else if (e.key === 'Enter') pick(found[at]);
-          else if (e.key === 'Escape') setText('');
-          else return;
-          e.preventDefault();
-        }}
-      />
-      {text !== '' && (
-        <button type="button" aria-label="Clear" className="absolute top-1/2 right-1.5 grid size-7 -translate-y-1/2 place-items-center rounded text-ink-muted hover:text-ink" onClick={() => setText('')}>
-          <X className="size-4" />
-        </button>
-      )}
-      {query !== '' && (
-        <div id="heatmap-found" role="listbox" aria-label="Found" className="absolute top-11 right-0 left-0 z-50 min-w-64 rounded-xl border border-edge-strong bg-panel-raised p-1 shadow-[0_12px_32px_rgb(0_0_0/0.55)]">
-          {found.length === 0 && <p className="px-2.5 py-2 text-[13px] text-ink-muted">Nothing on this map matches.</p>}
-          {found.map((t, i) => (
-            <button
-              key={t.id}
-              type="button"
-              role="option"
-              aria-selected={i === at}
-              data-testid="heatmap-found"
-              data-symbol={t.id}
-              className="flex h-10 w-full items-center gap-2.5 rounded-lg px-2 text-left text-[13.5px] aria-selected:bg-panel-hover"
-              onPointerEnter={() => setAt(i)}
-              onPointerDown={(e) => e.preventDefault()}
-              onClick={() => pick(t)}
-            >
-              <TileMark tile={t} size={24} />
-              <span className="font-medium">{t.label}</span>
-              <span className="min-w-0 flex-1 truncate text-ink-muted">{t.name}</span>
-              <span className={cn('tnum', toneOf(t.value))}>{formatFigure(t.value)}</span>
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
+    <>
+      <button type="button" data-testid="heatmap-find-open" aria-label="Find on the map" className={cn(SQUARE, 'hidden phone:grid')} onClick={openField}>
+        <Search className="size-5" strokeWidth={1.5} />
+      </button>
+      <div className={cn('relative w-[clamp(150px,20cqw,240px)] shrink-0 phone:absolute phone:inset-x-3 phone:z-20 phone:w-auto phone:rounded-lg phone:bg-canvas', !open && 'phone:hidden')}>
+        <Search className="pointer-events-none absolute top-1/2 left-3 size-[18px] -translate-y-1/2 text-ink-muted" strokeWidth={1.6} />
+        <input
+          ref={input}
+          data-testid="heatmap-find"
+          role="combobox"
+          aria-expanded={found.length > 0}
+          aria-controls="heatmap-found"
+          aria-label="Find on the map"
+          placeholder="Find a symbol"
+          value={text}
+          className="h-10 w-full rounded-lg border border-edge-strong bg-transparent pr-8 pl-10 text-[14px] text-ink outline-none placeholder:text-ink-faint focus:border-ink-faint"
+          onChange={(e) => {
+            setText(e.target.value);
+            setAt(0);
+          }}
+          onBlur={() =>
+            window.setTimeout(() => {
+              if (document.activeElement === input.current) return;
+              setText('');
+              setOpen(false);
+            }, 150)
+          }
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowDown') setAt((n) => Math.min(found.length - 1, n + 1));
+            else if (e.key === 'ArrowUp') setAt((n) => Math.max(0, n - 1));
+            else if (e.key === 'Enter') pick(found[at]);
+            else if (e.key === 'Escape') setText('');
+            else return;
+            e.preventDefault();
+          }}
+        />
+        {text !== '' && (
+          <button type="button" aria-label="Clear" className="absolute top-1/2 right-1.5 grid size-7 -translate-y-1/2 place-items-center rounded text-ink-muted hover:text-ink" onClick={() => setText('')}>
+            <X className="size-4" />
+          </button>
+        )}
+        {query !== '' && (
+          <div id="heatmap-found" role="listbox" aria-label="Found" className="absolute top-11 right-0 left-0 z-50 min-w-64 rounded-xl border border-edge-strong bg-panel-raised p-1 shadow-[0_12px_32px_rgb(0_0_0/0.55)]">
+            {found.length === 0 && <p className="px-2.5 py-2 text-[13px] text-ink-muted">Nothing on this map matches.</p>}
+            {found.map((t, i) => (
+              <button
+                key={t.id}
+                type="button"
+                role="option"
+                aria-selected={i === at}
+                data-testid="heatmap-found"
+                data-symbol={t.id}
+                className="flex h-10 w-full items-center gap-2.5 rounded-lg px-2 text-left text-[13.5px] aria-selected:bg-panel-hover"
+                onPointerEnter={() => setAt(i)}
+                onPointerDown={(e) => e.preventDefault()}
+                onClick={() => pick(t)}
+              >
+                <TileMark tile={t} size={24} />
+                <span className="font-medium">{t.label}</span>
+                <span className="min-w-0 flex-1 truncate text-ink-muted">{t.name}</span>
+                <span className={cn('tnum', toneOf(t.value))}>{formatFigure(t.value)}</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </>
   );
 }
 

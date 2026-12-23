@@ -26,6 +26,15 @@ export function buyAndHold(bars: Bars, initial: number): number[] | null {
   return bars.map((b) => (initial * b.close) / first);
 }
 
+/** Days of bars before a result says something about a year: a good afternoon, repeated every day, grows without bound. */
+export const YEARLY_DAYS = 30;
+
+/** Whether `bars` cover enough time for figures per year. */
+export function coversYearly(bars: Bars): boolean {
+  const [first, last] = [bars[0], bars.at(-1)];
+  return first !== undefined && last !== undefined && last.ts_open - first.ts_open >= YEARLY_DAYS * 86_400_000;
+}
+
 export const PERIODS = ['month', 'quarter', 'year'] as const;
 export type Period = (typeof PERIODS)[number];
 

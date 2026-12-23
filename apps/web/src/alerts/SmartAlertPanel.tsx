@@ -330,7 +330,7 @@ export function SmartAlertPanel({ coreReady, target, onMarkers }: SmartAlertPane
               Alert → Bracket order
             </label>
           </legend>
-          <div className={`grid grid-cols-[auto_minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-x-2 gap-y-1 ${withBracket ? '' : 'opacity-40'}`}>
+          <div className={`grid grid-cols-[auto_minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-x-2 gap-y-1 phone:grid-cols-[auto_minmax(0,1fr)] phone:gap-y-2 ${withBracket ? '' : 'opacity-40'}`}>
             <span className="text-ink-muted">Account</span>
             <input value={action.account_id} onChange={(e) => setAction({ ...action, account_id: e.target.value })} className={`${input} w-full min-w-0`} />
             <span className="text-ink-muted">Venue</span>
@@ -364,7 +364,7 @@ export function SmartAlertPanel({ coreReady, target, onMarkers }: SmartAlertPane
               </select>
             </span>
             <span className="text-ink-muted">Targets</span>
-            <span className="col-span-3 flex flex-wrap items-center gap-1">
+            <span className="col-span-3 flex flex-wrap items-center gap-1 phone:col-span-1">
               {action.targets.map((t, i) => (
                 <span key={i} className="flex items-center gap-0.5 rounded-md bg-panel-raised px-1">
                   <input type="number" min={0} step="any" value={t.r} onChange={(e) => setTarget(i, { r: Number(e.target.value) })} className={`${input} w-14`} />R
@@ -380,7 +380,7 @@ export function SmartAlertPanel({ coreReady, target, onMarkers }: SmartAlertPane
               {Math.abs(fractions - 1) > 1e-9 && <span className="text-down">sizes add up to {Math.round(fractions * 100)}%, not 100%</span>}
             </span>
             <span className="text-ink-muted">Fires</span>
-            <span className="col-span-3 flex items-center gap-2">
+            <span className="col-span-3 flex items-center gap-2 phone:col-span-1 phone:flex-wrap">
               <input type="number" min={1} value={action.max_fires} onChange={(e) => setAction({ ...action, max_fires: Math.max(1, Math.round(Number(e.target.value))) })} className={`${input} w-14`} />
               bracket{action.max_fires === 1 ? '' : 's'}, then disarm
               <label className="flex items-center gap-1">

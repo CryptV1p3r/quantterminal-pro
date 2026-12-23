@@ -1,7 +1,7 @@
 import type { Trade } from '@quantterminal/quant-wasm/strategy';
 import { describe, expect, it } from 'vitest';
 
-import { buyAndHold, byPeriod, drawdowns, excursions, returnBins, streaks, totals, tradeRows, tradesCsv } from './report.ts';
+import { YEARLY_DAYS, buyAndHold, byPeriod, coversYearly, drawdowns, excursions, returnBins, streaks, totals, tradeRows, tradesCsv } from './report.ts';
 
 const DAY = 86_400_000;
 /** One bar per close, a day apart, each opening at the close before it. */
@@ -24,6 +24,13 @@ describe('the account of a backtest', () => {
     expect(buyAndHold(bars, 1000)).toEqual([1000, 1500, 500]);
     expect(buyAndHold(days('2026-01-01', [10, -37]), 1000)).toBeNull();
     expect(buyAndHold([], 1000)).toBeNull();
+  });
+
+  it('gives figures per year only for bars that cover some of one', () => {
+    const closes = Array.from({ length: YEARLY_DAYS + 1 }, () => 100);
+    expect(coversYearly(days('2026-01-01', closes))).toBe(true);
+    expect(coversYearly(days('2026-01-01', closes.slice(1)))).toBe(false);
+    expect(coversYearly([])).toBe(false);
   });
 
   it('splits profit by calendar period, and the periods add up to the whole', () => {

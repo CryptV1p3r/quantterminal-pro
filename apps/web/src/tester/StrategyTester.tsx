@@ -6,7 +6,7 @@ import type {
   ValidationReport,
 } from '@quantterminal/quant-wasm/strategy';
 import type { NormalizedBar } from '@quantterminal/sdk';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { ChartMarker } from '../chart/ChartPane.tsx';
 import { toBarArrays } from '../indicators/series.ts';
@@ -14,14 +14,19 @@ import { useOms } from '../oms/session.tsx';
 import { cn } from '../ui/cn.ts';
 import { ConnectOms, useOmsReady } from '../ui/ConnectOms.tsx';
 import { formatNumber, formatPercent } from '../ui/format.ts';
+import { onPhone } from '../ui/phone.ts';
 import { TesterClient } from './client.ts';
 import { specToSource } from './codegen.ts';
 import { Diagnostics } from './Diagnostics.tsx';
 import type { Compiled, StrategyLanguage } from './protocol.ts';
 import { Report } from './Report.tsx';
 import { EXIT_WORDS } from './report.ts';
+import { SliderRow, tune, type Tuning } from './tuning.tsx';
 import { TradeList } from './TradeList.tsx';
 import { PALETTE } from '../ui/palette.ts';
+
+/** Colours, line numbers and keyboard help for code are only fetched where they are used: on a phone, where a plain text field is hard to edit in. */
+const CodeEditor = lazy(() => import('../mobile/CodeEditor.tsx').then((m) => ({ default: m.CodeEditor })));
 
 /** The series the tester runs on. */
 export interface TesterTarget {
@@ -52,6 +57,8 @@ const LANGUAGES: { id: StrategyLanguage; label: string }[] = [
 
 const DAY_MS = 86_400_000;
 const input = 'w-20 rounded-md bg-panel-raised px-2 py-0.5';
+/** A labelled figure: beside its name in a dock, over the whole width of its column on a phone. */
+const COST = 'flex items-center gap-1 phone:flex-col phone:items-stretch phone:text-ink-muted [&>input]:phone:w-full';
 const PRIMARY = 'rounded-md bg-ink px-2.5 py-0.5 font-medium text-canvas hover:bg-accent-strong disabled:opacity-40';
 const button = 'rounded-md bg-panel-raised px-2 py-0.5 hover:bg-panel-hover disabled:opacity-40';
 
@@ -91,6 +98,10 @@ export function StrategyTester({ target, onTrades, onShow }: StrategyTesterProps
   const [language, setLanguage] = useState<StrategyLanguage>('json');
   const [sources, setSources] = useState<Record<StrategyLanguage, string>>({ json: '', typescript: '', python: '' });
   const [compiled, setCompiled] = useState<Compiled | null>(null);
+  /** Parameters moved away from what the source says, by name. */
+  const [tuning, setTuning] = useState<Tuning>({});
+  /** Hash of the strategy with those parameters. */
+  const [hash, setHash] = useState<string | null>(null);
   const [compileError, setCompileError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [mode, setMode] = useState<'bars' | 'vectorized'>('bars');
@@ -109,6 +120,7 @@ export function StrategyTester({ target, onTrades, onShow }: StrategyTesterProps
   const omsReady = useOmsReady();
   const [graduation, setGraduation] = useState<string | null>(null);
   const compileSeq = useRef(0);
+  const results = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     client.request('samples', {}).then(setSamples, (e: unknown) => setCompileError(String(e)));
@@ -133,6 +145,7 @@ export function StrategyTester({ target, onTrades, onShow }: StrategyTesterProps
           (result) => {
             if (seq !== compileSeq.current) return;
             setCompiled(result);
+            setTuning({});
             setCompileError(null);
             setBusy(null);
           },
@@ -149,14 +162,28 @@ export function StrategyTester({ target, onTrades, onShow }: StrategyTesterProps
     return () => clearTimeout(timer);
   }, [client, language, source]);
 
+  const spec = useMemo(() => (compiled === null ? null : tune(compiled.spec, tuning)), [compiled, tuning]);
+  useEffect(() => {
+    if (compiled === null || spec === null) return setHash(null);
+    if (spec === compiled.spec) return setHash(compiled.info.strategy_hash);
+    let wanted = true;
+    client.request('compile', { language: 'json', source: JSON.stringify(spec) }).then(
+      (tuned) => wanted && setHash(tuned.info.strategy_hash),
+      (error: unknown) => wanted && setCompileError(error instanceof Error ? error.message : String(error)),
+    );
+    return () => {
+      wanted = false;
+    };
+  }, [client, compiled, spec]);
+
   const bars = target?.bars ?? [];
   const ppy = useMemo(() => periodsPerYear(bars), [bars]);
   const initial = Number(capital);
-  const canRun = compiled !== null && busy === null && bars.length >= 2 && Number.isFinite(initial) && initial > 0;
+  const canRun = spec !== null && busy === null && bars.length >= 2 && Number.isFinite(initial) && initial > 0;
   const costs = { fee_rate: Number(feeBps) / 10_000, spread_bps: Number(spreadBps), slippage_bps: Number(slippageBps) };
 
   async function run(kind: 'backtest' | 'validate') {
-    if (compiled === null || target === null || !canRun) return;
+    if (spec === null || target === null || !canRun) return;
     setRunError(null);
     setGraduation(null);
     setBusy(kind === 'backtest' ? 'Backtesting…' : 'Running the six checks…');
@@ -164,14 +191,14 @@ export function StrategyTester({ target, onTrades, onShow }: StrategyTesterProps
       const columns = toBarArrays(bars);
       const backtestConfig = { initial_equity: initial, periods_per_year: ppy, costs };
       if (kind === 'backtest') {
-        const result = await client.request('backtest', { spec: compiled.spec, bars: columns, config: backtestConfig, mode });
+        const result = await client.request('backtest', { spec, bars: columns, config: backtestConfig, mode });
         setBacktest({ target, initial, result });
         setLatest({ target, initial, result });
         setView('overview');
         onTrades(target.paneId, tradeMarkers(result), target.key);
       } else {
         const config: ValidationConfigInput = { backtest: backtestConfig, max_trials: Number(maxTrials) };
-        const result = await client.request('validate', { spec: compiled.spec, bars: columns, config });
+        const result = await client.request('validate', { spec, bars: columns, config });
         setReport({ target, initial, result });
         setLatest({ target, initial, result });
         setView('checks');
@@ -182,10 +209,12 @@ export function StrategyTester({ target, onTrades, onShow }: StrategyTesterProps
     } finally {
       setBusy(null);
     }
+    // One under the other, the report starts below the screen.
+    if (onPhone()) requestAnimationFrame(() => results.current?.scrollIntoView({ behavior: 'smooth' }));
   }
 
   async function graduate() {
-    if (compiled === null || target === null) return;
+    if (spec === null || target === null) return;
     const first = bars[0];
     if (first === undefined) return;
     setGraduation('Submitting to the OMS…');
@@ -194,7 +223,7 @@ export function StrategyTester({ target, onTrades, onShow }: StrategyTesterProps
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${oms.token}` },
         body: JSON.stringify({
-          spec: compiled.spec,
+          spec,
           bars: {
             ts_open: bars.map((b) => b.ts_open),
             open: bars.map((b) => b.open),
@@ -221,17 +250,17 @@ export function StrategyTester({ target, onTrades, onShow }: StrategyTesterProps
   }
 
   return (
-    <div data-testid="tester-panel" className="grid h-full grid-cols-[minmax(22rem,2fr)_3fr] gap-3 p-3 text-[13px]">
-      <div className="flex min-h-0 flex-col gap-2">
+    <div data-testid="tester-panel" className="grid h-full grid-cols-[minmax(22rem,2fr)_3fr] gap-3 p-3 text-[13px] phone:h-auto phone:grid-cols-1 phone:gap-5 phone:text-[14px]">
+      <div className="flex min-h-0 flex-col gap-2 phone:gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          <select data-testid="tester-sample" aria-label="Sample strategy" className="rounded-md bg-panel-raised px-2 py-0.5" value={sampleId} onChange={(e) => setSampleId(e.target.value)}>
+          <select data-testid="tester-sample" aria-label="Sample strategy" className="rounded-md bg-panel-raised px-2 py-0.5 phone:w-full" value={sampleId} onChange={(e) => setSampleId(e.target.value)}>
             {samples.map((s) => (
               <option key={s.id} value={s.id}>
                 {s.spec.name}
               </option>
             ))}
           </select>
-          <span className="flex" role="tablist" aria-label="Language">
+          <span className="flex phone:w-full" role="tablist" aria-label="Language">
             {LANGUAGES.map((l) => (
               <button
                 key={l.id}
@@ -239,57 +268,72 @@ export function StrategyTester({ target, onTrades, onShow }: StrategyTesterProps
                 role="tab"
                 data-testid={`tester-lang-${l.id}`}
                 aria-selected={language === l.id}
-                className={`px-2 py-0.5 first:rounded-l-md last:rounded-r-md ${language === l.id ? 'bg-edge-strong text-ink' : 'bg-panel-raised text-ink-muted hover:text-ink'}`}
+                className={`px-2 py-0.5 first:rounded-l-md last:rounded-r-md phone:flex-1 ${language === l.id ? 'bg-edge-strong text-ink' : 'bg-panel-raised text-ink-muted hover:text-ink'}`}
                 onClick={() => setLanguage(l.id)}
               >
                 {l.label}
               </button>
             ))}
           </span>
-          <span data-testid="tester-hash" className="truncate font-mono text-ink-muted" title={compiled?.info.strategy_hash}>
-            {compiled === null ? '' : `hash ${compiled.info.strategy_hash.slice(0, 16)}… · ${compiled.info.grid_size} grid points`}
+          <span data-testid="tester-hash" className="truncate font-mono text-ink-muted" title={hash ?? undefined}>
+            {compiled === null || hash === null ? '' : `hash ${hash.slice(0, 16)}… · ${compiled.info.grid_size} grid points`}
           </span>
         </div>
-        <textarea
-          data-testid="tester-editor"
-          aria-label="Strategy source"
-          spellCheck={false}
-          className="min-h-40 flex-1 resize-none rounded-md bg-panel-raised p-2 font-mono text-[13px] leading-snug"
-          value={source}
-          onChange={(e) => setSources({ ...sources, [language]: e.target.value })}
-          onKeyDown={(e) => e.stopPropagation()}
-        />
+        {onPhone() ? (
+          <div className="h-64 shrink-0">
+            <Suspense fallback={<div className="h-full rounded-md bg-panel-raised" />}>
+              <CodeEditor value={source} language={language} onChange={(text) => setSources((all) => ({ ...all, [language]: text }))} testId="tester-editor" />
+            </Suspense>
+          </div>
+        ) : (
+          <textarea
+            data-testid="tester-editor"
+            aria-label="Strategy source"
+            spellCheck={false}
+            className="min-h-40 flex-1 resize-none rounded-md bg-panel-raised p-2 font-mono text-[13px] leading-snug"
+            value={source}
+            onChange={(e) => setSources({ ...sources, [language]: e.target.value })}
+            onKeyDown={(e) => e.stopPropagation()}
+          />
+        )}
         {compileError !== null && (
           <pre data-testid="tester-compile-error" className="whitespace-pre-wrap text-down">
             {compileError}
           </pre>
         )}
-        <div className="flex flex-wrap items-center gap-2">
-          <label className="flex items-center gap-1">
+        {compiled !== null && Object.keys(compiled.spec.params ?? {}).length > 0 && (
+          <div data-testid="tester-params" className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-x-5 gap-y-0.5">
+            {Object.entries(compiled.spec.params ?? {}).map(([name, def]) => (
+              <SliderRow key={name} name={name} def={def} value={tuning[name] ?? def.default} onChange={(value) => setTuning((t) => ({ ...t, [name]: value }))} />
+            ))}
+          </div>
+        )}
+        <div className="flex flex-wrap items-center gap-2 phone:grid phone:grid-cols-2 phone:gap-x-3">
+          <label className={COST}>
             Starting capital <input data-testid="tester-capital" inputMode="decimal" aria-invalid={!(initial > 0)} className={cn(input, 'w-24')} value={capital} onChange={(e) => setCapital(e.target.value)} />
           </label>
-          <select data-testid="tester-mode" aria-label="Backtest runner" className="rounded-md bg-panel-raised px-2 py-0.5" value={mode} onChange={(e) => setMode(e.target.value as 'bars' | 'vectorized')}>
+          <select data-testid="tester-mode" aria-label="Backtest runner" className="rounded-md bg-panel-raised px-2 py-0.5 phone:self-end" value={mode} onChange={(e) => setMode(e.target.value as 'bars' | 'vectorized')}>
             <option value="bars">Event-driven</option>
             <option value="vectorized">Vectorized</option>
           </select>
-          <label className="flex items-center gap-1">
+          <label className={COST}>
             Fee bps <input className={input} value={feeBps} onChange={(e) => setFeeBps(e.target.value)} />
           </label>
-          <label className="flex items-center gap-1">
+          <label className={COST}>
             Spread bps <input className={input} value={spreadBps} onChange={(e) => setSpreadBps(e.target.value)} />
           </label>
-          <label className="flex items-center gap-1">
+          <label className={COST}>
             Slippage bps <input className={input} value={slippageBps} onChange={(e) => setSlippageBps(e.target.value)} />
           </label>
-          <label className="flex items-center gap-1">
+          <label className={COST}>
             Max trials <input data-testid="tester-trials" className={input} value={maxTrials} onChange={(e) => setMaxTrials(e.target.value)} />
           </label>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <button type="button" data-testid="tester-run" className={PRIMARY} disabled={!canRun} onClick={() => run('backtest')}>
+          <button type="button" data-testid="tester-run" className={cn(PRIMARY, 'phone:flex-1')} disabled={!canRun} onClick={() => run('backtest')}>
             Run backtest
           </button>
-          <button type="button" data-testid="tester-validate" className={button} disabled={!canRun} onClick={() => run('validate')}>
+          <button type="button" data-testid="tester-validate" className={cn(button, 'phone:flex-1')} disabled={!canRun} onClick={() => run('validate')}>
             Run 6 quant checks
           </button>
           <span className="text-ink-muted">
@@ -304,7 +348,7 @@ export function StrategyTester({ target, onTrades, onShow }: StrategyTesterProps
         <div className="flex flex-wrap items-center gap-2 border-t border-panel-edge pt-2">
           <span className="text-ink-muted">Graduate to live</span>
           {omsReady ? (
-            <button type="button" data-testid="tester-graduate" className={button} disabled={compiled === null || bars.length < 2} onClick={graduate}>
+            <button type="button" data-testid="tester-graduate" className={button} disabled={spec === null || bars.length < 2} onClick={graduate}>
               Submit to OMS lock
             </button>
           ) : (
@@ -315,7 +359,7 @@ export function StrategyTester({ target, onTrades, onShow }: StrategyTesterProps
           {graduation !== null && <span data-testid="tester-graduation">{graduation}</span>}
         </div>
       </div>
-      <div className="@container flex min-h-0 flex-col gap-3 overflow-auto pr-1 text-[13px]">
+      <div ref={results} className="@container flex min-h-0 flex-col gap-3 overflow-auto pr-1 text-[13px] phone:overflow-visible phone:pr-0">
         <div className="flex gap-1" role="tablist">
           {(['overview', 'trades', 'checks'] as const).map((v) => (
             <button
