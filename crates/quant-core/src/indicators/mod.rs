@@ -12,10 +12,11 @@
 //!   from index 0 (its Python API), including its seeding rules: EMAs start from the SMA of
 //!   their first `n` values; Wilder averages (RSI, ATR, ADX) seed the same way; MACD seeds its
 //!   fast EMA on the bar where the slow EMA starts; the Chaikin oscillator seeds both EMAs with
-//!   the first A/D value. `fixtures/indicators/talib.json` pins every one.
-//!   One deliberate difference: TA-Lib treats values within `1e-8` of zero as zero, which
-//!   breaks low-priced assets (a token at `1e-6` has ranges below that). quant-core only
-//!   treats exact zero as zero.
+//!   the first A/D value. `fixtures/indicators/talib.json` pins every one, and
+//!   `tests/indicators_talib.rs` compares every one with TA-Lib over more periods and
+//!   series. Like TA-Lib, they take two values within `1e-14` of their size for one
+//!   (`kernels::same`), so a rounding error is never a move; the band is relative and holds
+//!   for a token at `1e-6` too.
 //! * **The rest follow their published formulas.** TradingView built-ins that TA-Lib lacks
 //!   (Supertrend, Ichimoku, Keltner, VWAP, ...) follow the formulas documented on each function,
 //!   pinned by `fixtures/indicators/definitional.json`, which a plain line-by-line Python

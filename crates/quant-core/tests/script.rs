@@ -226,6 +226,33 @@ fn functions_match_the_references_bar_for_bar() {
     }
 }
 
+/// A market that never moved, and one whose typical price differs from bar to bar only in how
+/// its sum is rounded.
+#[test]
+fn rounding_is_no_movement() {
+    let market = |bars: [[f64; 4]; 2]| Bars {
+        ts: Bars::load().ts[..60].to_vec(),
+        columns: [0, 1, 2, 3, 4].map(|i| {
+            (0..60)
+                .map(|t| bars[t % 2].get(i).copied().unwrap_or(1.0))
+                .collect()
+        }),
+    };
+    let last = |bars: &Bars, code: &str| *bars.plot(&format!("plot({code})")).last().expect("bar");
+    let still = market([[0.35; 4]; 2]);
+    assert_eq!(last(&still, "ta.rsi(close, 14)"), 50.0);
+    assert_eq!(last(&still, "ta.cci(hlc3, 20)"), 0.0);
+    assert!(last(&still, "ta.correlation(close, hlc3, 20)").is_nan());
+    let wobbling = market([
+        [0.3505, 0.3512, 0.3498, 0.3505],
+        [0.3505, 0.3508, 0.35, 0.3507],
+    ]);
+    assert_ne!(last(&wobbling, "ta.change(hlc3)"), 0.0);
+    assert_eq!(last(&wobbling, "ta.cci(hlc3, 20)"), 0.0);
+    assert!(last(&wobbling, "ta.mfi(hlc3, 14)").is_nan());
+    assert!(last(&wobbling, "ta.stoch(hlc3, hlc3, hlc3, 14)").is_nan());
+}
+
 #[test]
 fn functions_with_several_values_match_the_references() {
     let bars = Bars::load();

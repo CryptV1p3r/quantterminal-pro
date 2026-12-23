@@ -186,6 +186,13 @@ pub(crate) fn rolling_apply(x: &[f64], n: usize, mut f: impl FnMut(&[f64]) -> f6
     out
 }
 
+/// Whether two values are the same up to rounding: `|a - b| <= 1e-14 (|a| + |b|)`, TA-Lib's own
+/// band. `(0.3 + 0.1 + 0.2) / 3` and `(0.1 + 0.2 + 0.3) / 3` differ in the last bit and are one
+/// price. The band is relative, so it is as narrow for a coin at `1e-6` as for one at `1e5`.
+pub(crate) fn same(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-14 * (a.abs() + b.abs())
+}
+
 /// Arithmetic mean of a window.
 pub(crate) fn mean(w: &[f64]) -> f64 {
     w.iter().sum::<f64>() / w.len() as f64

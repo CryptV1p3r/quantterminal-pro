@@ -9,7 +9,7 @@ use std::cell::Cell;
 
 use super::value::Value;
 use crate::indicators::VwapAnchor;
-use crate::indicators::kernels::{ema_alpha, true_range_at};
+use crate::indicators::kernels::{ema_alpha, same, true_range_at};
 
 /// The bars a script runs on.
 #[derive(Debug, Clone, Default)]
@@ -398,11 +398,13 @@ fn mean_deviation(w: &[f64]) -> f64 {
 /// `ta.cci(source, length)`
 pub fn cci(site: &mut Site, bars: &Market, args: &[Value]) -> Answer {
     over(site, bars, args, |w| {
-        let distance = w[w.len() - 1] - mean(w);
-        if distance == 0.0 {
+        let (middle, deviation) = (mean(w), mean_deviation(w));
+        let distance = w[w.len() - 1] - middle;
+        let band = 1e-14 * middle.abs();
+        if distance.abs() <= band || deviation <= band || w.iter().all(|x| *x == w[0]) {
             0.0
         } else {
-            distance / (0.015 * mean_deviation(w))
+            distance / (0.015 * deviation)
         }
     })
 }
@@ -628,9 +630,9 @@ pub fn rsi(site: &mut Site, bars: &Market, args: &[Value]) -> Answer {
     );
     ok(if up.is_nan() {
         f64::NAN
-    } else if up + down == 0.0 {
-        // Nothing moved: TA-Lib and the catalog answer 0 here.
-        0.0
+    } else if up + down < f64::MIN_POSITIVE {
+        // Nothing moved: TA-Lib and the catalog answer the neutral 50 here.
+        50.0
     } else {
         100.0 * up / (up + down)
     })
@@ -662,9 +664,12 @@ pub fn mfi(site: &mut Site, bars: &Market, args: &[Value]) -> Answer {
     let (mut up, mut down) = (0.0, 0.0);
     for i in 1..=n {
         let (before, now, volume) = (w[2 * i - 2], w[2 * i], w[2 * i + 1]);
+        if same(now, before) {
+            continue;
+        }
         if now > before {
             up += volume * now;
-        } else if now < before {
+        } else {
             down += volume * now;
         }
     }
@@ -711,6 +716,10 @@ fn position(site: &mut Site, bars: &Market, values: [f64; 3], n: Option<usize>) 
         .fold((f64::NEG_INFINITY, f64::INFINITY), |(top, bottom), bar| {
             (bar[1].max(top), bar[2].min(bottom))
         });
+    // A flat RSI wobbles in its last bits: that is no range to stand in.
+    if same(top, bottom) {
+        return NA;
+    }
     ok(100.0 * (w[w.len() - 3] - bottom) / (top - bottom))
 }
 
@@ -938,13 +947,15 @@ pub fn correlation(site: &mut Site, bars: &Market, args: &[Value]) -> Answer {
         return NA;
     };
     let nf = n as f64;
-    let (sa, sb) = w
-        .chunks_exact(2)
-        .fold((0.0, 0.0), |(sa, sb), p| (sa + p[0], sb + p[1]));
+    // Measured from the last pair, a constant window is exactly zero throughout: `na`.
+    let (la, lb) = (w[w.len() - 2], w[w.len() - 1]);
+    let (sa, sb) = w.chunks_exact(2).fold((0.0, 0.0), |(sa, sb), p| {
+        (sa + (p[0] - la), sb + (p[1] - lb))
+    });
     let (ma, mb) = (sa / nf, sb / nf);
     let (mut ab, mut aa, mut bb) = (0.0, 0.0, 0.0);
     for p in w.chunks_exact(2) {
-        let (da, db) = (p[0] - ma, p[1] - mb);
+        let (da, db) = (p[0] - la - ma, p[1] - lb - mb);
         ab += da * db;
         aa += da * da;
         bb += db * db;

@@ -577,6 +577,31 @@ fn hand_checked_values() {
 }
 
 #[test]
+fn rounding_is_no_movement() {
+    // A market that never moved is neither oversold nor overbought.
+    let still = [0.35; 40];
+    assert_eq!(indicators::rsi(&still, 14).expect("rsi")[39], 50.0);
+    assert_eq!(indicators::imi(&still, &still, 14).expect("imi")[39], 50.0);
+    assert_eq!(indicators::correl(&still, &still, 20).expect("r")[39], 0.0);
+    let s = indicators::stochrsi(&still, 14, 14, 3, 3).expect("stochrsi");
+    assert_eq!((s.k[39], s.d[39]), (0.0, 0.0));
+    // Two bars with the typical price 0.3505, whose sums round to different last bits.
+    let of = |a: f64, b: f64| -> Vec<f64> { (0..120).map(|t| [a, b][t % 2]).collect() };
+    let (h, l, c) = (of(0.3512, 0.3508), of(0.3498, 0.35), of(0.3505, 0.3507));
+    let tp = indicators::typprice(&h, &l, &c).expect("typprice");
+    assert_ne!(tp[0], tp[1]);
+    // A last bar that moved for real: the only flow there is.
+    let (mut h2, mut c2, v) = (h.clone(), c.clone(), vec![1.0; 120]);
+    (h2[119], c2[119]) = (0.352, 0.352);
+    let mfi = |h: &[f64], c: &[f64]| indicators::mfi(h, &l, c, &v, 14).expect("mfi")[119];
+    assert_eq!((mfi(&h, &c), mfi(&h2, &c2)), (0.0, 100.0));
+    assert_eq!(indicators::cci(&h, &l, &c, 20).expect("cci")[119], 0.0);
+    // Every bar counts as volume without a fall, so both averages stand on it.
+    let k = indicators::klinger(&h, &l, &c, &v, 34, 55, 13).expect("klinger");
+    assert!(k.value[119].abs() < 1e-12);
+}
+
+#[test]
 fn volume_profile_hand_checked() {
     // Two bars over [0, 4] with 4 rows of height 1.
     // Bar A spans [0, 4] with 8 units: 2 per row. Bar B is a trade at 2.5 with 3 units.

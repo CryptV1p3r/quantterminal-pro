@@ -1,6 +1,6 @@
 //! Volume-based indicators.
 
-use super::kernels::{ema_from, mean, nan_vec, rolling_apply, zip_map};
+use super::kernels::{ema_from, mean, nan_vec, rolling_apply, same, zip_map};
 use super::{
     IndicatorError, Result, Signalled, check_fast_slow, check_inputs, check_period, check_range,
     price,
@@ -108,9 +108,13 @@ pub fn mfi(
     let mut neg = vec![0.0; len];
     for t in 1..len {
         let flow = tp[t] * volume[t];
+        // Two sums of the same prices in another order can differ in the last bit: no move.
+        if same(tp[t], tp[t - 1]) {
+            continue;
+        }
         if tp[t] > tp[t - 1] {
             pos[t] = flow;
-        } else if tp[t] < tp[t - 1] {
+        } else {
             neg[t] = flow;
         }
     }
@@ -262,7 +266,7 @@ pub fn pvo(volume: &[f64], fast: usize, slow: usize, signal: usize) -> Result<Si
 }
 
 /// Klinger volume oscillator in TradingView's form: `EMA(sv, fast) - EMA(sv, slow)` where `sv`
-/// is the volume, negative on bars whose `hlc3` fell, and its EMA signal.
+/// is the volume, negative on bars whose `hlc3` fell by more than rounding, and its EMA signal.
 /// Warm-up `slow`; signal `+ signal - 1`.
 pub fn klinger(
     high: &[f64],
@@ -284,7 +288,7 @@ pub fn klinger(
     let tp = price::hlc3(high, low, close);
     let mut signed = nan_vec(len);
     for t in 1..len {
-        signed[t] = if tp[t] >= tp[t - 1] {
+        signed[t] = if tp[t] >= tp[t - 1] || same(tp[t], tp[t - 1]) {
             volume[t]
         } else {
             -volume[t]

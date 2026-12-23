@@ -141,6 +141,34 @@ def test_crypto_example_matches_an_independent_evaluation() -> None:
         assert result.elapsed_ms > 0
 
 
+def test_a_coin_that_never_moved_is_not_oversold() -> None:
+    """Without a gain or a loss RSI is the neutral 50, as TA-Lib and quant-core give it."""
+    n = 60
+    start = ms(LAST_DAY) - (n - 1) * DAY
+    prices = {"STILLUSDT": [0.35] * n, "FALLUSDT": [100 * 0.99**k for k in range(n)]}
+    with DataLake() as lake:
+        insert_bars(
+            lake,
+            [
+                {
+                    "symbol": symbol,
+                    "venue": "binance",
+                    "asset_class": "CRYPTO",
+                    "timeframe": "1d",
+                    "ts_open": start + k * DAY,
+                    **dict.fromkeys(("open", "high", "low", "close"), price),
+                    "volume": 1000.0,
+                }
+                for symbol, closes in prices.items()
+                for k, price in enumerate(closes)
+            ],
+        )
+        oversold = screener.run(lake, "coins with RSI < 30").table.to_pylist()
+        assert [row["symbol"] for row in oversold] == ["FALLUSDT"]
+        neutral = screener.run(lake, "coins with RSI > 49").table.to_pylist()
+        assert [(row["symbol"], row["rsi_14"]) for row in neutral] == [("STILLUSDT", 50.0)]
+
+
 def test_small_cap_premarket_gappers() -> None:
     """Pre-market metrics use 04:00-09:30 New York time on the latest intraday date and the
     close before 16:00 on the previous weekday; market cap = close x SEC shares outstanding."""

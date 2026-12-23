@@ -204,7 +204,7 @@ def rsi(x: Sequence[float], n: int) -> Series:
     for t in range(len(x)):
         g, lo = gains[t], losses[t]
         if not isnan(g):
-            out[t] = 0.0 if g + lo == 0.0 else 100.0 * g / (g + lo)
+            out[t] = 50.0 if g + lo == 0.0 else 100.0 * g / (g + lo)
     return out
 
 
@@ -1206,8 +1206,12 @@ def bbtrend(x: Series, short: int, long: int, mult: float) -> Series:
 def klinger(
     h: Series, lo: Series, c: Series, v: Series, fast: int, slow: int, signal: int
 ) -> tuple[Series, Series]:
-    d = change(hlc3(h, lo, c))
-    signed = [NAN if isnan(x) else (y if x >= 0 else -y) for x, y in zip(d, v, strict=True)]
+    tp = hlc3(h, lo, c)
+    # Two sums of the same prices can differ in the last bit; that is no fall.
+    signed = [NAN] + [
+        v[t] if tp[t] >= tp[t - 1] or math.isclose(tp[t], tp[t - 1], rel_tol=2e-14) else -v[t]
+        for t in range(1, len(tp))
+    ]
     value = [a - b for a, b in zip(ema(signed, fast), ema(signed, slow), strict=True)]
     return value, ema(value, signal)
 

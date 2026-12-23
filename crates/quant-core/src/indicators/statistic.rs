@@ -2,7 +2,7 @@
 
 use std::f64::consts::PI;
 
-use super::kernels::{max_from, mean, min_from, nan_vec, rolling_apply};
+use super::kernels::{max_from, min_from, nan_vec, rolling_apply};
 use super::{Result, check_inputs, check_period};
 
 /// Least-squares line through a window, TA-Lib style: `(slope, value at the oldest bar)`.
@@ -123,27 +123,37 @@ pub fn beta(asset: &[f64], benchmark: &[f64], period: usize) -> Result<Vec<f64>>
     Ok(out)
 }
 
-/// Rolling Pearson correlation of two series' levels; `0` when either is constant.
+/// Rolling Pearson correlation of two series' levels; `0` when either is constant up to rounding.
 /// Warm-up `period - 1`. *TA-Lib `CORREL`.*
 pub fn correl(a: &[f64], b: &[f64], period: usize) -> Result<Vec<f64>> {
     check_period("period", period, 1)?;
     let len = check_inputs(&[("a", a), ("b", b)])?;
     let mut out = nan_vec(len);
     for (t, slot) in out.iter_mut().enumerate().skip(period.saturating_sub(1)) {
+        // Measured from the last value, a constant window is exactly zero throughout.
         let w = t + 1 - period..=t;
-        let (ma, mb) = (mean(&a[w.clone()]), mean(&b[w.clone()]));
+        let (mut sa, mut sb) = (0.0, 0.0);
+        for i in w.clone() {
+            sa += a[i] - a[t];
+            sb += b[i] - b[t];
+        }
+        let (ma, mb) = (sa / period as f64, sb / period as f64);
         let (mut sab, mut saa, mut sbb) = (0.0, 0.0, 0.0);
+        let (mut a2, mut b2) = (0.0, 0.0);
         for i in w {
-            let (da, db) = (a[i] - ma, b[i] - mb);
+            let (xa, xb) = (a[i] - a[t], b[i] - b[t]);
+            let (da, db) = (xa - ma, xb - mb);
+            a2 += xa * xa;
+            b2 += xb * xb;
             sab += da * db;
             saa += da * da;
             sbb += db * db;
         }
         let denom = saa * sbb;
-        *slot = if denom <= 0.0 {
-            0.0
-        } else {
+        *slot = if saa > 1e-14 * a2 && sbb > 1e-14 * b2 && denom > 0.0 {
             sab / denom.sqrt()
+        } else {
+            0.0
         };
     }
     Ok(out)
