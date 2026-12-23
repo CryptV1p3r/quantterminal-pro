@@ -102,7 +102,8 @@ once is known to others: cancel it at the exchange, then make a new one.
   come along with the entry), press `Esc` to let go, or close it with the X on its label. The label of a target or stop
   says what you would win or lose there. The two arrows on the label of a position turn it around: it is closed at the
   market and the same size opened the other way, with the stop and the targets at the same distances. An arrow marks
-  every fill, with a sound. The chart settings under **Trading** hide any of it and show profit in money, percent or both.
+  every fill, with a sound. The chart settings under **Trading** hide any of it, show profit in money, percent or both, and
+  take a sound file of your own for fills, which stays in your browser.
 * **Replay** plays the past back: click the bar to start after, or take a date, the first bar or a random one. `Shift`
   with the arrow keys plays, pauses and steps, and paper orders fill on the replayed prices.
 * The **Strategy Tester** reports the account beside buying and holding, drawdowns, results by month, quarter, year and

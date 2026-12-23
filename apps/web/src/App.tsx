@@ -18,6 +18,7 @@ import { alertIdOf, alertText, dragged, levelsOf, barsFor } from './alerts/price
 import { drawingOptions, indicatorOptions, type AlertOptions } from './alerts/options.ts';
 import { useAlertWatch, type AlertWorld } from './alerts/useAlertWatch.ts';
 import { fillChime } from './alerts/chime.ts';
+import { loadFillSound } from './alerts/fillSound.ts';
 import { notices } from './alerts/notices.ts';
 import { formatFor, usePriceAlerts } from './alerts/usePriceAlerts.ts';
 import { drawnLines } from './alerts/values.ts';
@@ -339,6 +340,7 @@ export function App() {
   // The one OMS sign-in every server-backed panel shares (the top bar's OMS menu).
   const omsSession = useOmsSession();
   const orders = useOrders(omsSession, notice, fillChime);
+  useEffect(() => void loadFillSound(), []);
   const [omsMenuOpen, setOmsMenuOpen] = useState(false);
   const alertTracker = useRef(new AlertTracker());
   // Phones have a layout of their own around the same charts and panels.

@@ -1,7 +1,8 @@
 import { Play } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 
 import { chime, fillChime } from '../alerts/chime.ts';
+import { chooseFillSound, keepFillSound, ownFillSound, useOwnFillSound, type OwnSound } from '../alerts/fillSound.ts';
 import { DEFAULT_NOTICES, notices, setNotices, useNotices, type NoticeSettings } from '../alerts/notices.ts';
 import { cn } from '../ui/cn.ts';
 import { PALETTE } from '../ui/palette.ts';
@@ -50,6 +51,11 @@ interface ChartSettingsDialogProps {
 export function ChartSettingsDialog({ settings, templates, onChange, chartType, synthetic, drawnStep, onSynthetic, onClose }: ChartSettingsDialogProps) {
   const noticing = useNotices();
   const [before] = useState(() => ({ settings, synthetic, notices: notices() }));
+  /** The fill sound from before this dialog changed it. */
+  const soundBefore = useRef<{ sound: OwnSound | null } | null>(null);
+  const noteSound = () => {
+    soundBefore.current ??= { sound: ownFillSound() };
+  };
   const [section, setSection] = useState<SectionId>('bars');
   const shown = { ...settings, ...inksOf(settings) };
   const set = (change: Partial<ChartSettings>) => onChange({ ...settings, ...change });
@@ -215,6 +221,7 @@ export function ChartSettingsDialog({ settings, templates, onChange, chartType, 
                 <SwitchField label="Sound when an order fills" testId="setting-fillSound" on={noticing.fillSound} onChange={(fillSound) => setNotices({ fillSound })}>
                   <Volume label="Volume of the fill sound" testId="setting-fillVolume" field="fillVolume" value={noticing.fillVolume} play={fillChime} />
                 </SwitchField>
+                {noticing.fillSound && <OwnSoundRow volume={noticing.fillVolume} onBefore={noteSound} />}
               </>
             )}
             {section === 'alerts' && (
@@ -236,6 +243,8 @@ export function ChartSettingsDialog({ settings, templates, onChange, chartType, 
             onReset={() => {
               onChange(DEFAULT_CHART_SETTINGS);
               setNotices(DEFAULT_NOTICES);
+              noteSound();
+              void keepFillSound(null);
             }}
           />
           <div className="flex-1" />
@@ -246,6 +255,7 @@ export function ChartSettingsDialog({ settings, templates, onChange, chartType, 
             onClick={() => {
               onChange(before.settings);
               setNotices(before.notices);
+              if (soundBefore.current !== null) void keepFillSound(soundBefore.current.sound);
               if (JSON.stringify(before.synthetic) !== JSON.stringify(synthetic)) onSynthetic(before.synthetic);
               onClose();
             }}
@@ -283,5 +293,69 @@ function Volume({ label, testId, field, value, play }: { label: string; testId: 
         <Play className="size-3.5" />
       </button>
     </span>
+  );
+}
+
+/** Which sound a fill makes: the built-in one, or a file of the user's that stays in this browser. `onBefore` is called ahead of a change. */
+function OwnSoundRow({ volume, onBefore }: { volume: number; onBefore: () => void }) {
+  const own = useOwnFillSound();
+  const input = useRef<HTMLInputElement>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const button = 'h-8 shrink-0 rounded-md bg-panel-hover px-3 text-[13px] hover:bg-edge-strong';
+  const choose = async (file: File) => {
+    onBefore();
+    try {
+      await chooseFillSound(file);
+      setProblem(null);
+      fillChime(volume);
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : String(e));
+    }
+  };
+  const backToBuiltIn = () => {
+    onBefore();
+    setProblem(null);
+    void keepFillSound(null);
+  };
+  return (
+    <>
+      <div className="flex min-h-9 items-center gap-3 px-2 text-[14px] phone:py-0.5">
+        <span className="min-w-0 flex-1">
+          Fill sound
+          <span data-testid="fill-sound-name" title={own?.name} className="block truncate text-[13px] text-ink-faint">
+            {own?.name ?? 'Built-in'}
+          </span>
+        </span>
+        <span className="flex shrink-0 items-center gap-2">
+          {own !== null && (
+            <button type="button" data-testid="fill-sound-builtin" className={button} onClick={backToBuiltIn}>
+              Use built-in
+            </button>
+          )}
+          <button type="button" className={button} onClick={() => input.current?.click()}>
+            Choose file
+          </button>
+          <input
+            ref={input}
+            type="file"
+            accept="audio/*"
+            aria-label="Sound file for filled orders"
+            data-testid="fill-sound-file"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              // The same file can be chosen again.
+              e.target.value = '';
+              if (file !== undefined) void choose(file);
+            }}
+          />
+        </span>
+      </div>
+      {problem !== null && (
+        <p role="alert" data-testid="fill-sound-problem" className="px-2 text-right text-[13px] text-down">
+          {problem}
+        </p>
+      )}
+    </>
   );
 }
