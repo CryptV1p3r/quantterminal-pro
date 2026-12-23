@@ -131,23 +131,25 @@ export function LayoutMenu({ layoutId, onLayout, book, current, onOpen, onSave, 
 }
 
 interface NameDialogProps {
+  /** What gets the name. */
+  what?: 'layout' | 'template';
   title: string;
   action: string;
   initial: string;
-  /** Names of other layouts: saving under one of them replaces it, and says so; renaming to one is refused. */
+  /** Names of the others: saving under one of them replaces it, and says so; renaming to one is refused. */
   taken: readonly string[];
   replaces?: boolean;
   onName: (name: string) => void;
   onClose: () => void;
 }
 
-export function NameDialog({ title, action, initial, taken, replaces = false, onName, onClose }: NameDialogProps) {
+export function NameDialog({ what = 'layout', title, action, initial, taken, replaces = false, onName, onClose }: NameDialogProps) {
   const [name, setName] = useState(initial);
   const clash = taken.some((t) => t.toLowerCase() === name.trim().toLowerCase());
   const ok = name.trim() !== '' && (replaces || !clash);
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent title={title} data-testid="layout-name-dialog" className="w-[min(360px,calc(100vw-2rem))]">
+      <DialogContent title={title} data-testid={`${what}-name-dialog`} className="w-[min(360px,calc(100vw-2rem))]">
         <form
           className="flex flex-col gap-2 px-4 pb-4"
           onSubmit={(e) => {
@@ -158,12 +160,12 @@ export function NameDialog({ title, action, initial, taken, replaces = false, on
           }}
         >
           <div className="flex gap-2">
-            <input aria-label="Layout name" data-testid="layout-name" autoFocus maxLength={MAX_NAME} placeholder="Name" className={cn(FIELD, 'h-9 min-w-0 flex-1')} value={name} onChange={(e) => setName(e.target.value)} />
-            <button type="submit" data-testid="layout-name-save" disabled={!ok} className="h-9 rounded-md bg-ink px-3.5 text-[14px] font-medium text-canvas hover:bg-accent-strong disabled:opacity-40">
+            <input aria-label={what === 'layout' ? 'Layout name' : 'Template name'} data-testid={`${what}-name`} autoFocus maxLength={MAX_NAME} placeholder="Name" className={cn(FIELD, 'h-9 min-w-0 flex-1')} value={name} onChange={(e) => setName(e.target.value)} />
+            <button type="submit" data-testid={`${what}-name-save`} disabled={!ok} className="h-9 rounded-md bg-ink px-3.5 text-[14px] font-medium text-canvas hover:bg-accent-strong disabled:opacity-40">
               {action}
             </button>
           </div>
-          {clash && <p className="text-[13px] text-ink-muted">{replaces ? `This replaces the layout named ${name.trim()}.` : 'Another layout has that name.'}</p>}
+          {clash && <p className="text-[13px] text-ink-muted">{replaces ? `This replaces the ${what} named ${name.trim()}.` : `Another ${what} has that name.`}</p>}
         </form>
       </DialogContent>
     </Dialog>

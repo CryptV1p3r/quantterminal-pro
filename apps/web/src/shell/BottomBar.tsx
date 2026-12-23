@@ -1,6 +1,8 @@
 import { CalendarSearch, ChevronDown, ChevronUp } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
+import { clockText } from '../chart/dateStyle.ts';
+import { partsAt } from '../chart/timeFormat.ts';
 import type { PriceScale } from '../chart/types.ts';
 import { cn } from '../ui/cn.ts';
 import { Menu, MenuContent, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuTrigger, Tip } from '../ui/primitives.tsx';
@@ -59,6 +61,8 @@ interface BottomBarProps {
   replayOpen: boolean;
   timeZone: string;
   onTimeZone: (zone: string) => void;
+  /** A clock of twelve hours with AM and PM. */
+  hours12: boolean;
   sessionsOn: boolean;
   onSessions: () => void;
   onGoTo: () => void;
@@ -75,13 +79,13 @@ interface BottomBarProps {
  * Chart → Backtest, Paper OMS, and Replay while it runs), and the clock with its time zone
  * the session shading switch and the active chart's scale switches on the right.
  */
-export function BottomBar({ rangeEnabled, onRange, dock, onDock, replayOpen, timeZone, onTimeZone, sessionsOn, onSessions, onGoTo, scale, comparing, autoScale, onScale, onAutoScale }: BottomBarProps) {
+export function BottomBar({ rangeEnabled, onRange, dock, onDock, replayOpen, timeZone, onTimeZone, hours12, sessionsOn, onSessions, onGoTo, scale, comparing, autoScale, onScale, onAutoScale }: BottomBarProps) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, []);
-  const clock = new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(now);
+  const clock = clockText(partsAt(now, timeZone), hours12, true);
   const tabs = replayOpen || dock === 'replay' ? [...DOCK_TABS, { id: 'replay' as const, label: 'Replay' }] : DOCK_TABS;
   return (
     <div data-testid="bottom-bar" className="@container/bottom flex h-10 shrink-0 items-center gap-0.5 overflow-hidden border-t border-panel-edge px-1.5 text-[13px] whitespace-nowrap">

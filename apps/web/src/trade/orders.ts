@@ -4,7 +4,10 @@
  * be dragged, and what happened between two looks at a bracket.
  */
 
-import { formatNumber } from '../ui/format.ts';
+import type { ChartMarker } from '../chart/ChartPane.tsx';
+import type { ProfitText } from '../chart/settings.ts';
+import { formatNumber, formatPercent } from '../ui/format.ts';
+import { PALETTE } from '../ui/palette.ts';
 
 export type Side = 'BUY' | 'SELL';
 
@@ -169,6 +172,25 @@ export function amountText(value: number): string {
   return `${value > 0 ? '+' : value < 0 ? '−' : ''}${text}`;
 }
 
+/** What the line makes or loses at `price` against the price it is counted from, as a fraction of that price. */
+export const shareAt = (line: Pick<OrderLine, 'part' | 'side' | 'from'>, price: number): number | null => (line.part === 'entry' || line.from === 0 ? null : (signOf(line.side) * (price - line.from)) / Math.abs(line.from));
+
+/** What the tag of a line says it is worth at `price`; `null` for nothing. */
+export function profitText(line: OrderLine, price: number, how: ProfitText): string | null {
+  const [money, share] = [worthAt(line, price), shareAt(line, price)];
+  if (how === 'none' || money === null) return null;
+  const percent = share === null ? null : formatPercent(share, 2, true).replace('-', '−');
+  if (how === 'money' || percent === null) return amountText(money);
+  return how === 'percent' ? percent : `${amountText(money)} (${percent})`;
+}
+
+/** The lines a chart shows: waiting orders and open positions, each with the stop and targets that belong to them. */
+export function shownLines(lines: readonly OrderLine[], show: { orders: boolean; positions: boolean }): readonly OrderLine[] {
+  if (show.orders && show.positions) return lines;
+  const open = new Set(lines.filter((l) => l.part === 'position').map((l) => l.bracket));
+  return lines.filter((l) => (l.part !== 'entry' && open.has(l.bracket) ? show.positions : show.orders));
+}
+
 /** A quantity without the noise of floating point. */
 export const qtyText = (qty: number): string => String(Number(qty.toPrecision(10)));
 
@@ -248,4 +270,57 @@ export function withBracket(rows: readonly BracketRow[], row: BracketRow): Brack
   if (known !== undefined && (known.updated_at ?? 0) > (row.updated_at ?? 0)) return [...rows];
   if (row.terminal) return rows.filter((_, i) => i !== at);
   return known === undefined ? [row, ...rows] : rows.map((r, i) => (i === at ? row : r));
+}
+
+/** A fill as `GET /v1/accounts/{account}/fills` lists it. */
+export interface FillRow {
+  order_id: string;
+  trade_id: string;
+  role: string;
+  venue: string;
+  symbol: string;
+  /** What was traded: a long's stop sells. */
+  side: Side;
+  qty: number;
+  price: number;
+  fee: number;
+  ts: number;
+}
+
+const fillKey = (f: FillRow): string => `${f.venue} ${f.trade_id}`;
+
+/** `known` with the fills of `sent` it does not have yet, newest first; the same list when there are none. */
+export function withFills(known: readonly FillRow[], sent: readonly FillRow[]): readonly FillRow[] {
+  const have = new Set(known.map(fillKey));
+  const fresh = sent.filter((f) => !have.has(fillKey(f)));
+  return fresh.length === 0 ? known : [...fresh, ...known].sort((a, b) => b.ts - a.ts);
+}
+
+/**
+ * Arrows where the orders of a chart's market filled: up below the bar for what was bought, down
+ * above it for what was sold. An order that filled in pieces within one bar's time gets one arrow
+ * with the whole quantity at its average price.
+ */
+export function fillMarkers(fills: readonly FillRow[], instrument: string | null, stepMs: number, labels: boolean): ChartMarker[] {
+  const open = new Map<string, { side: Side; time: number; qty: number; cost: number }>();
+  const groups: { side: Side; time: number; qty: number; cost: number }[] = [];
+  for (const fill of fills.filter((f) => tradesOn(f, instrument)).sort((a, b) => a.ts - b.ts)) {
+    const key = `${fill.order_id} ${fill.role} ${fill.side}`;
+    const known = open.get(key);
+    if (known !== undefined && fill.ts - known.time < stepMs) {
+      known.qty += fill.qty;
+      known.cost += fill.qty * fill.price;
+      continue;
+    }
+    const group = { side: fill.side, time: fill.ts, qty: fill.qty, cost: fill.qty * fill.price };
+    open.set(key, group);
+    groups.push(group);
+  }
+  return groups.map(({ side, time, qty, cost }) => ({
+    time,
+    position: side === 'BUY' ? 'belowBar' : 'aboveBar',
+    shape: side === 'BUY' ? 'arrowUp' : 'arrowDown',
+    color: side === 'BUY' ? PALETTE.up : PALETTE.down,
+    ...(labels ? { text: `${qtyText(qty)} at ${priceText(Number((cost / qty).toPrecision(10)))}` } : {}),
+  }));
 }

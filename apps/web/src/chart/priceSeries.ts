@@ -7,6 +7,8 @@
 import { customSeriesDefaultOptions, type CustomData, type CustomSeriesOptions, type CustomSeriesPricePlotValues, type CustomSeriesWhitespaceData, type ICustomSeriesPaneRenderer, type ICustomSeriesPaneView, type PaneRendererCustomData, type PriceToCoordinateConverter, type Time } from 'lightweight-charts';
 
 import { alpha, PALETTE } from '../ui/palette.ts';
+import { hasRisen } from './adapters.ts';
+import type { ColorBase } from './settings.ts';
 
 export const PRICE_SHAPES = ['columns', 'volume_candles', 'hlc_area', 'kagi', 'point_figure'] as const;
 export type PriceShape = (typeof PRICE_SHAPES)[number];
@@ -24,6 +26,8 @@ export interface PriceSeriesOptions extends CustomSeriesOptions {
   upColor: string;
   downColor: string;
   lineColor: string;
+  /** What candles as wide as their volume take their colour from. */
+  colorBy: ColorBase;
   /** Point and figure: the height of one X or O, in price. */
   boxSize: number;
 }
@@ -34,6 +38,7 @@ export const PRICE_SERIES_DEFAULTS: PriceSeriesOptions = {
   upColor: PALETTE.up,
   downColor: PALETTE.down,
   lineColor: PALETTE.ink,
+  colorBy: 'open',
   boxSize: 1,
   priceLineVisible: false,
   lastValueVisible: false,
@@ -62,7 +67,7 @@ class PriceRenderer implements ICustomSeriesPaneRenderer {
     target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
       const y = (price: number) => priceToY(price) ?? Number.NaN;
       if (options.shape === 'columns') this.columns(ctx, rows, y, spacing, mediaSize.height, first?.close);
-      else if (options.shape === 'volume_candles') this.volumeCandles(ctx, rows, y, spacing);
+      else if (options.shape === 'volume_candles') this.volumeCandles(ctx, rows, y, spacing, first);
       else if (options.shape === 'hlc_area') this.area(ctx, rows, y);
       else if (options.shape === 'kagi') this.kagi(ctx, data, y);
       else this.pointFigure(ctx, rows, y, spacing);
@@ -80,10 +85,12 @@ class PriceRenderer implements ICustomSeriesPaneRenderer {
     }
   }
 
-  private volumeCandles(ctx: CanvasRenderingContext2D, rows: readonly Row[], y: (p: number) => number, spacing: number): void {
+  private volumeCandles(ctx: CanvasRenderingContext2D, rows: readonly Row[], y: (p: number) => number, spacing: number, first: Partial<PricePoint> | undefined): void {
+    let before = first?.close === undefined ? undefined : { close: first.close };
     const largest = rows.reduce((max, { bar }) => Math.max(max, bar.volume), 0);
     for (const { x, bar } of rows) {
-      ctx.fillStyle = bar.close >= bar.open ? this.options.upColor : this.options.downColor;
+      ctx.fillStyle = hasRisen(bar, before, this.options.colorBy) ? this.options.upColor : this.options.downColor;
+      before = bar;
       const share = largest > 0 ? bar.volume / largest : 1;
       const width = Math.max(1, spacing * 0.94 * (0.12 + 0.88 * share));
       const [top, bottom] = [y(Math.max(bar.open, bar.close)), y(Math.min(bar.open, bar.close))];

@@ -1,20 +1,27 @@
 import { describe, expect, it } from 'vitest';
 
+import { PALETTE } from '../ui/palette.ts';
 import {
   amountText,
   dragLines,
   entryTypeAt,
   executionSymbol,
+  fillMarkers,
   linesOf,
   moveProblem,
   moveRequest,
   newsOf,
   placedText,
+  profitText,
+  shareAt,
+  shownLines,
   stopEntryLimit,
   tradesOn,
   withBracket,
+  withFills,
   worthAt,
   type BracketRow,
+  type FillRow,
   type OrderLine,
 } from './orders.ts';
 
@@ -211,4 +218,73 @@ describe('withBracket', () => {
 
 it('writes amounts with the decimals they need', () => {
   expect([12.5, -0.0042, 0, 1234.5].map(amountText)).toEqual(['+12.50', '−0.0042', '0.00', '+1,234.50']);
+});
+
+const line = (part: OrderLine['part']) => lineOf(long(), part);
+
+describe('what a tag says a line is worth', () => {
+  it('counts money with the quantity and percent from the entry', () => {
+    expect(profitText(line('position'), 103.02, 'money')).toBe('+4.04');
+    expect(profitText(line('position'), 103.02, 'percent')).toBe('+2.00%');
+    expect(profitText(line('position'), 98.98, 'both')).toBe('−4.04 (−2.00%)');
+    expect(profitText(line('position'), 103.02, 'none')).toBeNull();
+  });
+
+  it('gains for a short when the price falls, also below zero', () => {
+    const short = lineOf(long({ order: { side: 'SELL' }, position: -2 }), 'position');
+    expect(profitText(short, 99.99, 'percent')).toBe('+1.00%');
+    expect(shareAt({ part: 'position', side: 'BUY', from: -40 }, -30)).toBe(0.25);
+    expect(shareAt({ part: 'position', side: 'BUY', from: 0 }, 5)).toBeNull();
+    expect(profitText({ ...line('position'), from: 0 }, 5, 'percent')).toBe('+10.00');
+  });
+
+  it('says nothing about an entry', () => expect(profitText(lineOf(bracket(), 'entry'), 105, 'both')).toBeNull());
+});
+
+describe('hiding orders and positions', () => {
+  const open = linesOf(long({ order: { order_id: 'open' } }));
+  const waiting = linesOf(bracket({ order: { order_id: 'waits' } }));
+  const ids = (lines: readonly OrderLine[]) => [...new Set(lines.map((l) => l.bracket))];
+
+  it('keeps the stop and targets with what they protect', () => {
+    const all = [...open, ...waiting];
+    expect(shownLines(all, { orders: true, positions: true })).toBe(all);
+    expect(ids(shownLines(all, { orders: false, positions: true }))).toEqual(['open']);
+    expect(ids(shownLines(all, { orders: true, positions: false }))).toEqual(['waits']);
+    expect(shownLines(all, { orders: false, positions: false })).toEqual([]);
+  });
+
+  it('shows what is left of an entry with the orders, the part that filled with the positions', () => {
+    const partly = linesOf(long({ position: 1, orders: [{ slot: 'entry', role: 'ENTRY', status: 'PARTIALLY_FILLED', qty: 2, filled_qty: 1, avg_fill_price: 101, reason: null }] }));
+    expect(shownLines(partly, { orders: true, positions: false }).map((l) => l.part)).toEqual(['entry']);
+    expect(shownLines(partly, { orders: false, positions: true }).map((l) => l.part)).not.toContain('entry');
+  });
+});
+
+describe('fills on a chart', () => {
+  const fill = (trade: string, patch: Partial<FillRow> = {}): FillRow => ({ order_id: 'b1', trade_id: trade, role: 'ENTRY', venue: 'paper', symbol: 'BTC-USDT', side: 'BUY', qty: 1, price: 100, fee: 0, ts: 60_000, ...patch });
+
+  it('takes in each trade once, newest first', () => {
+    const known = withFills([], [fill('a')]);
+    expect(withFills(known, [fill('a')])).toBe(known);
+    expect(withFills(known, [fill('b', { ts: 90_000 }), fill('a')]).map((f) => f.trade_id)).toEqual(['b', 'a']);
+    // Two venues may count their trades alike.
+    expect(withFills(known, [fill('a', { venue: 'binance' })])).toHaveLength(2);
+  });
+
+  it('joins the pieces of one order into one arrow at their average price', () => {
+    const marks = fillMarkers([fill('b', { ts: 61_000, price: 103, qty: 3 }), fill('a')], 'BTCUSDT@binance', 60_000, true);
+    expect(marks).toEqual([{ time: 60_000, position: 'belowBar', shape: 'arrowUp', color: PALETTE.up, text: '4 at 102.25' }]);
+  });
+
+  it('points down where something was sold and leaves the words out when asked', () => {
+    const [mark] = fillMarkers([fill('c', { role: 'STOP', side: 'SELL' })], 'BTCUSDT@binance', 60_000, false);
+    expect(mark).toEqual({ time: 60_000, position: 'aboveBar', shape: 'arrowDown', color: PALETTE.down });
+  });
+
+  it('keeps later pieces, other orders and other markets apart', () => {
+    const fills = [fill('a'), fill('b', { ts: 120_000 }), fill('c', { order_id: 'b2' }), fill('d', { symbol: 'ETH-USDT' })];
+    expect(fillMarkers(fills, 'BTCUSDT@binance', 60_000, true).map((m) => m.time)).toEqual([60_000, 60_000, 120_000]);
+    expect(fillMarkers(fills, null, 60_000, true)).toEqual([]);
+  });
 });

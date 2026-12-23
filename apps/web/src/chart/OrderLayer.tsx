@@ -7,14 +7,15 @@
 
 import { PluginBase } from '@tradingview/lwc-toolkit/plugin-base';
 import { LineStyle, type IChartApi, type IPriceLine, type IPrimitivePaneView, type ISeriesApi } from 'lightweight-charts';
-import { X } from 'lucide-react';
+import { ArrowUpDown, X } from 'lucide-react';
 import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type Ref } from 'react';
 
 import type { LiveTap } from '../live/store.ts';
-import { amountText, dragLines, qtyText, worthAt, type OrderLine } from '../trade/orders.ts';
+import { dragLines, profitText, qtyText, worthAt, type OrderLine } from '../trade/orders.ts';
 import { cn } from '../ui/cn.ts';
 import { PALETTE } from '../ui/palette.ts';
 import { priceFormatter } from './priceFormat.ts';
+import type { ProfitText } from './settings.ts';
 import { tagOffsets } from './tagLayout.ts';
 
 /** What the pane's pointer handlers ask of the lines. */
@@ -44,8 +45,12 @@ interface OrderLayerProps {
   tap: LiveTap | null;
   tapKey: string | null;
   phone: boolean;
+  /** How the tags of a position, and of its stop and targets, say what they are worth. */
+  profit: { position: ProfitText; exits: ProfitText };
   onMove: (line: OrderLine, price: number, last: number | null) => void;
   onClose: (line: OrderLine) => void;
+  /** Turns a position around; without it the tag has no button for that. */
+  onReverse?: ((line: OrderLine) => void) | undefined;
   onActivate?: (() => void) | undefined;
 }
 
@@ -73,6 +78,8 @@ interface Drag {
   grip: number;
   price: number;
 }
+
+const BUTTON = 'grid w-[22px] place-items-center text-ink-muted hover:bg-edge-strong hover:text-ink phone:w-9';
 
 /** A line says what it is by its colour, the quantity on its tag whether it buys or sells. */
 const lineColor = (line: OrderLine): string => (line.part === 'stop' ? PALETTE.down : line.part === 'target' ? PALETTE.up : PALETTE.mark);
@@ -108,7 +115,7 @@ function useLastPrice(saved: number | null, tap: LiveTap | null, key: string | n
   return ticked ?? saved;
 }
 
-export function OrderLayer({ ref, chart, series, gone, lines, busy, decimals, lastPrice, tap, tapKey, phone, onMove, onClose, onActivate }: OrderLayerProps) {
+export function OrderLayer({ ref, chart, series, gone, lines, busy, decimals, lastPrice, tap, tapKey, phone, profit, onMove, onClose, onReverse, onActivate }: OrderLayerProps) {
   const last = useLastPrice(lastPrice, tap, tapKey);
   const [drag, setDrag] = useState<Drag | null>(null);
   const dragRef = useRef<Drag | null>(null);
@@ -247,7 +254,8 @@ export function OrderLayer({ ref, chart, series, gone, lines, busy, decimals, la
       {shown.map((line) => {
         const waits = busy.has(line.id);
         const movable = line.movable && !waits;
-        const worth = worthAt(line, line.part === 'position' ? (last ?? line.price) : line.price);
+        const at = line.part === 'position' ? (last ?? line.price) : line.price;
+        const worth = profitText(line, at, line.part === 'position' ? profit.position : profit.exits);
         const color = tagColor(line);
         return (
           <div
@@ -294,9 +302,14 @@ export function OrderLayer({ ref, chart, series, gone, lines, busy, decimals, la
             </span>
             <span className="flex items-center px-1.5 text-ink phone:px-2">{line.name}</span>
             {worth !== null && (
-              <span data-testid="order-worth" className={cn('tnum flex items-center pr-1.5 phone:pr-2', worth >= 0 ? 'text-up' : 'text-down')}>
-                {amountText(worth)}
+              <span data-testid="order-worth" className={cn('tnum flex items-center pr-1.5 phone:pr-2', (worthAt(line, at) ?? 0) >= 0 ? 'text-up' : 'text-down')}>
+                {worth}
               </span>
+            )}
+            {line.part === 'position' && onReverse !== undefined && (
+              <button type="button" data-testid="order-reverse" aria-label="Turn the position around" title="Turn the position around" disabled={waits} className={BUTTON} onClick={() => onReverse(line)}>
+                <ArrowUpDown className="size-3.5 phone:size-4" />
+              </button>
             )}
             {line.closes !== null && (
               <button
@@ -305,7 +318,7 @@ export function OrderLayer({ ref, chart, series, gone, lines, busy, decimals, la
                 aria-label={line.closes === 'cancel' ? 'Cancel the order' : 'Close the position'}
                 title={line.closes === 'cancel' ? 'Cancel the order' : 'Close the position'}
                 disabled={waits}
-                className="grid w-[22px] place-items-center text-ink-muted hover:bg-edge-strong hover:text-ink phone:w-9"
+                className={BUTTON}
                 onClick={() => onClose(line)}
               >
                 <X className="size-3.5 phone:size-4" />

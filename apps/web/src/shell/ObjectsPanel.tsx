@@ -3,6 +3,7 @@ import { Eye, EyeOff, Lock, LockOpen, Settings2, Trash2, type LucideIcon } from 
 import { useState, useSyncExternalStore, type ReactNode } from 'react';
 
 import { compactNumber } from '../chart/compactNumber.ts';
+import type { DateStyle } from '../chart/dateStyle.ts';
 import type { HoverStore } from '../chart/hover.ts';
 import { priceFormatter } from '../chart/priceFormat.ts';
 import { axisTimeLabel } from '../chart/timeFormat.ts';
@@ -20,6 +21,7 @@ interface ObjectsPanelProps {
   bars: readonly NormalizedBar[];
   decimals: number;
   timeZone: string;
+  dates: DateStyle;
   indicators: readonly ChartIndicator[];
   drawings: readonly Drawing[];
   selected: string | null;
@@ -148,7 +150,7 @@ function Value({ label, value, color }: { label: string; value: string; color?: 
   );
 }
 
-function DataWindow({ bars, decimals, timeZone, indicators, hover }: ObjectsPanelProps) {
+function DataWindow({ bars, decimals, timeZone, dates, indicators, hover }: ObjectsPanelProps) {
   const index = useSyncExternalStore(hover.subscribe, hover.get);
   const at = index !== null && index < bars.length ? index : bars.length - 1;
   const bar = bars[at];
@@ -159,7 +161,7 @@ function DataWindow({ bars, decimals, timeZone, indicators, hover }: ObjectsPane
   const sign = change > 0 ? '+' : change < 0 ? '−' : '';
   return (
     <dl data-testid="data-window" data-index={at}>
-      <Value label={index === null ? 'Newest bar' : 'Bar'} value={axisTimeLabel(bar.ts_open, timeZone)} />
+      <Value label={index === null ? 'Newest bar' : 'Bar'} value={axisTimeLabel(bar.ts_open, timeZone, dates)} />
       <Value label="Open" value={price(bar.open)} />
       <Value label="High" value={price(bar.high)} />
       <Value label="Low" value={price(bar.low)} />

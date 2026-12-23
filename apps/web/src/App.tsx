@@ -17,6 +17,8 @@ import { PriceAlertList } from './alerts/PriceAlerts.tsx';
 import { alertIdOf, alertText, dragged, levelsOf, barsFor } from './alerts/priceAlerts.ts';
 import { drawingOptions, indicatorOptions, type AlertOptions } from './alerts/options.ts';
 import { useAlertWatch, type AlertWorld } from './alerts/useAlertWatch.ts';
+import { fillChime } from './alerts/chime.ts';
+import { notices } from './alerts/notices.ts';
 import { formatFor, usePriceAlerts } from './alerts/usePriceAlerts.ts';
 import { drawnLines } from './alerts/values.ts';
 import { ChartPane, type ChartAlert, type ChartMarker, type ChartPriceLine, type CompareSeries, type NewDrawing, type RangeRequest } from './chart/ChartPane.tsx';
@@ -94,12 +96,14 @@ import { useIntervals } from './shell/intervals.ts';
 import { LayoutMenu } from './shell/LayoutMenu.tsx';
 import { ObjectsPanel } from './shell/ObjectsPanel.tsx';
 import { byDuration } from './shell/QuickDialogs.tsx';
-import { QuoteContext, type QuoteSource } from './shell/quotes.ts';
+import { QuoteContext, quoteOf, referenceClose, type QuoteSource } from './shell/quotes.ts';
 import { QuickOrder } from './shell/QuickOrder.tsx';
 import { MODULES, ModulePanel, ModuleRail, type ModuleId } from './shell/RightDock.tsx';
 import { SymbolInspector } from './shell/SymbolInspector.tsx';
 import { SymbolSearch } from './shell/SymbolSearch.tsx';
 import { TabStrip } from './shell/TabStrip.tsx';
+import { Toasts, TOAST } from './shell/Toasts.tsx';
+import { withToast, withoutToast, type Toast } from './shell/toasts.ts';
 import { ModulePage } from './shell/ModulePage.tsx';
 import { NewTabPage } from './shell/NewTabPage.tsx';
 import { PAGES, pageTitle, type PageId } from './shell/pages.ts';
@@ -113,7 +117,7 @@ import { SocialPanel } from './social/SocialPanel.tsx';
 import { EMPTY_ACTION, EmptyState as PanelEmpty } from './ui/EmptyState.tsx';
 import { MarketplacePanel } from './marketplace/MarketplacePanel.tsx';
 import { StrategyTester } from './tester/StrategyTester.tsx';
-import { entryTypeAt, tradesOn, type EntryType, type OrderLine, type Side } from './trade/orders.ts';
+import { entryTypeAt, fillMarkers, shownLines, tradesOn, type EntryType, type OrderLine, type Side } from './trade/orders.ts';
 import { OrderQuestionDialog } from './trade/OrderQuestionDialog.tsx';
 import { TradePanel, type TicketDraft } from './trade/TradePanel.tsx';
 import { useOrders } from './trade/useOrders.ts';
@@ -123,6 +127,7 @@ import { TooltipProvider } from './ui/primitives.tsx';
 import { SeriesCatalog } from './workspace/catalog.ts';
 import { ChartGrid } from './workspace/ChartGrid.tsx';
 import { useLayoutBook, type NamedLayout } from './workspace/layoutBook.ts';
+import { useTemplateBook } from './workspace/templateBook.ts';
 import { LAYOUTS } from './workspace/layouts.ts';
 import { loadWorkspace, saveWorkspace, savedPart } from './workspace/persist.ts';
 import { shownBars } from './workspace/shown.ts';
@@ -152,7 +157,6 @@ const LAYOUT_KEY = 'qt.workspace.layout';
 const SCRIPT_KEY = 'qt.scripts.open';
 /** Alerts of scripts that a notice shows in full. */
 const SHOWN_RINGS = 4;
-const TOAST = 'animate-pop-in pointer-events-auto flex max-w-full items-center gap-2 rounded-lg bg-edge-strong px-3 py-2 text-left text-[13.5px] text-ink shadow-[0_8px_24px_rgb(0_0_0/0.45)] hover:bg-panel-hover';
 /** How long the workspace rests before it is written to storage. */
 const SAVE_AFTER_MS = 400;
 
@@ -320,16 +324,21 @@ export function App() {
   const [calendarEvents, setCalendarEvents] = useState<MacroEvent[]>([]);
   const [sessionSetup, setSessionSetup] = useState<SessionSetup>(loadSessionSetup);
   const [firedAlerts, setFiredAlerts] = useState<FiredAlert[]>([]);
-  const [alertToast, setAlertToast] = useState<{ text: string; /** The panel a click opens. */ panel: ModuleId | null; key: string } | null>(null);
+  const [messages, setMessages] = useState<readonly Toast[]>([]);
   /** What alerts of scripts said, oldest first, until the user has read it. */
   const [rung, setRung] = useState<readonly string[]>([]);
-  const notice = useCallback((text: string) => setAlertToast({ text, panel: null, key: crypto.randomUUID() }), []);
+  const notice = useCallback((text: string) => setMessages((list) => withToast(list, { text, panel: null, key: crypto.randomUUID(), stays: false })), []);
+  /** The message of an alert: a click opens its panel. */
+  const alerted = useCallback((text: string, panel: ModuleId, key: string) => {
+    const toast: Toast = { text, panel, key, stays: notices().keepAlerts };
+    setMessages((list) => withToast(list, toast));
+  }, []);
   const priceAlerts = usePriceAlerts();
   const intervals = useIntervals();
   const hover = useMemo(createHoverStore, []);
   // The one OMS sign-in every server-backed panel shares (the top bar's OMS menu).
   const omsSession = useOmsSession();
-  const orders = useOrders(omsSession, notice);
+  const orders = useOrders(omsSession, notice, fillChime);
   const [omsMenuOpen, setOmsMenuOpen] = useState(false);
   const alertTracker = useRef(new AlertTracker());
   // Phones have a layout of their own around the same charts and panels.
@@ -410,10 +419,7 @@ export function App() {
     setMarketVersion((v) => v + 1);
     if (openedLake !== null && lakePersistent) void openedLake.checkpoint();
   }, [openedLake, lakePersistent]);
-  const onScreenerEvent = useCallback(
-    (event: LocalAlertEvent) => setAlertToast({ text: eventText(event), panel: 'screener', key: `screener:${event.seq}` }),
-    [],
-  );
+  const onScreenerEvent = useCallback((event: LocalAlertEvent) => alerted(eventText(event), 'screener', `screener:${event.seq}`), [alerted]);
   const onLakeWritten = useCallback(() => {
     if (openedLake !== null && lakePersistent) void openedLake.checkpoint();
   }, [openedLake, lakePersistent]);
@@ -679,14 +685,15 @@ export function App() {
       const newestFirst = [...fresh].reverse();
       setFiredAlerts((list) => [...newestFirst, ...list].slice(0, 200));
       const newest = newestFirst[0];
-      if (newest !== undefined) setAlertToast({ text: newest.text, panel: 'sessions', key: `${newest.pane}:${newest.key}` });
+      if (newest !== undefined) alerted(newest.text, 'sessions', `${newest.pane}:${newest.key}`);
     }
-  }, [panes, paneKeys, sessionsByPane, sessionSetup]);
+  }, [panes, paneKeys, sessionsByPane, sessionSetup, alerted]);
+  const passing = messages.find((m) => !m.stays)?.key;
   useEffect(() => {
-    if (alertToast === null) return;
-    const timer = window.setTimeout(() => setAlertToast(null), 6000);
+    if (passing === undefined) return;
+    const timer = window.setTimeout(() => setMessages((list) => withoutToast(list, passing)), 6000);
     return () => window.clearTimeout(timer);
-  }, [alertToast]);
+  }, [passing]);
 
   const loadTrades = useCallback(
     async (bars: readonly NormalizedBar[], start: number): Promise<ReadonlyMap<number, readonly RecordedTrade[]>> => {
@@ -1067,7 +1074,8 @@ export function App() {
   );
   const marketPrice = active?.bars.at(-1)?.close ?? null;
   const openWaitingTicket = (side: Side, price: number) => openTicket(side, price, entryTypeAt(side, price, marketPrice));
-  const charts = useChartCommands({ workspace, dispatch, shown, indicators: indicatorLists, timeZone, alerts: priceAlerts, canEdit, createDrawing, openTicket: openWaitingTicket, openPanel: setRightPanel, openScript: showScript, notice });
+  const templateBook = useTemplateBook(offline.workspace, offline.loaded);
+  const charts = useChartCommands({ workspace, dispatch, shown, indicators: indicatorLists, timeZone, templates: templateBook.templates, alerts: priceAlerts, canEdit, createDrawing, openTicket: openWaitingTicket, openPanel: setRightPanel, openScript: showScript, notice });
   const { dialog, setDialog, menu } = charts;
 
   // Named layouts.
@@ -1145,7 +1153,7 @@ export function App() {
     }),
     [seriesCatalog, workspace.drawings, offline.loaded, scripts.byId, coreReady],
   );
-  useAlertWatch(priceAlerts, quoteSource, alertWorld, (alert, text) => setAlertToast({ text, panel: 'alerts', key: `${alert.id}:${alert.fires}` }));
+  useAlertWatch(priceAlerts, quoteSource, alertWorld, (alert, text) => alerted(text, 'alerts', `${alert.id}:${alert.fires}`));
   const alertLines = useMemo(
     () =>
       panes.map((pane): readonly ChartAlert[] => {
@@ -1176,13 +1184,29 @@ export function App() {
       otherBars: own && activePane !== undefined && (activePane.chartType === 'heikin_ashi' || isPriceDriven(activePane.chartType)),
     };
   };
+  const { orders: showOrders, positions: showPositions, fills: showFills, fillLabels } = workspace.settings;
+  /** The price a day before the newest one, which a replay takes from the bars it has shown. */
+  const dayReferenceOf = (instrument: string, replayed: readonly NormalizedBar[] | null): number | null => {
+    if (!workspace.settings.percentLabel) return null;
+    if (replayed !== null) return referenceClose(replayed);
+    const { price, change } = quoteOf(quoteSource, instrument);
+    return price === null || change === null ? null : price - change;
+  };
   const orderLines = useMemo(
     () =>
       panes.map((pane): readonly OrderLine[] => {
-        const own = orders.lines.filter((line) => tradesOn(line, pane.instrument));
+        const own = shownLines(orders.lines.filter((line) => tradesOn(line, pane.instrument)), { orders: showOrders, positions: showPositions });
         return own.length === 0 ? NO_ORDERS : own;
       }),
-    [panes, orders.lines],
+    [panes, orders.lines, showOrders, showPositions],
+  );
+  const fillArrows = useMemo(
+    () =>
+      panes.map((pane): readonly ChartMarker[] => {
+        const marks = showFills && orders.fills.length > 0 ? fillMarkers(orders.fills, pane.instrument, timeframeDurationMs(pane.timeframe ?? '1m') ?? 60_000, fillLabels) : [];
+        return marks.length === 0 ? NO_MARKERS : marks;
+      }),
+    [panes, orders.fills, showFills, fillLabels],
   );
   const moveAlert = (line: string, price: number) => {
     const alert = priceAlerts.alerts.find((a) => a.id === alertIdOf(line));
@@ -1199,7 +1223,7 @@ export function App() {
     dispatch({ type: 'update-drawing', drawing });
   };
 
-  const toastBadges = useMemo(() => new Set<ModuleId>(alertToast === null || alertToast.panel === null ? [] : [alertToast.panel]), [alertToast]);
+  const toastBadges = useMemo(() => new Set<ModuleId>(messages.flatMap((m) => m.panel ?? [])), [messages]);
   // Daily bars of the active instrument (native, or resampled from a finer series).
   const dailyOfActive = useMemo(() => seriesCatalog.resolve(activeInstrument, '1d')?.bars ?? null, [activeInstrument, seriesCatalog]);
 
@@ -1343,6 +1367,7 @@ export function App() {
             bars={shown[workspace.active]?.bars ?? NO_BARS}
             decimals={charts.decimals}
             timeZone={timeZone}
+            dates={workspace.settings}
             indicators={activeIndicators.indicators}
             drawings={activePane === undefined ? NO_DRAWINGS : drawingsForPane(workspace, activePane)}
             selected={workspace.selectedDrawing}
@@ -1376,6 +1401,7 @@ export function App() {
               onChart={(id) => activeIndicators.indicators.find((i) => i.spec.id === scriptIndicatorId(id)) ?? null}
               bars={shown[workspace.active]?.bars ?? NO_BARS}
               timeZone={timeZone}
+              dates={workspace.settings}
               onAdd={(id) => {
                 dispatch({ type: 'add-indicator', pane: workspace.active, id: scriptIndicatorId(id) });
                 // On a page of its own the editor hides what it just drew.
@@ -1567,13 +1593,16 @@ export function App() {
               settings={workspace.settings}
               scale={pane.scale}
               {...(drawn.step === null ? {} : { boxSize: drawn.step })}
-              alerts={replaying === null ? (alertLines[i] ?? NO_ALERTS) : NO_ALERTS}
+              alerts={replaying === null && workspace.settings.alertLines ? (alertLines[i] ?? NO_ALERTS) : NO_ALERTS}
               onAlertMove={moveAlert}
               orders={replaying === null ? (orderLines[i] ?? NO_ORDERS) : NO_ORDERS}
               ordersBusy={orders.busy}
               marketPrice={lastClose}
+              best={replaying === null ? bestOf(pane.instrument) : null}
+              dayReference={dayReferenceOf(pane.instrument ?? series.key, replaying?.bars ?? null)}
               onOrderMove={orders.move}
               onOrderClose={orders.close}
+              onOrderReverse={orders.reverse}
               onMenu={(at) => charts.setMenu(at)}
               onHandle={charts.onHandle}
               onAutoScale={(on) => charts.onAutoScale(pane.id, on)}
@@ -1582,6 +1611,7 @@ export function App() {
                 replaying === null ? (testerMarkers.paneId === pane.id && testerMarkers.key === series.key ? testerMarkers.markers : NO_MARKERS) : replaying.markers,
                 calendarMarkers,
                 sessions.markers,
+                replaying === null ? (fillArrows[i] ?? NO_MARKERS) : NO_MARKERS,
               )}
               sessionScene={sessions.scene}
               overlayLines={sessions.lines}
@@ -1654,21 +1684,15 @@ export function App() {
           </span>
         </button>
       )}
-      {alertToast !== null && (
-        <button
-          type="button"
-          data-testid="alert-toast"
-          data-panel={alertToast.panel ?? ''}
-          className={TOAST}
-          onClick={() => {
-            setAlertToast(null);
-            if (alertToast.panel !== null) setRightPanel(alertToast.panel);
-          }}
-        >
-          {alertToast.panel !== null && <BellRing className="size-4 shrink-0 text-accent" strokeWidth={1.75} />}
-          <span className="truncate">{alertToast.text}</span>
-        </button>
-      )}
+      <Toasts
+        toasts={messages}
+        onOpen={(toast) => {
+          setMessages((list) => withoutToast(list, toast.key));
+          if (toast.panel !== null) setRightPanel(toast.panel);
+        }}
+        onClose={(toast) => setMessages((list) => withoutToast(list, toast.key))}
+        onCloseAll={() => setMessages([])}
+      />
     </>
   );
 
@@ -2005,6 +2029,7 @@ export function App() {
                     onDock={setDock}
                     replayOpen={dock === 'replay' || replay.session !== null}
                     timeZone={timeZone}
+                    hours12={workspace.settings.hours12}
                     onTimeZone={setTimeZone}
                     sessionsOn={sessionsOn}
                     onSessions={toggleSessions}
@@ -2052,7 +2077,7 @@ export function App() {
                   )}
                 </div>
               )}
-              {(alertToast !== null || rung.length > 0) && (
+              {(messages.length > 0 || rung.length > 0) && (
                 <div className="pointer-events-none absolute right-4 bottom-4 z-30 flex w-[min(420px,80%)] flex-col items-end gap-2">
                   {toasts}
                 </div>
@@ -2127,6 +2152,7 @@ export function App() {
           timeZone={timeZone}
           settings={workspace.settings}
           layoutNames={layoutBook.layouts.map((l) => l.name)}
+          templates={templateBook}
           onIndicator={(pane, key, change) => dispatch({ type: 'update-indicator', pane, key, change })}
           onDrawing={changeDrawing}
           onSettings={(settings) => dispatch({ type: 'settings', settings })}
@@ -2153,6 +2179,7 @@ export function App() {
           comparing={(activePane?.compare.length ?? 0) > 0}
           autoScale={charts.autoScale}
           settings={workspace.settings}
+          templates={templateBook.templates}
           drawing={menuDrawing}
           editable={menuDrawing !== null && canEdit(menuDrawing)}
           indicator={menuIndicator}

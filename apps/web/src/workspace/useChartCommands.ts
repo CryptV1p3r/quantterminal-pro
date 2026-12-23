@@ -11,6 +11,7 @@ import type { ChartCommand } from '../chart/ChartMenu.tsx';
 import type { NewDrawing } from '../chart/ChartPane.tsx';
 import type { ChartHandle, PaneMenu } from '../chart/handle.ts';
 import { priceFormatter } from '../chart/priceFormat.ts';
+import { DEFAULT_LOOK, withLook } from '../chart/settings.ts';
 import { composeSnapshot } from '../chart/snapshot.ts';
 import { axisTimeLabel } from '../chart/timeFormat.ts';
 import { downloadFile } from '../data/download.ts';
@@ -23,6 +24,7 @@ import type { ShortcutActions } from '../shell/useShortcuts.ts';
 import type { Side } from '../trade/orders.ts';
 import type { ShownBars } from './shown.ts';
 import type { WorkspaceAction, WorkspaceState } from './state.ts';
+import type { ChartTemplate } from './templateBook.ts';
 
 interface ChartCommandDeps {
   workspace: WorkspaceState;
@@ -31,6 +33,7 @@ interface ChartCommandDeps {
   shown: readonly (ShownBars | null)[];
   indicators: readonly (readonly ChartIndicator[])[];
   timeZone: string;
+  templates: readonly ChartTemplate[];
   alerts: PriceAlerts;
   canEdit: (drawing: Drawing) => boolean;
   createDrawing: (pane: number, drawing: NewDrawing) => void;
@@ -115,7 +118,7 @@ export function useChartCommands(deps: ChartCommandDeps) {
           timeframe: newest.timeframe,
           values: `O ${formatPrice(newest.open)}  H ${formatPrice(newest.high)}  L ${formatPrice(newest.low)}  C ${formatPrice(newest.close)}`,
           indicators: (deps.indicators[active] ?? []).filter((i) => !i.hidden).map((i) => `${i.title.short} ${i.title.inputs}`.trim()).join(', '),
-          time: `${axisTimeLabel(now, timeZone)} ${timeZone.replaceAll('_', ' ')}`,
+          time: `${axisTimeLabel(now, timeZone, workspace.settings)} ${timeZone.replaceAll('_', ' ')}`,
         },
         workspace.settings.background,
       );
@@ -218,6 +221,15 @@ export function useChartCommands(deps: ChartCommandDeps) {
         return void snapshot('file');
       case 'chart-settings':
         return setDialog({ kind: 'chart' });
+      case 'save-template':
+        return setDialog({ kind: 'template-name' });
+      case 'default-look':
+        return dispatch({ type: 'settings', settings: withLook(workspace.settings, DEFAULT_LOOK) });
+      case 'template': {
+        const template = deps.templates.find((t) => t.id === command.id);
+        if (template !== undefined) dispatch({ type: 'settings', settings: withLook(workspace.settings, template.look) });
+        return;
+      }
       case 'objects':
         return openPanel('objects');
       case 'paste':

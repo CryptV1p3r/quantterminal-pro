@@ -78,16 +78,23 @@ bash scripts/verify.sh
 * 42 drawing tools with styles, templates per tool, lock, hide, copy and paste, on every chart of the same symbol.
 * Right-click a chart, its price scale, an indicator or a drawing for what can be done there. The object list on the
   right rail shows everything on the chart and the values under the crosshair.
+* **Chart settings** (right-click a chart) decide how every chart looks: separate colors for bodies, borders and wicks,
+  coloring by the close before, the grid, the crosshair, a plain or gradient background, the text on the scales, the
+  market's name, its change in percent and the bid and ask beside the price, lines between days, the date format and
+  AM/PM. **Template** at the bottom keeps a look under a name and switches between the ones you kept.
 * The workspace comes back as you left it. `Ctrl+S` saves it as a named layout.
 * `Alt+A` sets an alert at the pointer: a level, a price channel, or a move in percent, once or every time, for as long
   as you say, with a sound. The bell of a selected drawing sets one on its line or area, and the alert follows when you
   move the drawing. Right-click an indicator, your own ones included, to be told when it reaches a level or another line.
   **Add a condition** joins up to five that have to hold on the same bar, such as the RSI below 30 while the price is
-  above its EMA. These alerts work while the page is open; smart alerts on the OMS work without it.
+  above its EMA. These alerts work while the page is open; smart alerts on the OMS work without it. The volume, and
+  whether messages stay until you close them, are in the chart settings under **Alerts**.
 * **Orders on the chart:** connect the OMS and your paper orders and positions are lines on every chart of their market.
   Right-click a price to buy or sell there. Drag the entry, the stop or a target to change the order (the stop and targets
   come along with the entry), press `Esc` to let go, or close it with the X on its label. The label of a target or stop
-  says what you would win or lose there.
+  says what you would win or lose there. The two arrows on the label of a position turn it around: it is closed at the
+  market and the same size opened the other way, with the stop and the targets at the same distances. An arrow marks
+  every fill, with a sound. The chart settings under **Trading** hide any of it and show profit in money, percent or both.
 * **Replay** plays the past back: click the bar to start after, or take a date, the first bar or a random one. `Shift`
   with the arrow keys plays, pauses and steps, and paper orders fill on the replayed prices.
 * The **Strategy Tester** reports the account beside buying and holding, drawdowns, results by month, quarter, year and

@@ -18,13 +18,14 @@ import { ScriptSettings } from '../scripts/ScriptSettings.tsx';
 import { scriptIdOf } from '../scripts/ids.ts';
 import type { UserScript } from '../scripts/model.ts';
 import type { PaneState } from '../workspace/state.ts';
+import type { TemplateBook } from '../workspace/templateBook.ts';
 import { NameDialog } from './LayoutMenu.tsx';
 import { GoToDialog, IntervalDialog, ShortcutsDialog } from './QuickDialogs.tsx';
 
 export type ChartDialog =
   | { kind: 'indicator'; pane: number; key: string }
   | { kind: 'drawing'; id: string }
-  | { kind: 'chart' | 'goto' | 'shortcuts' | 'layout-name' | 'new-layout' }
+  | { kind: 'chart' | 'goto' | 'shortcuts' | 'layout-name' | 'new-layout' | 'template-name' }
   | { kind: 'interval'; text: string }
   | { kind: 'price-alert'; draft: AlertDraft };
 
@@ -44,6 +45,7 @@ interface ChartDialogsProps {
   timeZone: string;
   settings: ChartSettings;
   layoutNames: readonly string[];
+  templates: TemplateBook;
   onIndicator: (pane: number, key: string, change: IndicatorChange) => void;
   onDrawing: (drawing: Drawing) => void;
   onSettings: (settings: ChartSettings) => void;
@@ -81,7 +83,7 @@ export function ChartDialogs(p: ChartDialogsProps) {
     }
     case 'chart':
       return p.active === undefined ? null : (
-        <ChartSettingsDialog settings={p.settings} onChange={p.onSettings} chartType={p.active.chartType} synthetic={p.active.synthetic} drawnStep={p.drawnStep} onSynthetic={p.onSynthetic} onClose={onClose} />
+        <ChartSettingsDialog settings={p.settings} templates={p.templates} onChange={p.onSettings} chartType={p.active.chartType} synthetic={p.active.synthetic} drawnStep={p.drawnStep} onSynthetic={p.onSynthetic} onClose={onClose} />
       );
     case 'goto': {
       const [first, last] = [p.bars[0], p.bars.at(-1)];
@@ -93,6 +95,8 @@ export function ChartDialogs(p: ChartDialogsProps) {
       return <NameDialog title="Save layout" action="Save" initial="" taken={p.layoutNames} replaces onName={p.onLayoutName} onClose={onClose} />;
     case 'new-layout':
       return <NameDialog title="New layout" action="Create" initial="" taken={p.layoutNames} onName={p.onNewLayout} onClose={onClose} />;
+    case 'template-name':
+      return <NameDialog what="template" title="Save template" action="Save" initial="" taken={p.templates.templates.map((t) => t.name)} replaces onName={(name) => p.templates.save(name, p.settings)} onClose={onClose} />;
     case 'price-alert':
       return <PriceAlertDialog draft={dialog.draft} options={p.alertOptions(dialog.draft.instrument)} timeZone={p.timeZone} onSave={(alert) => p.onAlert(dialog.draft.id, alert)} onClose={onClose} />;
     case 'shortcuts':

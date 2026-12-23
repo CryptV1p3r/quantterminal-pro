@@ -3,31 +3,44 @@
 import type { NormalizedBar } from '@quantterminal/sdk';
 import type { CandlestickData, HistogramData, UTCTimestamp } from 'lightweight-charts';
 
+import type { ColorBase } from './settings.ts';
+
 /** LWC time is whole UTC seconds; bars are epoch milliseconds (minimum timeframe 1s). */
 export function toChartTime(tsMs: number): UTCTimestamp {
   return Math.floor(tsMs / 1000) as UTCTimestamp;
 }
 
-/** Candles in ascending time order. Input must be one series sorted by `ts_open`. */
-export function toCandles(bars: readonly NormalizedBar[]): CandlestickData<UTCTimestamp>[] {
-  return bars.map((bar) => ({
+/** Whether a bar counts as risen: against its own open, or against the close of the bar before it (`before`; the first has none). */
+export const hasRisen = (bar: Pick<NormalizedBar, 'open' | 'close'>, before: Pick<NormalizedBar, 'close'> | undefined, by: ColorBase): boolean => bar.close >= (by === 'previous' ? (before?.close ?? bar.open) : bar.open);
+
+/** Colours of one candle, for a chart that does not colour by open and close as the library does. */
+export interface CandlePaint {
+  color: string;
+  borderColor: string;
+  wickColor: string;
+}
+
+/**
+ * Candles in ascending time order. Input must be one series sorted by `ts_open`; `paint` gives each
+ * its own colours and `before` is the bar ahead of the first.
+ */
+export function toCandles(bars: readonly NormalizedBar[], paint?: ((bar: NormalizedBar, before: NormalizedBar | undefined) => CandlePaint) | null, before?: NormalizedBar): CandlestickData<UTCTimestamp>[] {
+  return bars.map((bar, i) => ({
     time: toChartTime(bar.ts_open),
     open: bar.open,
     high: bar.high,
     low: bar.low,
     close: bar.close,
+    ...paint?.(bar, bars[i - 1] ?? before),
   }));
 }
 
-/** Volume histogram coloured by candle direction. */
-export function toVolume(
-  bars: readonly NormalizedBar[],
-  colors: { up: string; down: string },
-): HistogramData<UTCTimestamp>[] {
-  return bars.map((bar) => ({
+/** Volume histogram coloured like the candles. */
+export function toVolume(bars: readonly NormalizedBar[], colors: { up: string; down: string; by: ColorBase }, before?: NormalizedBar): HistogramData<UTCTimestamp>[] {
+  return bars.map((bar, i) => ({
     time: toChartTime(bar.ts_open),
     value: bar.volume,
-    color: bar.close >= bar.open ? colors.up : colors.down,
+    color: hasRisen(bar, bars[i - 1] ?? before, colors.by) ? colors.up : colors.down,
   }));
 }
 

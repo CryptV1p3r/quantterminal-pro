@@ -1,7 +1,7 @@
 import type { NormalizedBar } from '@quantterminal/sdk';
 import { describe, expect, it } from 'vitest';
 
-import { priceDecimals, toCandles, toChartTime, toVolume } from './adapters.ts';
+import { hasRisen, priceDecimals, toCandles, toChartTime, toVolume } from './adapters.ts';
 
 const bar = (ts_open: number, open: number, close: number): NormalizedBar => ({
   symbol: 'BTC-USDT',
@@ -30,7 +30,23 @@ describe('chart adapters', () => {
       { time: 60, open: 10, high: 13, low: 9, close: 12 },
       { time: 120, open: 12, high: 13, low: 10, close: 11 },
     ]);
-    expect(toVolume(bars, { up: 'u', down: 'd' }).map((v) => v.color)).toEqual(['u', 'd']);
+    expect(toVolume(bars, { up: 'u', down: 'd', by: 'open' }).map((v) => v.color)).toEqual(['u', 'd']);
+  });
+
+  it('colours by the close before when asked to', () => {
+    // The second bar closes above its open and below the close before it, the third the other way round.
+    const bars = [bar(60_000, 10, 12), bar(120_000, 10, 11), bar(180_000, 14, 13)];
+    const colors = (by: 'open' | 'previous', before?: NormalizedBar) => toVolume(bars, { up: 'u', down: 'd', by }, before).map((v) => v.color);
+    expect(colors('open')).toEqual(['u', 'u', 'd']);
+    // The first has none before it and goes by its own open, unless the bar ahead of it is known.
+    expect(colors('previous')).toEqual(['u', 'd', 'u']);
+    expect(colors('previous', bar(0, 20, 20))).toEqual(['d', 'd', 'u']);
+    const paint = (b: NormalizedBar, before: NormalizedBar | undefined) => {
+      const color = hasRisen(b, before, 'previous') ? 'u' : 'd';
+      return { color, borderColor: color, wickColor: color };
+    };
+    expect(toCandles(bars, paint).map((c) => c.color)).toEqual(['u', 'd', 'u']);
+    expect(toCandles(bars, paint, bar(0, 20, 20)).map((c) => c.color)).toEqual(['d', 'd', 'u']);
   });
 });
 

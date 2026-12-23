@@ -493,6 +493,38 @@ test('an own script runs on as prices come in, and rings while a bar trades', as
   replay.stop();
 });
 
+test('bid and ask lines follow the stream, and the price label can name the market and its change', async ({ page }) => {
+  test.setTimeout(90_000);
+  const replay = new Replay();
+  await replay.install(page);
+  await page.goto('/');
+  await expect(page.getByTestId('lake-status')).toContainText('Lake:', { timeout: 60_000 });
+  await page.getByTestId('live-toggle').click();
+  await expect(page.getByTestId('live-badge')).toHaveAttribute('data-state', 'live', { timeout: 30_000 });
+  const pane = page.getByTestId('chart-pane').first();
+  await expect(pane).not.toHaveAttribute('data-bid-ask');
+  await expect(pane).toHaveAttribute('data-live-title', '');
+
+  await page.getByTestId('chart-surface').first().click({ button: 'right', position: { x: 420, y: 260 } });
+  await page.getByTestId('menu-chart-settings').click();
+  await page.getByTestId('settings-section-scales').click();
+  for (const key of ['bidAsk', 'nameLabel', 'percentLabel']) await page.getByTestId(`setting-${key}`).click();
+  await page.getByTestId('chart-settings').getByRole('button', { name: 'Done' }).click();
+
+  await expect(pane).toHaveAttribute('data-live-title', /^BTCUSDT  [+−]\d+\.\d\d%$/);
+  const quotes = async () => ((await pane.getAttribute('data-bid-ask')) ?? '').split(' ').map(Number);
+  await expect.poll(async () => (await quotes()).filter((price) => price > 90_000).length).toBe(2);
+  const before = await quotes();
+  expect(before[0]).toBeLessThan(before[1] as number);
+  await expect.poll(quotes, { timeout: 15_000 }).not.toEqual(before);
+  await page.screenshot({ path: `${SCREENSHOT_DIR}/live-bid-ask.png` });
+
+  // Without the stream there is nothing to quote: the lines go rather than stand at an old price.
+  await page.getByTestId('live-toggle').click();
+  await expect.poll(async () => ((await pane.getAttribute('data-bid-ask')) ?? '').trim()).toBe('');
+  replay.stop();
+});
+
 test('the live controls and badge follow the active chart', async ({ page }) => {
   test.setTimeout(90_000);
   await page.setViewportSize({ width: 1600, height: 1000 });

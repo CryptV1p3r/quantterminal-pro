@@ -96,6 +96,21 @@
   }
 }
 
+/* A chart whose background the user made light: what lies on it in the interface's neutral colours turns dark. `LIGHT` in `ui/palette.ts` holds the same. */
+[data-light] {
+  --color-canvas: #ffffff;
+  --color-panel: #ffffff;
+  --color-panel-raised: #ececec;
+  --color-panel-hover: #dedede;
+  --color-panel-edge: #dcdcdc;
+  --color-edge-strong: #c8c8c8;
+  --color-ink: #1a1a1a;
+  --color-ink-muted: #5c5c5c;
+  --color-ink-faint: #808080;
+  --color-accent: #111111;
+  --color-accent-strong: #000000;
+}
+
 html,
 body {
   /* Native controls (selects, checkboxes, scrollbars, date inputs) render dark too; WebKitGTK

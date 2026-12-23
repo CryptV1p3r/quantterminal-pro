@@ -7,12 +7,12 @@
 import { expect, type Locator, type Page, test } from '@playwright/test';
 
 import { fingersOn, PHONE, restingBox } from './fingers.ts';
-import { SCREENSHOT_DIR, market } from './fixtures.ts';
+import { SCREENSHOT_DIR, market, walk } from './fixtures.ts';
 import { startOms, type Oms } from './oms.ts';
 import { signInOms } from './shell.ts';
 
 interface Bracket {
-  order: { order_id: string; entry_type: string; entry_price: number; qty: number; take_profit_legs: { target_price: number }[]; stop_loss_leg: { stop_price: number } };
+  order: { order_id: string; side: string; entry_type: string; entry_price: number; qty: number; take_profit_legs: { target_price: number }[]; stop_loss_leg: { stop_price: number } };
   state: string;
   terminal: boolean;
   position: number;
@@ -25,7 +25,7 @@ let oms: Oms;
 
 test.beforeAll(async () => {
   test.setTimeout(120_000);
-  oms = await startOms({ name: 'chart-orders', instruments: ['BTC-USDT'] });
+  oms = await startOms({ name: 'chart-orders', instruments: ['BTC-USDT', 'ETH-USDT'] });
 });
 test.afterAll(async () => oms.stop());
 
@@ -175,6 +175,80 @@ test('orders placed elsewhere show up, only on charts of their market, and a wai
   const other = rows.map((r) => ({ ...r, symbol: 'ETHUSDT' }));
   await page.locator('input[type=file]').first().setInputFiles({ name: 'eth.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(other)) });
   await expect(page.getByTestId('chart-pane')).toHaveAttribute('data-orders', '0');
+});
+
+/** Hourly bars up to the present, because an order fills now. One that is about to begin is there already. */
+function hoursToNow() {
+  const [step, count] = [3_600_000, 300];
+  const start = Math.floor((Date.now() + 300_000) / step) * step - (count - 1) * step;
+  const bars = walk({ symbol: 'BTCUSDT', venue: 'binance', timeframe: '1h', stepMs: step, start, count, price: 97_000, vol: 0.004, seed: 1 });
+  return { bars, price: bars.at(-1)?.close ?? 0 };
+}
+
+test('fills leave arrows and a sound, a position shows its profit in percent, turns around and can be hidden', async ({ page }) => {
+  const { bars, price } = hoursToNow();
+  // Counts the notes the page plays.
+  await page.addInitScript(() => {
+    window.localStorage.setItem('qt.trade.account', 'fills');
+    const [page, make] = [window as unknown as { notes: number }, AudioContext.prototype.createOscillator];
+    page.notes = 0;
+    AudioContext.prototype.createOscillator = function (this: AudioContext) {
+      page.notes += 1;
+      return make.call(this);
+    };
+  });
+  const notes = () => page.evaluate(() => (window as unknown as { notes: number }).notes);
+  await oms.book('ETH-USDT', [[tick(price) - 0.5, 50]], [[tick(price) + 0.5, 50]]);
+  await page.goto('/');
+  await page.locator('input[type=file]').first().setInputFiles({ name: 'eth.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(bars.map((b) => ({ ...b, symbol: 'ETHUSDT' })))) });
+  const pane = page.getByTestId('chart-pane');
+  await expect(pane).toHaveAttribute('data-bars', String(bars.length));
+  await signInOms(page, oms.url, oms.token);
+  await expect(pane).toHaveAttribute('data-markers', '0');
+
+  await place('fills', { symbol: 'ETH-USDT', entry_price: tick(price + 5), take_profit_legs: [{ target_price: tick(price * 1.02), qty_fraction: 1 }], stop_loss_leg: { stop_price: tick(price * 0.98) } });
+  await expect(tag(page, 'position')).toBeVisible();
+  await expect(pane).toHaveAttribute('data-markers', '1');
+  await expect.poll(notes).toBe(2);
+  const worth = (part: string) => tag(page, part).getByTestId('order-worth');
+  await expect(worth('target')).toHaveText(/^\+[^%]+$/);
+
+  // What a stop and a target would bring, in percent, and a position with both.
+  const settings = async (change: () => Promise<void>) => {
+    await page.getByTestId('chart-surface').first().click({ button: 'right', position: { x: 300, y: 90 } });
+    await page.getByTestId('menu-chart-settings').click();
+    await page.getByTestId('settings-section-trading').click();
+    await change();
+    await page.getByTestId('settings-done').click();
+  };
+  await settings(async () => {
+    await page.getByTestId('setting-exitProfit').selectOption('percent');
+    await page.getByTestId('setting-positionProfit').selectOption('both');
+    await page.screenshot({ path: `${SCREENSHOT_DIR}/chart-settings-trading.png` });
+  });
+  await expect(worth('target')).toHaveText(/^\+[12]\.\d\d%$/);
+  await expect(worth('stop')).toHaveText(/^−[12]\.\d\d%$/);
+  await expect(worth('position')).toHaveText(/%/);
+  await page.screenshot({ path: `${SCREENSHOT_DIR}/chart-fills.png` });
+
+  // Turned around: the long is sold and as much is sold short.
+  await tag(page, 'position').getByTestId('order-reverse').click();
+  await expect(page.getByTestId('order-question')).toContainText('Turn the position around?');
+  await page.getByTestId('order-question-yes').click();
+  await expect.poll(async () => (await bracketsOf('fills')).map((b) => [b.order.side, b.position])).toEqual([['SELL', 0.1]]);
+  await expect(pane).toHaveAttribute('data-markers', '3');
+  await expect(tag(page, 'position')).toHaveCount(1);
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: `${SCREENSHOT_DIR}/chart-reversed.png` });
+
+  // Out of sight, and still there.
+  await settings(async () => {
+    await page.getByTestId('setting-positions').click();
+    await page.getByTestId('setting-fills').click();
+  });
+  await expect(page.getByTestId('order-tag')).toHaveCount(0);
+  await expect(pane).toHaveAttribute('data-markers', '0');
+  expect(await bracketsOf('fills')).toHaveLength(1);
 });
 
 test.describe('on a phone', () => {

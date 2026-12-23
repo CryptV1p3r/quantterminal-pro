@@ -1,6 +1,6 @@
 /** The chart as a picture: what is on screen under a line that says what it is. */
 
-import { CANVAS_SANS, PALETTE } from '../ui/palette.ts';
+import { CANVAS_SANS, neutralsOn } from '../ui/palette.ts';
 
 export interface SnapshotLabel {
   symbol: string;
@@ -32,14 +32,15 @@ export async function composeSnapshot(chart: HTMLCanvasElement, label: SnapshotL
     ctx.fillText(value, x, y * scale);
     return x + ctx.measureText(value).width;
   };
+  const { ink, muted } = neutralsOn(background);
   ctx.textBaseline = 'alphabetic';
   const left = 16 * scale;
   const gap = 10 * scale;
-  let x = text(label.symbol, left, 28, 16, PALETTE.ink, 600);
-  x = text(`${label.timeframe}, ${label.venue}`, x + gap, 28, 13, PALETTE.muted);
-  text(label.values, x + gap * 1.6, 28, 13, PALETTE.ink);
-  if (label.indicators !== '') text(label.indicators, left, 48, 12, PALETTE.muted);
+  let x = text(label.symbol, left, 28, 16, ink, 600);
+  x = text(`${label.timeframe}, ${label.venue}`, x + gap, 28, 13, muted);
+  text(label.values, x + gap * 1.6, 28, 13, ink);
+  if (label.indicators !== '') text(label.indicators, left, 48, 12, muted);
   ctx.textAlign = 'right';
-  text(label.time, canvas.width - left, 28, 12, PALETTE.muted);
+  text(label.time, canvas.width - left, 28, 12, muted);
   return new Promise((resolve, reject) => canvas.toBlob((blob) => (blob === null ? reject(new Error('the picture could not be written')) : resolve(blob)), 'image/png'));
 }
