@@ -154,10 +154,12 @@ the OMS does not report as simulated unless the server runs with `--allow-live`.
 | GET | `/v1/brackets` | List (`account_id`, `state`, `active`, `limit`) |
 | GET | `/v1/brackets/{id}` / `/journal` | One bracket; its event and command journal |
 | POST | `/v1/brackets/{id}/cancel`, `/flatten` | Cancel before fill; close at market |
+| POST | `/v1/brackets/{id}/reverse` | Close the position at the market, then open the same quantity the other way with stop and targets at the same distances. 409 when the position has not closed within 5 s: nothing else is sent then. Refused on spot venues for a long |
 | PATCH | `/v1/brackets/{id}/stop`, `/targets/{leg}` | Move the stop or a target |
 | PATCH | `/v1/brackets/{id}/entry` | Move a waiting entry (`entry_price`); `shift_exits` takes the stop and targets along. Refused once it has started to fill, and for a trigger the market has already passed |
 | POST | `/v1/accounts/{account}/cancel-all` | Cancel every active bracket of the account |
 | GET | `/v1/accounts/{account}/positions` | `PortfolioPosition` rows from the venues |
+| GET | `/v1/accounts/{account}/fills` | Executions, newest first (`venue`, `symbol`, `since`, `limit`): role, side, quantity, price, fee and time |
 | GET | `/v1/accounts/{account}/export/{brackets,positions}` | Account-linked export as canonical Parquet, CSV or Arrow (`format=`), importable by both SDKs and the browser lake |
 | POST | `/v1/preview` | Expected fill, slippage, fees and gas |
 | POST / GET | `/v1/strategies/graduations` | Validate a strategy (the OMS reruns the six checks); list graduations |

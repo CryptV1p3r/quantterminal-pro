@@ -513,6 +513,29 @@ def test_moving_the_entry_can_take_the_exits_along() -> None:
     assert s.b.progress.initial_stop == 85.0
 
 
+def test_the_entry_cannot_pass_the_price_where_the_stop_starts_to_trail() -> None:
+    order = bracket_order(
+        stop_loss_leg={
+            "stop_price": 95.0,
+            "trigger_type": "MARKET",
+            "status": "PENDING",
+            "trailing_config": {
+                "trail_type": "ABSOLUTE",
+                "trail_value": 5.0,
+                "activation_price": 105.0,
+            },
+        }
+    )
+    s = Script(managed(order))
+    s.start()
+    before = s.b.order
+    with pytest.raises(InvalidRequestError, match="starts to trail"):
+        move_entry(s, 105.5)
+    assert s.b.order == before
+    move_entry(s, 105.0)
+    assert s.b.order.entry_price == 105.0
+
+
 def test_moving_the_entry_replaces_it_where_orders_cannot_be_amended() -> None:
     s = Script(managed(caps=NO_AMEND))
     s.start()

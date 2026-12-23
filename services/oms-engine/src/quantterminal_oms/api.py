@@ -64,6 +64,7 @@ from .identity import Identity, IdentityError, Principal, UnknownUserError, User
 from .keys import DelegatedKey, KeyVault, VaultError
 from .machine import InvalidRequestError, ManagedBracket
 from .notify import PushNotifier, PushSubscription
+from .reverse import StillClosingError, reverse
 from .smart_alerts import (
     BracketAction,
     SmartAlert,
@@ -71,7 +72,7 @@ from .smart_alerts import (
     SmartAlerts,
     compile_rule,
 )
-from .store import UnknownBracketError
+from .store import Fill, UnknownBracketError
 from .venues.base import BookLevel, ExecutionPreview, OrderBook, PreviewRequest, VenueConfigError
 from .venues.hyperliquid import HyperliquidAgents
 from .venues.paper import PaperVenue
@@ -436,6 +437,13 @@ class BracketView(BaseModel):
         )
 
 
+class ReversalView(BaseModel):
+    """A position turned around: the bracket that ended and the one opened the other way."""
+
+    closed: BracketView
+    opened: BracketView
+
+
 class UserIn(_Body):
     name: str = Field(min_length=1, max_length=48)
     accounts: list[str] = Field(default_factory=list, max_length=64)
@@ -553,6 +561,10 @@ def create_app(
     @app.exception_handler(InvalidRequestError)
     async def _invalid(_: Request, error: InvalidRequestError) -> JSONResponse:
         return JSONResponse({"detail": str(error)}, status_code=422)
+
+    @app.exception_handler(StillClosingError)
+    async def _still_closing(_: Request, error: StillClosingError) -> JSONResponse:
+        return JSONResponse({"detail": str(error)}, status_code=409)
 
     @app.exception_handler(UnknownBracketError)
     async def _unknown(_: Request, error: UnknownBracketError) -> JSONResponse:
@@ -753,6 +765,15 @@ def create_app(
         b = await engine.request(FlattenRequested(ts=engine.clock(), order_id=order_id))
         return BracketView.of(b)
 
+    @router.post("/v1/brackets/{order_id}/reverse")
+    async def turn_around(order_id: str, who: Caller) -> ReversalView:
+        """Closes the position at the market, then opens the same quantity the other way with
+        the stop and the targets at the same distances. Answers 409 when the position does not
+        close in time: nothing else is sent then."""
+        own_bracket(who, order_id)
+        done = await reverse(engine, order_id)
+        return ReversalView(closed=BracketView.of(done.closed), opened=BracketView.of(done.opened))
+
     @router.patch("/v1/brackets/{order_id}/stop")
     async def move_stop(order_id: str, body: StopIn, who: Caller) -> BracketView:
         own_bracket(who, order_id)
@@ -802,6 +823,21 @@ def create_app(
     ) -> list[PortfolioPosition]:
         own(who, account_id)
         return await engine.positions(account_id, venue)
+
+    @router.get("/v1/accounts/{account_id}/fills")
+    async def fills(
+        account_id: str,
+        who: Caller,
+        venue: str | None = None,
+        symbol: str | None = None,
+        since: Annotated[int | None, Query(ge=0, le=MAX_TS_MS)] = None,
+        limit: Annotated[int, Query(ge=1, le=5000)] = 1000,
+    ) -> list[Fill]:
+        """What the account's orders were filled at, newest first."""
+        own(who, account_id)
+        return engine.store.fills(
+            account_id=account_id, venue=venue, symbol=symbol, since=since, limit=limit
+        )
 
     @router.get("/v1/accounts/{account_id}/export/{table}")
     async def export(
