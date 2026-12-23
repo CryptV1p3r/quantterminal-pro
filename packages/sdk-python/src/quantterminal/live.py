@@ -79,6 +79,7 @@ __all__ = [
     "http_json",
     "hyperliquid_candle_request",
     "hyperliquid_subscribe",
+    "is_loopback",
     "next_open",
     "parse_binance_frame",
     "parse_binance_klines",
@@ -549,7 +550,8 @@ def _rename(bar: NormalizedBar, symbol: str) -> NormalizedBar:
 JsonFetch = Callable[[str, bytes | None], Any]
 
 
-def _is_loopback(url: str) -> bool:
+def is_loopback(url: str) -> bool:
+    """Whether ``url`` points at this machine (no proxy applies there)."""
     host = urllib.parse.urlsplit(url).hostname or ""
     if host == "localhost":
         return True
@@ -569,7 +571,7 @@ def http_json(url: str, body: bytes | None = None, *, timeout: float = 15.0) -> 
     if body is not None:
         headers["Content-Type"] = "application/json"
     request = urllib.request.Request(url, data=body, headers=headers)
-    opener = _DIRECT if _is_loopback(url) else urllib.request.build_opener()
+    opener = _DIRECT if is_loopback(url) else urllib.request.build_opener()
     try:
         with opener.open(request, timeout=timeout) as response:
             return json.loads(response.read())
@@ -925,7 +927,7 @@ class LiveBarFeed:
         state.url = url
         state.state = "connecting" if state.connects == 0 else "reconnecting"
         queue: asyncio.Queue[str | bytes | BaseException | _Wake] = asyncio.Queue()
-        proxy: Literal[True] | None = None if _is_loopback(url) else True
+        proxy: Literal[True] | None = None if is_loopback(url) else True
         async with connect(
             url,
             proxy=proxy,

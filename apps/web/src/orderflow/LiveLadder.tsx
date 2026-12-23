@@ -91,7 +91,7 @@ export function LiveLadder({ source, connected, icebergs, absorptions, onRewind 
     setPinned(true);
   };
   return (
-    <div className="flex h-full min-h-0 flex-col gap-1.5 text-[12px]">
+    <div className="flex h-full min-h-0 flex-col gap-1.5 text-[13px]">
       <div className="flex h-7 items-center gap-1">
         <BookStatus state={state} testId="dom-state" />
         <span className="flex-1" />

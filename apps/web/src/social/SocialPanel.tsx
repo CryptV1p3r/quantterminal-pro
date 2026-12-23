@@ -154,7 +154,7 @@ export function SocialPanel() {
               {key !== null && (
                 <span data-testid="ledger-key" data-key-id={key.key_id} title="Every entry is checked in this browser against this pinned OMS key">
                   {' '}
-                  · attestation key <span className="font-mono text-[11px]">{key.key_id}</span> pinned
+                  · attestation key <span className="font-mono text-[13px]">{key.key_id}</span> pinned
                 </span>
               )}
             </span>
@@ -223,22 +223,22 @@ export function SocialPanel() {
                       <PairMark instrument={`${s.signal.symbol}@${s.execution.venue}`} size={16} />
                       {s.signal.symbol}
                     </span>
-                    {s.flagged && <span className="rounded bg-warn/15 px-1.5 text-[11px] text-warn">flagged</span>}
-                    <span className="rounded bg-panel-hover px-1.5 text-[11px] text-ink-muted">{s.execution.simulated ? 'paper' : 'live'}</span>
+                    {s.flagged && <span className="rounded bg-warn/15 px-1.5 text-[13px] text-warn">flagged</span>}
+                    <span className="rounded bg-panel-hover px-1.5 text-[13px] text-ink-muted">{s.execution.simulated ? 'paper' : 'live'}</span>
                     <span className="tnum ml-auto text-ink-faint">{when(s.signal.entry_ts)}</span>
                   </div>
                   <p className="leading-snug break-words whitespace-pre-wrap text-ink">{s.text}</p>
                   <dl className="tnum grid grid-cols-3 gap-2 rounded bg-canvas/60 px-2 py-1.5">
                     <div>
-                      <dt className="text-[10px] text-ink-faint">Entry</dt>
+                      <dt className="text-[12px] text-ink-faint">Entry</dt>
                       <dd className="text-ink">{fmt(s.signal.entry_price, 4)}</dd>
                     </div>
                     <div>
-                      <dt className="text-[10px] text-ink-faint">Stop</dt>
+                      <dt className="text-[12px] text-ink-faint">Stop</dt>
                       <dd className="text-down">{fmt(s.signal.stop_price, 4)}</dd>
                     </div>
                     <div>
-                      <dt className="text-[10px] text-ink-faint">Target</dt>
+                      <dt className="text-[12px] text-ink-faint">Target</dt>
                       <dd className="text-up">{fmt(s.signal.target_price, 4)}</dd>
                     </div>
                   </dl>
@@ -252,7 +252,7 @@ export function SocialPanel() {
                       <span>Open</span>
                     )}
                   </div>
-                  <div className="truncate text-[11px] text-ink-faint" title={`Ticket ${s.execution.order_id} on ${s.execution.venue}`}>
+                  <div className="truncate text-[13px] text-ink-faint" title={`Ticket ${s.execution.order_id} on ${s.execution.venue}`}>
                     Ticket {s.execution.order_id.slice(0, 12)} on {s.execution.venue} · ledger #{s.ledger.publish_seq} {short(s.ledger.publish_hash)}
                     {s.ledger.resolve_seq !== undefined && ` → #${s.ledger.resolve_seq}`}
                   </div>
@@ -329,7 +329,7 @@ export function SocialPanel() {
         <section {...pane('reputation')}>
           <div className="overflow-x-auto">
             <table data-testid="social-leaderboard" className="w-full text-left">
-              <thead className="text-[11px] text-ink-faint">
+              <thead className="text-[13px] text-ink-faint">
                 <tr className="[&>th]:px-1.5 [&>th]:py-1 [&>th]:font-normal">
                   <th>Author</th>
                   <th className="text-right">Score</th>

@@ -1,0 +1,51 @@
+//@version=6
+indicator("RSI with divergences", "RSI Div", precision = 1, max_lines_count = 100, max_labels_count = 100)
+
+length = input.int(14, "Length", minval = 1)
+high_ = input.float(70, "Overbought", minval = 50, maxval = 100)
+low_ = input.float(30, "Oversold", minval = 0, maxval = 50)
+wing = input.int(5, "Bars around a turn", minval = 1, maxval = 50, group = "Divergences")
+show = input.bool(true, "Show divergences", group = "Divergences")
+
+rsi = ta.rsi(close, length)
+
+type Turn
+    int bar
+    float price
+    float value
+
+// The turns before the newest one, so two can be compared.
+var Turn lastLow = na
+var Turn lastHigh = na
+bullish = false
+bearish = false
+
+mark(Turn before, Turn now, string name, color tint, string style) =>
+    line.new(before.bar, before.value, now.bar, now.value, color = tint, width = 2)
+    label.new(now.bar, now.value, name, color = color.new(tint, 20), style = style, textcolor = color.white, size = size.small)
+
+if not na(ta.pivotlow(rsi, wing, wing))
+    now = Turn.new(bar_index - wing, low[wing], rsi[wing])
+    if not na(lastLow) and show
+        bullish := now.price < lastLow.price and now.value > lastLow.value
+        if bullish
+            mark(lastLow, now, "Bull", color.green, label.style_label_up)
+    lastLow := now
+
+if not na(ta.pivothigh(rsi, wing, wing))
+    now = Turn.new(bar_index - wing, high[wing], rsi[wing])
+    if not na(lastHigh) and show
+        bearish := now.price > lastHigh.price and now.value < lastHigh.value
+        if bearish
+            mark(lastHigh, now, "Bear", color.red, label.style_label_down)
+    lastHigh := now
+
+line_ = plot(rsi, "RSI", color.purple, 2)
+middle = plot(50, "Middle", display = display.none)
+hline(high_, "Overbought", color.gray)
+hline(low_, "Oversold", color.gray)
+fill(line_, middle, 100, 50, color.new(color.green, 60), color.new(color.green, 100), "Above the middle")
+fill(line_, middle, 50, 0, color.new(color.red, 100), color.new(color.red, 60), "Below the middle")
+
+alertcondition(bullish, "Bullish divergence", "{{ticker}}: the price made a lower low, the RSI did not")
+alertcondition(bearish, "Bearish divergence", "{{ticker}}: the price made a higher high, the RSI did not")

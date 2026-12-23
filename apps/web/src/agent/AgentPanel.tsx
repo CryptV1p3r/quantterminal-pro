@@ -67,7 +67,7 @@ function Spanned({ text, span }: { text: string; span: [number, number] }) {
 function Stat({ label, value, tone }: { label: string; value: string; tone?: 'up' | 'down' }) {
   return (
     <div className="flex flex-col rounded bg-panel-raised px-2 py-1">
-      <span className="text-[10px] text-ink-muted">{label}</span>
+      <span className="text-[12px] text-ink-muted">{label}</span>
       <span className={`tabular-nums ${tone === 'up' ? 'text-up' : tone === 'down' ? 'text-down' : ''}`}>{value}</span>
     </div>
   );
@@ -84,7 +84,7 @@ function SensitivityHeatmap({ heatmap }: { heatmap: Heatmap }) {
   const scale = Math.max(...heatmap.sharpe.flat().map((v) => Math.abs(v ?? 0)), 1e-9);
   return (
     <div data-testid="agent-heatmap" className="overflow-auto">
-      <table className="border-separate border-spacing-0.5 text-[11px] tabular-nums">
+      <table className="border-separate border-spacing-0.5 text-[13px] tabular-nums">
         <thead>
           <tr>
             <th className="px-1 text-left font-normal text-ink-muted">
@@ -93,7 +93,7 @@ function SensitivityHeatmap({ heatmap }: { heatmap: Heatmap }) {
             {heatmap.x_values.map((x, j) => (
               <th key={j} className="px-1 font-normal text-ink-muted">
                 {formatNumber(x, 2)}
-                <div className="text-[9px]">{formatPercent(heatmap.x_moves[j] ?? 0, 0, true)}</div>
+                <div className="text-[11px]">{formatPercent(heatmap.x_moves[j] ?? 0, 0, true)}</div>
               </th>
             ))}
           </tr>
@@ -102,7 +102,7 @@ function SensitivityHeatmap({ heatmap }: { heatmap: Heatmap }) {
           {heatmap.y_values.map((y, i) => (
             <tr key={i}>
               <th className="px-1 text-right font-normal text-ink-muted">
-                {formatNumber(y, 2)} <span className="text-[9px]">{formatPercent(heatmap.y_moves[i] ?? 0, 0, true)}</span>
+                {formatNumber(y, 2)} <span className="text-[11px]">{formatPercent(heatmap.y_moves[i] ?? 0, 0, true)}</span>
               </th>
               {heatmap.x_values.map((_, j) => {
                 const v = heatmap.sharpe[i]?.[j] ?? null;
@@ -145,7 +145,7 @@ function Certificate({ run }: { run: RunView }) {
       ) : (
         <span className="font-semibold text-down">✗ {v?.error ?? 'not verified'}</span>
       )}
-      <div className="grid grid-cols-[auto_1fr] gap-x-2 text-[11px]">
+      <div className="grid grid-cols-[auto_1fr] gap-x-2 text-[13px]">
         <span className="text-ink-muted">Signer</span>
         <span className="font-mono">{run.certificate.key_id}</span>
         <span className="text-ink-muted">Strategy hash</span>
@@ -256,10 +256,10 @@ export function AgentPanel({ lake, coreReady, context, paneId, paneKey, onTrades
           }}
           rows={2}
           spellCheck={false}
-          className="min-w-80 flex-1 resize-y rounded-md bg-panel-raised px-2 py-1 font-mono"
+          className="min-w-80 flex-1 resize-y phone:min-w-full rounded-md bg-panel-raised px-2 py-1 font-mono"
           aria-label="Chart-to-backtest request"
         />
-        <div className="flex flex-col gap-1">
+        <div className="flex flex-col gap-1 phone:w-full phone:flex-row phone:gap-2 phone:[&>*]:grid phone:[&>*]:min-h-10 phone:[&>*]:flex-1 phone:[&>*]:place-items-center">
           <button type="button" data-testid="agent-run" className={button} disabled={lake === null || !coreReady || busy !== null} onClick={() => void go()}>
             Run pipeline
           </button>
@@ -276,7 +276,7 @@ export function AgentPanel({ lake, coreReady, context, paneId, paneKey, onTrades
             />
           </label>
         </div>
-        <div className="max-w-64 text-[11px] text-ink-muted">
+        <div className="max-w-64 text-[13px] text-ink-muted phone:max-w-none">
           {key === null
             ? 'Preparing the signing key…'
             : `Certificates are signed with this browser's Ed25519 key ${key.keyId}${key.persistent ? '' : ' (this page only)'}; the private key cannot be exported.`}
@@ -291,7 +291,7 @@ export function AgentPanel({ lake, coreReady, context, paneId, paneKey, onTrades
       )}
       {run !== null && (
         <>
-          <ol data-testid="agent-steps" className="grid grid-cols-6 gap-1">
+          <ol data-testid="agent-steps" className="grid grid-cols-6 gap-1 phone:grid-cols-2">
             {AGENT_STEPS.map((name, i) => {
               const step = run.steps.find((s) => s.name === name);
               return (
@@ -309,8 +309,8 @@ export function AgentPanel({ lake, coreReady, context, paneId, paneKey, onTrades
                     </span>
                     <span className={step === undefined ? '' : 'text-up'}>{step === undefined ? '…' : '✓'}</span>
                   </div>
-                  <div className="font-mono text-[10px] text-ink-muted">{name}</div>
-                  <div className="line-clamp-2 text-[11px]">{step?.summary}</div>
+                  <div className="font-mono text-[12px] text-ink-muted">{name}</div>
+                  <div className="line-clamp-2 text-[13px]">{step?.summary}</div>
                 </li>
               );
             })}
@@ -392,7 +392,7 @@ export function AgentPanel({ lake, coreReady, context, paneId, paneKey, onTrades
               </ul>
               <details>
                 <summary className="cursor-pointer text-ink-muted">strategy.py (typed script that reproduces the backtest from the snapshot)</summary>
-                <pre data-testid="agent-script" className="max-h-64 overflow-auto rounded bg-panel-raised p-2 font-mono text-[11px]">
+                <pre data-testid="agent-script" className="max-h-64 overflow-auto rounded bg-panel-raised p-2 font-mono text-[13px]">
                   {run.strategy.python}
                 </pre>
               </details>

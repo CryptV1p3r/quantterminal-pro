@@ -1,13 +1,16 @@
 /**
  * The full market list of a live venue (`fetchLiveMarkets`), fetched while `wanted` (Live on,
- * or the market browser open) and at most every five minutes. The last list is kept in local
- * storage, so the picker still offers every market offline or before the first answer.
+ * or the market browser open) and again every five minutes as long as the page is visible: the
+ * watchlist takes its figures for markets that are not streamed from it. The last list is kept in
+ * local storage, so the picker still offers every market offline or before the first answer.
  */
 
 import { fetchLiveMarkets, type LiveMarketInfo, type LiveVenue, type UnavailableDex } from '@quantterminal/sdk/live';
 import { useCallback, useEffect, useState } from 'react';
 
 export const MARKET_LIST_TTL_MS = 5 * 60_000;
+/** How often a visible page looks whether its list has grown old, and tries again after a failure. */
+const CHECK_MS = 60_000;
 // v2: rows carry their perp dex, and the Hyperliquid list covers every perp dex.
 const STORAGE_KEY = (venue: LiveVenue) => `qt.live.markets.v2.${venue}`;
 
@@ -59,6 +62,12 @@ function load(venue: LiveVenue): Promise<Cached> {
   return next;
 }
 
+/** Why a list did not come; `fetch` rejects with a `TypeError`, worded by the browser, when it reaches nobody. */
+function reasonOf(venue: LiveVenue, error: unknown): string {
+  if (error instanceof TypeError) return `${venue === 'binance' ? 'Binance' : 'Hyperliquid'} could not be reached`;
+  return error instanceof Error ? error.message : String(error);
+}
+
 export interface MarketList {
   /** Every market of the venue, by dollar volume; `null` before the first list. */
   markets: LiveMarketInfo[] | null;
@@ -93,7 +102,7 @@ export function useMarketList(venue: LiveVenue, wanted: boolean): MarketList {
       setLoading(true);
       load(venue)
         .then(() => live && setError(null))
-        .catch((e: unknown) => live && setError(e instanceof Error ? e.message : String(e)))
+        .catch((e: unknown) => live && setError(reasonOf(venue, e)))
         .finally(() => live && setLoading(false));
       return () => {
         live = false;
@@ -103,7 +112,19 @@ export function useMarketList(venue: LiveVenue, wanted: boolean): MarketList {
     [venue],
   );
 
-  useEffect(() => (wanted ? fetchNow(false) : undefined), [wanted, fetchNow]);
+  useEffect(() => {
+    if (!wanted) return undefined;
+    let forget = fetchNow(false);
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      forget?.();
+      forget = fetchNow(false);
+    }, CHECK_MS);
+    return () => {
+      window.clearInterval(timer);
+      forget?.();
+    };
+  }, [wanted, fetchNow]);
 
   const refresh = useCallback(() => {
     fetchNow(true);

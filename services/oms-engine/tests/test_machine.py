@@ -13,6 +13,8 @@ from quantterminal_oms.domain import (
     BreakevenRule,
     Cancel,
     CancelRequested,
+    Command,
+    EntryMoveRequested,
     FlattenRequested,
     OrderCancelled,
     OrderFilled,
@@ -461,6 +463,130 @@ def test_manual_moves() -> None:
         step(s.b, TargetMoveRequested(ts=s.tick(), order_id="b1", leg_id="tp1", target_price=99.0))
     with pytest.raises(InvalidRequestError, match="no take-profit leg"):
         step(s.b, TargetMoveRequested(ts=s.tick(), order_id="b1", leg_id="tp9", target_price=130.0))
+
+
+def move_entry(s: Script, price_: float, *, shift: bool = False) -> list[Command]:
+    return s.send(
+        EntryMoveRequested(ts=s.tick(), order_id="b1", entry_price=price_, shift_exits=shift)
+    )
+
+
+def exits(s: Script) -> tuple[float, list[float]]:
+    o = s.b.order
+    return o.stop_loss_leg.stop_price, [leg.target_price for leg in o.take_profit_legs]
+
+
+def test_moving_the_entry_amends_the_resting_order() -> None:
+    s = Script(managed())
+    s.start()
+    commands = move_entry(s, 98.3)
+    assert [(type(c).__name__, c.order.slot, c.order.price) for c in commands] == [
+        ("Amend", "ENTRY", 98.5)
+    ]
+    assert s.b.order.entry_price == 98.5
+    assert exits(s) == (95.0, [110.0, 120.0])
+    s.fill("ENTRY")
+    assert s.b.state == "BRACKETS_ACTIVE"
+    assert s.b.progress.entry_avg == 98.5
+
+
+def test_moving_the_entry_can_take_the_exits_along() -> None:
+    order = bracket_order(
+        stop_loss_leg={
+            "stop_price": 95.0,
+            "trigger_type": "MARKET",
+            "status": "PENDING",
+            "trailing_config": {
+                "trail_type": "ABSOLUTE",
+                "trail_value": 5.0,
+                "activation_price": 105.0,
+            },
+        }
+    )
+    s = Script(managed(order))
+    s.start()
+    move_entry(s, 90.0, shift=True)
+    assert exits(s) == (85.0, [100.0, 110.0])
+    trail = s.b.order.stop_loss_leg.trailing_config
+    assert trail is not None
+    assert (trail.activation_price, trail.trail_value) == (95.0, 5.0)
+    assert s.b.progress.initial_stop == 85.0
+
+
+def test_moving_the_entry_replaces_it_where_orders_cannot_be_amended() -> None:
+    s = Script(managed(caps=NO_AMEND))
+    s.start()
+    commands = move_entry(s, 97.0)
+    assert [(type(c).__name__, c.order.slot) for c in commands] == [("Cancel", "ENTRY")]
+    entry = s.b.slot_order("ENTRY")
+    assert entry is not None
+    assert (entry.client_id, entry.price, entry.status) == ("b1.ENTRY.2", 97.0, "OPEN")
+    assert s.b.state == "ENTRY_SUBMITTED"
+    # A cancellation nobody asked for still ends the entry.
+    s.send(OrderCancelled(ts=s.tick(), client_id="b1.ENTRY.2", reason="expired"))
+    assert s.b.state == "CLOSED"
+
+
+def test_a_partial_fill_while_the_entry_is_replaced_is_kept() -> None:
+    s = Script(managed(caps=NO_AMEND))
+    s.start()
+    s.send(
+        EntryMoveRequested(ts=s.tick(), order_id="b1", entry_price=97.0, shift_exits=False),
+        auto=False,
+    )
+    s.fill("ENTRY", 0.4, 100.0)
+    s.send(OrderCancelled(ts=s.tick(), client_id="b1.ENTRY.1"))
+    entry = s.b.slot_order("ENTRY")
+    assert entry is not None
+    assert (entry.client_id, entry.qty, entry.price) == ("b1.ENTRY.2", 0.6, 97.0)
+    stop = s.b.slot_order("STOP")
+    assert stop is not None
+    assert stop.qty == 0.4
+    s.fill("ENTRY")
+    assert s.b.progress.entry_avg == pytest.approx(0.4 * 100 + 0.6 * 97)
+
+
+def test_a_cancel_during_the_replacement_wins() -> None:
+    s = Script(managed(caps=NO_AMEND))
+    s.start()
+    s.send(
+        EntryMoveRequested(ts=s.tick(), order_id="b1", entry_price=97.0, shift_exits=False),
+        auto=False,
+    )
+    s.send(CancelRequested(ts=s.tick(), order_id="b1"))
+    s.send(OrderCancelled(ts=s.tick(), client_id="b1.ENTRY.1"))
+    assert s.b.state == "CLOSED"
+    assert s.b.slot_order("ENTRY") is None
+
+
+def test_a_stop_limit_entry_moves_its_trigger_and_limit() -> None:
+    order = bracket_order(entry_type="STOP_LIMIT", entry_price=102.0)
+    s = Script(managed(order, BracketPolicy(entry_limit_price=102.5)))
+    s.start()
+    price(s, 100.0)
+    commands = move_entry(s, 104.0)
+    assert [(type(c).__name__, c.order.trigger_price, c.order.price) for c in commands] == [
+        ("Amend", 104.0, 104.5)
+    ]
+    with pytest.raises(InvalidRequestError, match="through the market"):
+        move_entry(s, 99.5)
+
+
+def test_entry_moves_that_are_refused() -> None:
+    s = Script(managed())
+    s.start()
+    with pytest.raises(InvalidRequestError, match=r"profit side of the stop 95\.0"):
+        move_entry(s, 95.0)
+    with pytest.raises(InvalidRequestError, match="risk side of every take-profit"):
+        move_entry(s, 110.0)
+    assert s.b.order.entry_price == 100.0
+    s.fill("ENTRY", 0.1)
+    with pytest.raises(InvalidRequestError, match="started to fill"):
+        move_entry(s, 99.0)
+    market = Script(managed(bracket_order(entry_type="MARKET")))
+    market.start()
+    with pytest.raises(InvalidRequestError, match="market entry has no price"):
+        move_entry(market, 99.0)
 
 
 def test_late_events_for_unknown_orders_are_alerted() -> None:

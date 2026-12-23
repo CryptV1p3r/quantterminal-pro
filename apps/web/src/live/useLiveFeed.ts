@@ -44,6 +44,14 @@ const TAPE_WINDOW_MS = 5 * 60_000;
 /** Before a hole whose request failed is asked for again. */
 const STITCH_RETRY_MS = 30_000;
 
+/** The best bid and ask with their sizes; `null` before the first quote. */
+export interface BestQuote {
+  bid: number | null;
+  ask: number | null;
+  bidSize: number | null;
+  askSize: number | null;
+}
+
 /** The order flow market's rolling tape, as the order flow panel reads it. */
 export interface LiveTapeSource {
   /** `symbol@venue` */
@@ -52,7 +60,7 @@ export interface LiveTapeSource {
   trades(): TradeColumns;
   book(): BookColumns;
   /** Best bid and ask now (`null` before the first quote). */
-  best(): { bid: number | null; ask: number | null };
+  best(): BestQuote;
   /** The market's order book, to read at any moment (`null` until the market streams). */
   depth(): LiveBookView | null;
   /** Visits the trades after `sinceMs`, newest first (`side`: 1 bought, -1 sold), until `visit` returns false. */
@@ -287,7 +295,7 @@ export function useLiveFeed({ enabled, wants, tapeMarket, recordBook, lake, pers
       book: () => t.bookColumns(),
       best: () => {
         const top = depth()?.top();
-        return { bid: top?.bid?.price ?? null, ask: top?.ask?.price ?? null };
+        return { bid: top?.bid?.price ?? null, ask: top?.ask?.price ?? null, bidSize: top?.bid?.size ?? null, askSize: top?.ask?.size ?? null };
       },
       depth,
       recentTrades: (sinceMs, visit) => t.recentTrades(sinceMs, visit),

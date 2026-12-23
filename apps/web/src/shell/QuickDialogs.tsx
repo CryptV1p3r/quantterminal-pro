@@ -8,7 +8,7 @@ import { FIELD } from '../ui/style.tsx';
 import { cn } from '../ui/cn.ts';
 import { localInput, zonedTime } from './zonedTime.ts';
 
-const PRIMARY = 'h-9 rounded-md bg-ink px-3.5 text-[13px] font-medium text-canvas hover:bg-accent-strong disabled:opacity-40';
+const PRIMARY = 'h-9 rounded-md bg-ink px-3.5 text-[14px] font-medium text-canvas hover:bg-accent-strong disabled:opacity-40';
 
 interface GoToDialogProps {
   timeZone: string;
@@ -44,7 +44,7 @@ export function GoToDialog({ timeZone, from, to, onGo, onClose }: GoToDialogProp
               Go
             </button>
           </div>
-          <p className="text-[12px] text-ink-muted">
+          <p className="text-[13px] text-ink-muted">
             {outside ? 'That is outside the loaded bars, so the chart goes to the nearest one.' : `Bars run from ${localInput(from, timeZone).replace('T', ' ')} to ${localInput(to, timeZone).replace('T', ' ')} (${timeZone.replaceAll('_', ' ')}).`}
           </p>
         </form>
@@ -113,7 +113,7 @@ export function IntervalDialog({ initial, available, onPick, onClose }: Interval
             maxLength={8}
             onChange={(e) => setText(e.target.value)}
           />
-          <p data-testid="interval-hint" className="text-center text-[12px] text-ink-muted">
+          <p data-testid="interval-hint" className="text-center text-[13px] text-ink-muted">
             {tf === null ? 'A number is minutes; add h, D, W or M for longer ones.' : ok ? intervalName(tf) : `This chart has no bars to build ${intervalName(tf)} from.`}
           </p>
         </form>
@@ -187,8 +187,8 @@ export function ShortcutsDialog({ onClose }: { onClose: () => void }) {
         <div className="grid grid-cols-1 gap-x-8 gap-y-5 overflow-y-auto px-4 pt-1 pb-5 min-[720px]:grid-cols-3">
           {SHORTCUTS.map((group) => (
             <section key={group.title}>
-              <h3 className="pb-1.5 text-[13px] font-medium text-ink">{group.title}</h3>
-              <dl className="text-[12.5px]">
+              <h3 className="pb-1.5 text-[14px] font-medium text-ink">{group.title}</h3>
+              <dl className="text-[13.5px]">
                 {group.keys.map(([keys, what]) => (
                   <div key={keys} className="flex min-h-7 items-center gap-3">
                     <dt className="flex-1 text-ink-muted">{what}</dt>

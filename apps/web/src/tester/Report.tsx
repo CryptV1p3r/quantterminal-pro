@@ -6,7 +6,7 @@ import { cn } from '../ui/cn.ts';
 import { formatCompact, formatNumber, formatPercent } from '../ui/format.ts';
 import { Segments } from '../ui/Segments.tsx';
 import { EquityChart } from './EquityChart.tsx';
-import { PERIODS, buyAndHold, byPeriod, drawdowns, returnBins, streaks, totals, type Period, type PeriodResult, type ReturnBin, type SideResult } from './report.ts';
+import { PERIODS, YEARLY_DAYS, buyAndHold, byPeriod, coversYearly, drawdowns, returnBins, streaks, totals, type Period, type PeriodResult, type ReturnBin, type SideResult } from './report.ts';
 
 const signed = (value: number): string => (value > 0 ? `+${formatNumber(value)}` : formatNumber(value));
 const tone = (value: number | null) => (value === null || value === 0 ? undefined : value > 0 ? 'text-up' : 'text-down');
@@ -15,7 +15,7 @@ function Section({ title, actions, children }: { title: string; actions?: ReactN
   return (
     <section className="flex flex-col gap-2.5">
       <header className="flex min-h-7 flex-wrap items-center gap-2">
-        <h3 className="mr-auto text-[13px] font-medium">{title}</h3>
+        <h3 className="mr-auto text-[14px] font-medium">{title}</h3>
         {actions}
       </header>
       {children}
@@ -26,11 +26,11 @@ function Section({ title, actions, children }: { title: string; actions?: ReactN
 function Tile({ label, value, detail, className, testId }: { label: string; value: string; detail: string; className?: string | undefined; testId?: string }) {
   return (
     <div className="flex flex-col gap-0.5 rounded-lg bg-panel-raised px-3 py-2">
-      <span className="text-[12px] text-ink-muted">{label}</span>
-      <span data-testid={testId} className={cn('tnum text-[17px] leading-tight font-medium', className)}>
+      <span className="text-[13px] text-ink-muted">{label}</span>
+      <span data-testid={testId} className={cn('tnum text-[18px] leading-tight font-medium', className)}>
         {value}
       </span>
-      <span className="tnum text-[12px] text-ink-muted">{detail}</span>
+      <span className="tnum text-[13px] text-ink-muted">{detail}</span>
     </div>
   );
 }
@@ -69,13 +69,13 @@ function PeriodBars({ rows }: { rows: readonly PeriodResult[] }) {
                 <span className="relative flex-1">{bar(r.pnl, r.pnl >= 0 ? 'bg-up' : 'bg-down')}</span>
                 {r.hold !== null && <span className="relative flex-1">{bar(r.hold, 'bg-ink-faint')}</span>}
               </div>
-              <span className="truncate text-center text-[11px] text-ink-faint">{r.label.replace(/ 20(\d\d)$/, " '$1")}</span>
+              <span className="truncate text-center text-[13px] text-ink-faint">{r.label.replace(/ 20(\d\d)$/, " '$1")}</span>
             </div>
           ))}
         </div>
       </div>
       {row !== undefined && (
-        <p data-testid="tester-period-detail" className="tnum flex flex-wrap gap-x-4 gap-y-1 text-[12px] text-ink-muted">
+        <p data-testid="tester-period-detail" className="tnum flex flex-wrap gap-x-4 gap-y-1 text-[13px] text-ink-muted">
           <span className="text-ink">{row.label}</span>
           <span>
             Strategy{' '}
@@ -129,7 +129,7 @@ function ReturnChart({ bins }: { bins: readonly ReturnBin[] }) {
           />
         ))}
       </div>
-      <div className="tnum relative h-4 text-[11px] text-ink-faint">
+      <div className="tnum relative h-4 text-[13px] text-ink-faint">
         <span className="absolute left-0">{first.from < 0 ? formatPercent(first.from, digits) : '0%'}</span>
         {zero > 15 && zero < 85 && (
           <span className="absolute -translate-x-1/2" style={{ left: `${zero}%` }}>
@@ -164,12 +164,13 @@ export function Report({ result, bars, initial }: ReportProps) {
   const run = useMemo(() => streaks(trades), [trades]);
   const net = metrics.final_equity - initial;
   const held = hold?.at(-1);
+  const yearly = coversYearly(bars);
   return (
     <div data-testid="tester-overview" className="flex flex-col gap-6 pb-2">
       <div className="flex flex-col gap-3">
         <div className="grid grid-cols-2 gap-2 @[560px]:grid-cols-4">
           <Tile label="Net profit" value={formatPercent(metrics.total_return, 2, true)} detail={`${signed(net)} on ${formatCompact(initial)}`} className={tone(net)} testId="tester-return" />
-          <Tile label="Largest drawdown" value={formatPercent(metrics.max_drawdown)} detail={`Calmar ${formatNumber(metrics.calmar)}`} />
+          <Tile label="Largest drawdown" value={formatPercent(metrics.max_drawdown)} detail={`Calmar ${formatNumber(yearly ? metrics.calmar : null)}`} />
           <Tile label="Win rate" value={formatPercent(metrics.win_rate, 1)} detail={`${sides[0].wins} of ${metrics.trade_count} trades`} />
           <Tile label="Profit factor" value={formatNumber(metrics.profit_factor)} detail="Won for every 1 lost" />
         </div>
@@ -178,7 +179,7 @@ export function Report({ result, bars, initial }: ReportProps) {
             <span data-testid="tester-sharpe">{formatNumber(metrics.sharpe)}</span>
           </Figure>
           <Figure label="Sortino">{formatNumber(metrics.sortino)}</Figure>
-          <Figure label="Yearly growth">{formatPercent(metrics.cagr)}</Figure>
+          <Figure label="Yearly growth">{formatPercent(yearly ? metrics.cagr : null)}</Figure>
           <Figure label="Volatility">{formatPercent(metrics.volatility)}</Figure>
           <Figure label="Trades">
             <span data-testid="tester-trades">{metrics.trade_count}</span>
@@ -187,6 +188,11 @@ export function Report({ result, bars, initial }: ReportProps) {
           <Figure label="Time in market">{formatPercent(metrics.exposure, 1)}</Figure>
           <Figure label="Buy and hold">{held === undefined ? '—' : formatPercent(held / initial - 1, 2, true)}</Figure>
         </dl>
+        {!yearly && (
+          <p data-testid="tester-short" className="px-0.5 text-[13px] text-ink-muted">
+            Yearly growth and Calmar need at least {YEARLY_DAYS} days of bars.
+          </p>
+        )}
       </div>
 
       <Section
@@ -198,7 +204,7 @@ export function Report({ result, bars, initial }: ReportProps) {
                 type="button"
                 data-testid="tester-hold"
                 aria-pressed={compare}
-                className={cn('h-7 rounded-lg px-2.5 text-[12px]', compare ? 'bg-edge-strong text-ink' : 'bg-panel-raised text-ink-muted hover:text-ink')}
+                className={cn('h-7 rounded-lg px-2.5 text-[13px]', compare ? 'bg-edge-strong text-ink' : 'bg-panel-raised text-ink-muted hover:text-ink')}
                 onClick={() => setCompare(!compare)}
               >
                 Buy and hold

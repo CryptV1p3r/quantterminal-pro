@@ -8,6 +8,8 @@ import type { Plugin } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 import { defineConfig } from 'vitest/config';
 
+import { feeds } from './feedsPlugin.ts';
+
 /** The Pyodide runtime files the Strategy Tester's Python tab loads (about 13 MB, served locally). */
 const PYODIDE_FILES: Record<string, string> = {
   'pyodide.mjs': 'text/javascript',
@@ -67,8 +69,8 @@ const pwa = VitePWA({
     scope: '/',
     display: 'standalone',
     orientation: 'any',
-    background_color: '#08090a',
-    theme_color: '#08090a',
+    background_color: '#000000',
+    theme_color: '#2e2e2e',
     categories: ['finance', 'productivity'],
     icons: [
       { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' },
@@ -86,7 +88,7 @@ const pwa = VitePWA({
 });
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), pyodideAssets(), pwa],
+  plugins: [react(), tailwindcss(), pyodideAssets(), feeds(), pwa],
   build: {
     target: 'es2023',
     sourcemap: true,

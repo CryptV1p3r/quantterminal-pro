@@ -34,24 +34,24 @@ export function QuickOrder({ best, last, onOrder }: QuickOrderProps) {
   const ask = book.ask ?? last;
   const spread = book.bid !== null && book.ask !== null ? book.ask - book.bid : null;
   return (
-    <div data-testid="quick-order" className="tnum flex items-stretch gap-px overflow-hidden rounded-lg text-[12px] leading-none">
+    <div data-testid="quick-order" className="tnum flex items-stretch gap-px overflow-hidden rounded-lg text-[13px] leading-none">
       <button
         type="button"
         data-testid="quick-sell"
         className="flex flex-col items-start gap-1 bg-panel-raised/90 px-2.5 py-1.5 text-down hover:bg-panel-hover"
         onClick={() => onOrder('SELL', bid)}
       >
-        <span className="text-[10.5px] text-ink-muted">Sell</span>
+        <span className="text-[11.5px] text-ink-muted">Sell</span>
         <span>{formatQuote(bid)}</span>
       </button>
-      {spread !== null && <span className="grid min-w-9 place-items-center bg-panel-raised/90 px-2 text-[11px] text-ink-faint">{formatSpread(spread)}</span>}
+      {spread !== null && <span className="grid min-w-9 place-items-center bg-panel-raised/90 px-2 text-[12px] text-ink-faint">{formatSpread(spread)}</span>}
       <button
         type="button"
         data-testid="quick-buy"
         className="flex flex-col items-end gap-1 bg-panel-raised/90 px-2.5 py-1.5 text-up hover:bg-panel-hover"
         onClick={() => onOrder('BUY', ask)}
       >
-        <span className="text-[10.5px] text-ink-muted">Buy</span>
+        <span className="text-[11.5px] text-ink-muted">Buy</span>
         <span>{formatQuote(ask)}</span>
       </button>
     </div>

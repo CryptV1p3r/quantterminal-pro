@@ -6,7 +6,7 @@ import { formatSize, type LadderView } from './model.ts';
 /** Column names over a ladder, on the same widths as its painter. */
 export function DomColumns() {
   return (
-    <div className="grid grid-cols-[15fr_22fr_26fr_22fr_15fr] text-[11.5px] text-ink-faint">
+    <div className="grid grid-cols-[15fr_22fr_26fr_22fr_15fr] text-[12.5px] text-ink-faint">
       <span className="pr-1.5 text-right">Sold</span>
       <span className="pr-1.5 text-right">Bids</span>
       <span className="text-center">Price</span>
@@ -60,7 +60,7 @@ export function DomFacts({ facts, icebergs, absorptions, refs }: { facts: Ladder
     </span>
   );
   return (
-    <div data-testid="dom-stats" className="tnum flex flex-wrap gap-x-3 gap-y-0.5 text-[11.5px] text-ink-muted">
+    <div data-testid="dom-stats" className="tnum flex flex-wrap gap-x-3 gap-y-0.5 text-[12.5px] text-ink-muted">
       {fact('Bid', 'bid')}
       {fact('Ask', 'ask')}
       {fact('Spread', 'spread')}

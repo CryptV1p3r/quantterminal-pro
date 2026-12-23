@@ -73,7 +73,7 @@ export function DrawingSettings({ drawing, timeZone, onChange, onClose }: Drawin
                 <NumberField
                   label={`Price ${i + 1}`}
                   testId={`anchor-price-${i}`}
-                  className="w-24"
+                  className="w-24 phone:w-28"
                   value={Number(anchor.price.toPrecision(12))}
                   min={-1e12}
                   max={1e12}
@@ -84,7 +84,7 @@ export function DrawingSettings({ drawing, timeZone, onChange, onClose }: Drawin
                   type="datetime-local"
                   aria-label={`Time ${i + 1}`}
                   data-testid={`anchor-time-${i}`}
-                  className={cn(FIELD, 'tnum w-44')}
+                  className={cn(FIELD, 'tnum w-44 phone:min-w-0 phone:shrink')}
                   value={localInput(anchor.time, timeZone)}
                   onChange={(e) => {
                     const time = zonedTime(e.target.value, timeZone);
@@ -96,14 +96,14 @@ export function DrawingSettings({ drawing, timeZone, onChange, onClose }: Drawin
           <SwitchRow label="Locked" hint="Cannot be moved or resized" on={drawing.locked === true} onChange={(locked) => onChange({ ...drawing, locked })} testId="drawing-dialog-lock" />
         </div>
         <div className="flex h-13 shrink-0 items-center gap-2 px-4">
-          <button type="button" data-testid="settings-reset" className="h-8 rounded-md px-2.5 text-[13px] text-ink-muted hover:bg-panel-hover hover:text-ink" onClick={reset}>
+          <button type="button" data-testid="settings-reset" className="h-8 rounded-md px-2.5 text-[14px] text-ink-muted hover:bg-panel-hover hover:text-ink" onClick={reset}>
             Defaults
           </button>
           <div className="flex-1" />
           <button
             type="button"
             data-testid="settings-cancel"
-            className="h-8 rounded-md bg-panel-hover px-3 text-[13px] hover:bg-edge-strong"
+            className="h-8 rounded-md bg-panel-hover px-3 text-[14px] hover:bg-edge-strong"
             onClick={() => {
               onChange(before);
               onClose();
@@ -111,7 +111,7 @@ export function DrawingSettings({ drawing, timeZone, onChange, onClose }: Drawin
           >
             Cancel
           </button>
-          <button type="button" data-testid="settings-done" className="h-8 rounded-md bg-ink px-3.5 text-[13px] font-medium text-canvas hover:bg-accent-strong" onClick={onClose}>
+          <button type="button" data-testid="settings-done" className="h-8 rounded-md bg-ink px-3.5 text-[14px] font-medium text-canvas hover:bg-accent-strong" onClick={onClose}>
             Done
           </button>
         </div>

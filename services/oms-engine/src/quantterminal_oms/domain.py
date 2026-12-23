@@ -232,6 +232,16 @@ class TargetMoveRequested(_Event):
     target_price: float
 
 
+class EntryMoveRequested(_Event):
+    """Move a resting entry that nothing has filled yet."""
+
+    kind: Literal["move_entry"] = "move_entry"
+    order_id: str
+    entry_price: float
+    shift_exits: bool = False
+    """Move the stop and the targets by the same distance, so the risk stays what it was."""
+
+
 class RetryDue(_Event):
     """The wait after repeated rejections of a closing order is over (sent by the engine)."""
 
@@ -259,6 +269,7 @@ Event = Annotated[
     | FlattenRequested
     | StopMoveRequested
     | TargetMoveRequested
+    | EntryMoveRequested
     | RetryDue
     | SendFailed,
     Field(discriminator="kind"),

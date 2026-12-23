@@ -1,11 +1,7 @@
-import { readFileSync } from 'node:fs';
-
 import { expect, test, type Page } from '@playwright/test';
 
-import { SCREENSHOT_DIR, market, swingDaily } from './fixtures.ts';
-import { activeSymbol, pickLayout, setSync } from './shell.ts';
-
-const IVV_SAMPLE = new URL('../../../packages/sdk-python/tests/market_payloads/IVV_holdings_sample.csv', import.meta.url);
+import { SCREENSHOT_DIR, swingDaily } from './fixtures.ts';
+import { pickLayout, setSync } from './shell.ts';
 
 async function load(page: Page, rows: unknown[], name: string) {
   await page.getByTestId('file-input').setInputFiles({ name, mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(rows)) });
@@ -19,63 +15,6 @@ async function importCsv(page: Page, testId: string, name: string, text: string)
 }
 
 const numberAttr = async (page: Page, selector: string, attr: string) => Number(await page.locator(selector).getAttribute(attr));
-
-test('heatmaps of the lake, an S&P 500 holdings file and live crypto markets', async ({ page }) => {
-  await page.setViewportSize({ width: 1600, height: 1000 });
-  await page.goto('/');
-  const rows = market();
-  await load(page, rows, 'market.json');
-  await page.getByTestId('panel-heatmap').click();
-  const tiles = page.getByTestId('heatmap-tile');
-  await expect(tiles).toHaveCount(4);
-  await expect(page.getByTestId('heatmap-summary')).toContainText('change over 10.0h');
-  // 600 minutes is shorter than a day: each change runs from the first open to the last close.
-  for (const symbol of ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'ESZ6']) {
-    const own = rows.filter((r) => r.symbol === symbol);
-    const expected = own[own.length - 1]!.close / own[0]!.open - 1;
-    const venue = own[0]!.venue;
-    const change = await numberAttr(page, `[data-testid="heatmap-tile"][data-symbol="${symbol}@${venue}"]`, 'data-change');
-    expect(change).toBeCloseTo(expected, 12);
-  }
-  await expect(page.getByTestId('heatmap-group')).toHaveCount(2);
-  await page.locator('[data-testid="heatmap-tile"][data-symbol="ETHUSDT@binance"]').click();
-  await expect(activeSymbol(page)).toHaveAttribute('data-instrument', 'ETHUSDT@binance');
-
-  // A raw iShares IVV holdings download: equities only, sized by index weight, grouped by sector.
-  await importCsv(page, 'heatmap-import', 'IVV_holdings.csv', readFileSync(IVV_SAMPLE, 'utf8'));
-  await expect(page.getByTestId('heatmap-import-note')).toHaveText('Imported 3 holdings from IVV_holdings.csv');
-  await expect(page.getByTestId('heatmap')).toHaveAttribute('data-universe', 'sp500');
-  await expect(tiles).toHaveCount(3);
-  await expect(page.getByTestId('heatmap-group')).toHaveCount(2);
-  await expect(page.getByTestId('heatmap-summary')).toContainText('as of 2026-12-08 00:00 UTC, sized by index weight');
-  const nvda = await page.locator('[data-symbol="NVDA"]').boundingBox();
-  const jpm = await page.locator('[data-symbol="JPM"]').boundingBox();
-  expect((nvda!.width * nvda!.height) / (jpm!.width * jpm!.height)).toBeGreaterThan(3.5);
-
-  // CoinGecko /coins/markets, answered here in its documented shape (the test runs offline).
-  const coins = ['BTC', 'ETH', 'USDT', 'XRP', 'BNB', 'SOL', 'USDC', 'DOGE', 'ADA', 'TRX', 'LINK', 'AVAX', 'XLM', 'TON', 'SUI', 'DOT'];
-  const payload = coins.map((symbol, i) => ({
-    id: symbol.toLowerCase(),
-    symbol: symbol.toLowerCase(),
-    name: symbol,
-    current_price: 1000 / (i + 1),
-    market_cap: 2e12 / (i + 1) ** 1.6,
-    total_volume: 1e10 / (i + 1),
-    price_change_percentage_24h: Math.sin(i * 1.7) * 6,
-    last_updated: '2026-12-10T05:00:00.000Z',
-  }));
-  await page.route('https://api.coingecko.com/api/v3/coins/markets?**', (route) =>
-    route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(payload) }),
-  );
-  await page.getByTestId('heatmap-refresh-crypto').click();
-  await expect(page.getByTestId('heatmap')).toHaveAttribute('data-universe', 'crypto');
-  await expect(tiles).toHaveCount(16);
-  expect(await numberAttr(page, '[data-symbol="SOL"]', 'data-change')).toBeCloseTo((Math.sin(5 * 1.7) * 6) / 100, 12);
-  await expect(page.locator('[data-symbol="ETH"]')).toHaveAttribute('data-chartable', 'true');
-  await page.locator('[data-symbol="SOL"]').click();
-  await expect(activeSymbol(page)).toHaveAttribute('data-instrument', 'SOLUSDT@binance');
-  await page.screenshot({ path: `${SCREENSHOT_DIR}/market-heatmap.png` });
-});
 
 test('seasonals matrix from the Rust core matches month-end returns', async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 1100 });

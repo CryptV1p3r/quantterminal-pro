@@ -184,6 +184,29 @@ async def test_bracket_lifecycle_over_http(
     assert any(j["event"] and j["event"]["kind"] == "flatten" for j in journal)
 
 
+async def test_a_resting_entry_moves(client: tuple[httpx.AsyncClient, Engine, PaperVenue]) -> None:
+    http, engine, paper = client
+    await http.post("/v1/brackets", json={**BRACKET, "entry_price": 98.0}, headers=AUTH)
+    await settle(engine, paper)
+    moved = await http.patch("/v1/brackets/b1/entry", json={"entry_price": 97.0}, headers=AUTH)
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["order"]["entry_price"] == 97.0
+    assert moved.json()["order"]["stop_loss_leg"]["stop_price"] == 95.0
+    shifted = await http.patch(
+        "/v1/brackets/b1/entry", json={"entry_price": 96.0, "shift_exits": True}, headers=AUTH
+    )
+    order = shifted.json()["order"]
+    assert order["stop_loss_leg"]["stop_price"] == 94.0
+    assert [leg["target_price"] for leg in order["take_profit_legs"]] == [109.0, 119.0]
+    refused = await http.patch("/v1/brackets/b1/entry", json={"entry_price": 93.0}, headers=AUTH)
+    assert refused.status_code == 422
+    assert "stop 94.0" in refused.json()["detail"]
+    await settle(engine, paper)
+    resting = await paper.lookup(engine.get("b1").orders["b1.ENTRY.1"])
+    assert resting is not None
+    assert (resting.status, resting.price) == ("OPEN", 96.0)
+
+
 async def test_errors_map_to_status_codes(
     client: tuple[httpx.AsyncClient, Engine, PaperVenue],
 ) -> None:

@@ -112,6 +112,8 @@ export type WorkspaceAction =
   | { type: 'indicators'; pane: number; ids: string[] }
   | { type: 'add-indicator'; pane: number; id: string }
   | { type: 'remove-indicator'; pane: number; key: string }
+  /** Takes an indicator that is no more (a deleted script) off every pane. */
+  | { type: 'drop-indicator'; id: string }
   | { type: 'update-indicator'; pane: number; key: string; change: IndicatorChange }
   /** A second copy with the same settings, right after the first and in the next free colour. */
   | { type: 'duplicate-indicator'; pane: number; key: string }
@@ -340,7 +342,9 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       const at = list.findIndex((x) => x.key === action.key);
       const source = list[at];
       if (source === undefined) return state;
-      const copy = { ...source, key: `i${state.nextKey}`, tint: freeTint(list), hidden: false };
+      // Its alerts stay with the original, or everything would ring twice.
+      const { alerts: _, ...rest } = source;
+      const copy: IndicatorInstance = { ...rest, key: `i${state.nextKey}`, tint: freeTint(list), hidden: false };
       return { ...changePane(state, action.pane, { indicators: [...list.slice(0, at + 1), copy, ...list.slice(at + 1)] }), nextKey: state.nextKey + 1 };
     }
     case 'remove-indicator': {
@@ -348,6 +352,8 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       const rest = list.filter((x) => x.key !== action.key);
       return rest.length === list.length ? state : changePane(state, action.pane, { indicators: rest });
     }
+    case 'drop-indicator':
+      return { ...state, panes: state.panes.map((p) => (p.indicators.some((x) => x.id === action.id) ? { ...p, indicators: p.indicators.filter((x) => x.id !== action.id) } : p)) };
     case 'update-indicator': {
       const list = state.panes[action.pane]?.indicators ?? [];
       if (!list.some((x) => x.key === action.key)) return state;

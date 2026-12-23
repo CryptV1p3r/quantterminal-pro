@@ -8,7 +8,7 @@ export const IMPORT_BARS_INPUT = 'qt-import-bars';
 
 /** Primary action style for an empty state (a button, or a label that opens a file input). */
 export const EMPTY_ACTION =
-  'inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-accent px-3 text-[12.5px] font-semibold text-canvas hover:bg-accent-strong disabled:cursor-default disabled:opacity-45';
+  'inline-flex h-8 phone:h-11 phone:px-5 phone:text-[15px] cursor-pointer items-center gap-1.5 rounded-md bg-accent px-3 text-[13.5px] font-semibold text-canvas hover:bg-accent-strong disabled:cursor-default disabled:opacity-45';
 
 interface EmptyStateProps {
   icon: LucideIcon;
@@ -29,8 +29,8 @@ export function EmptyState({ icon: Icon, title, children, action, cli, testId, c
     <div data-testid={testId} className={cn('flex flex-col items-center justify-center gap-3 px-6 py-10 text-center', className)}>
       <Icon className="size-7 text-ink-faint" strokeWidth={1.4} />
       <div className="flex max-w-sm flex-col gap-1">
-        <p className="text-[13px] font-medium text-ink">{title}</p>
-        <p className="text-[12px] leading-relaxed text-ink-muted">{children}</p>
+        <p className="text-[14px] font-medium text-ink phone:text-[17px]">{title}</p>
+        <p className="text-[13px] leading-relaxed text-ink-muted phone:text-[15px]">{children}</p>
       </div>
       {action}
       {cli !== undefined && <CliDisclosure command={cli} testId={`${testId}-cli`} />}
@@ -47,13 +47,13 @@ function CliDisclosure({ command, testId }: { command: string; testId: string })
     });
   };
   return (
-    <details data-testid={testId} className="group mt-1 w-full max-w-md text-left">
-      <summary className="mx-auto flex w-fit cursor-pointer list-none items-center gap-1 text-[11.5px] text-ink-faint select-none hover:text-ink-muted [&::-webkit-details-marker]:hidden">
+    <details data-testid={testId} className="group mt-1 w-full max-w-md text-left phone:hidden">
+      <summary className="mx-auto flex w-fit cursor-pointer list-none items-center gap-1 text-[12.5px] text-ink-faint select-none hover:text-ink-muted [&::-webkit-details-marker]:hidden">
         <ChevronRight className="size-3 transition-transform group-open:rotate-90" />
         Advanced: CLI command
       </summary>
       <div className="mt-2 flex items-start gap-2 rounded-lg bg-panel-raised px-2.5 py-2">
-        <code className="min-w-0 flex-1 font-mono text-[11.5px] leading-relaxed break-all text-ink-muted">{command}</code>
+        <code className="min-w-0 flex-1 font-mono text-[12.5px] leading-relaxed break-all text-ink-muted">{command}</code>
         <button
           type="button"
           data-testid={`${testId}-copy`}

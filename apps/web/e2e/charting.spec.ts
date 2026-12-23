@@ -335,6 +335,21 @@ test('a named layout brings back charts, indicators and scale after other work',
   await expect(page.getByTestId('legend-indicator')).toHaveCount(2);
 });
 
+test('bars opened before the engine has loaded get their rating as soon as it has', async ({ page }) => {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route(/quant_core_bg.*\.wasm/, async (route) => {
+    await held;
+    await route.continue();
+  });
+  await page.goto('/');
+  await load(page, btc(400));
+  await expect(page.getByTestId('inspector-price')).toBeVisible();
+  await expect(page.getByTestId('inspector-technicals')).toHaveCount(0);
+  release();
+  await expect(page.getByTestId('inspector-technicals')).toHaveAttribute('data-rating', /buy|sell|neutral/i);
+});
+
 test('the menus, the object list, the rating and the picture of the chart', async ({ page }) => {
   await load(page, btc(400));
   await addIndicators(page, 'volume_profile_visible', 'pivot_points', 'technical_ratings');

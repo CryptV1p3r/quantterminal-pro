@@ -25,6 +25,7 @@ from quantterminal_oms.domain import (
     Cancel,
     CancelRequested,
     Command,
+    EntryMoveRequested,
     Event,
     FlattenRequested,
     OrderAccepted,
@@ -116,6 +117,7 @@ actions = st.lists(
         st.tuples(st.just("reject"), st.integers(0, 10)),
         st.tuples(st.just("late"), st.floats(0.1, 1.0)),
         st.tuples(st.just("trigger"), st.booleans()),
+        st.tuples(st.just("move"), st.floats(-6.0, 6.0), st.booleans()),
         st.tuples(
             st.just("cancel"),
         ),
@@ -243,6 +245,17 @@ def test_random_sequences_keep_the_invariants(
                                 ts=venue.tick(), client_id=stop.client_id, reason="margin"
                             )
                         )
+            case ("move", by, shift):
+                with contextlib.suppress(InvalidRequestError):
+                    venue.send(
+                        EntryMoveRequested(
+                            ts=venue.tick(),
+                            order_id=b.order_id,
+                            entry_price=b.order.entry_price + by,
+                            shift_exits=shift,
+                        )
+                    )
+                assert len([o for o in b.working_orders() if o.role == "ENTRY"]) <= 1
             case ("cancel",):
                 with contextlib.suppress(InvalidRequestError):
                     venue.send(CancelRequested(ts=venue.tick(), order_id=b.order_id))

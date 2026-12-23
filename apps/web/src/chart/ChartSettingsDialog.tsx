@@ -1,6 +1,7 @@
 import { useState } from 'react';
 
 import { cn } from '../ui/cn.ts';
+import { PHONE_CHIP, PHONE_CHIP_ROW } from '../ui/phone.ts';
 import { Dialog, DialogContent } from '../ui/primitives.tsx';
 import { ColorField, FIELD, FieldRow, NumberField, SwitchRow } from '../ui/style.tsx';
 import { DEFAULT_CHART_SETTINGS, GRID_LINES, type ChartSettings, type GridLines } from './settings.ts';
@@ -40,23 +41,23 @@ export function ChartSettingsDialog({ settings, onChange, chartType, synthetic, 
   const step = synthetic.step ?? drawnStep;
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent title="Chart settings" dim={false} data-testid="chart-settings" className="h-[min(520px,76vh)] w-[min(600px,calc(100vw-2rem))]">
-        <div className="flex min-h-0 flex-1">
-          <nav aria-label="Settings" className="flex w-40 shrink-0 flex-col gap-0.5 px-2">
+      <DialogContent title="Chart settings" dim={false} data-testid="chart-settings" className="h-[min(520px,76vh)] w-[min(600px,calc(100vw-2rem))] phone:h-[58dvh]">
+        <div className="flex min-h-0 flex-1 phone:flex-col">
+          <nav aria-label="Settings" className={cn('flex w-40 shrink-0 flex-col gap-0.5 px-2', PHONE_CHIP_ROW)}>
             {SECTIONS.map((s) => (
               <button
                 key={s.id}
                 type="button"
                 data-testid={`settings-section-${s.id}`}
                 aria-pressed={section === s.id}
-                className="h-8 rounded-md px-2.5 text-left text-[13px] text-ink-muted hover:bg-panel-hover hover:text-ink aria-pressed:bg-edge-strong aria-pressed:text-ink"
+                className={cn('h-8 rounded-md px-2.5 text-left text-[14px] text-ink-muted hover:bg-panel-hover hover:text-ink aria-pressed:bg-edge-strong aria-pressed:text-ink', PHONE_CHIP)}
                 onClick={() => setSection(s.id)}
               >
                 {s.label}
               </button>
             ))}
           </nav>
-          <div className="min-w-0 flex-1 overflow-y-auto pr-3 pb-2">
+          <div className="min-w-0 flex-1 overflow-y-auto pr-3 pb-2 phone:px-3">
             {section === 'bars' && (
               <>
                 <FieldRow label="Rising and falling">
@@ -67,7 +68,7 @@ export function ChartSettingsDialog({ settings, onChange, chartType, synthetic, 
                 {flag('borders', 'Candle borders')}
                 {flag('volume', 'Volume')}
                 <FieldRow label="Decimals">
-                  <select aria-label="Decimals" data-testid="setting-decimals" className={cn(FIELD, 'w-28')} value={settings.decimals ?? ''} onChange={(e) => set({ decimals: e.target.value === '' ? null : Number(e.target.value) })}>
+                  <select aria-label="Decimals" data-testid="setting-decimals" className={cn(FIELD, 'w-28 phone:w-36')} value={settings.decimals ?? ''} onChange={(e) => set({ decimals: e.target.value === '' ? null : Number(e.target.value) })}>
                     <option value="">Automatic</option>
                     {[0, 1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
                       <option key={n} value={n}>
@@ -81,7 +82,7 @@ export function ChartSettingsDialog({ settings, onChange, chartType, synthetic, 
                     {chartType !== 'line_break' && (
                       <FieldRow label={`${CHART_TYPE_LABELS[chartType]} size`} hint={synthetic.step === null ? 'Chosen from the typical bar' : drawnStep > synthetic.step ? `Too small to draw, shown with ${drawnStep}` : 'In price'}>
                         {synthetic.step !== null && (
-                          <button type="button" className="h-7 rounded-md px-2 text-[12px] text-ink-muted hover:bg-panel-hover hover:text-ink" onClick={() => onSynthetic({ step: null })}>
+                          <button type="button" className="h-7 rounded-md px-2 text-[13px] text-ink-muted hover:bg-panel-hover hover:text-ink" onClick={() => onSynthetic({ step: null })}>
                             Automatic
                           </button>
                         )}
@@ -127,7 +128,7 @@ export function ChartSettingsDialog({ settings, onChange, chartType, synthetic, 
                   <ColorField label="Background color" testId="setting-background" value={settings.background} onChange={(background) => set({ background })} />
                 </FieldRow>
                 <FieldRow label="Grid lines">
-                  <select aria-label="Grid lines" data-testid="setting-grid" className={cn(FIELD, 'w-28')} value={settings.grid} onChange={(e) => set({ grid: e.target.value as GridLines })}>
+                  <select aria-label="Grid lines" data-testid="setting-grid" className={cn(FIELD, 'w-28 phone:w-36')} value={settings.grid} onChange={(e) => set({ grid: e.target.value as GridLines })}>
                     {GRID_LINES.map((g) => (
                       <option key={g} value={g}>
                         {GRID_LABELS[g]}
@@ -149,15 +150,15 @@ export function ChartSettingsDialog({ settings, onChange, chartType, synthetic, 
             )}
           </div>
         </div>
-        <div className="flex h-13 shrink-0 items-center gap-2 px-4">
-          <button type="button" data-testid="settings-reset" className="h-8 rounded-md px-2.5 text-[13px] text-ink-muted hover:bg-panel-hover hover:text-ink" onClick={() => onChange(DEFAULT_CHART_SETTINGS)}>
+        <div className="flex h-13 shrink-0 items-center gap-2 px-4 phone:h-16">
+          <button type="button" data-testid="settings-reset" className="h-8 rounded-md px-2.5 text-[14px] text-ink-muted hover:bg-panel-hover hover:text-ink" onClick={() => onChange(DEFAULT_CHART_SETTINGS)}>
             Defaults
           </button>
           <div className="flex-1" />
           <button
             type="button"
             data-testid="settings-cancel"
-            className="h-8 rounded-md bg-panel-hover px-3 text-[13px] hover:bg-edge-strong"
+            className="h-8 rounded-md bg-panel-hover px-3 text-[14px] hover:bg-edge-strong"
             onClick={() => {
               onChange(before.settings);
               if (JSON.stringify(before.synthetic) !== JSON.stringify(synthetic)) onSynthetic(before.synthetic);
@@ -166,7 +167,7 @@ export function ChartSettingsDialog({ settings, onChange, chartType, synthetic, 
           >
             Cancel
           </button>
-          <button type="button" data-testid="settings-done" className="h-8 rounded-md bg-ink px-3.5 text-[13px] font-medium text-canvas hover:bg-accent-strong" onClick={onClose}>
+          <button type="button" data-testid="settings-done" className="h-8 rounded-md bg-ink px-3.5 text-[14px] font-medium text-canvas hover:bg-accent-strong" onClick={onClose}>
             Done
           </button>
         </div>

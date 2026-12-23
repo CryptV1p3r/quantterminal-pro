@@ -3,15 +3,20 @@
 import type { IndicatorSpec } from '@quantterminal/quant-wasm';
 import type { NormalizedBar } from '@quantterminal/sdk';
 
-import { PriceAlertDialog, type AlertDraft } from '../alerts/PriceAlerts.tsx';
+import type { AlertOptions } from '../alerts/options.ts';
+import { PriceAlertDialog, type AlertDraft } from '../alerts/PriceAlertDialog.tsx';
 import type { NewAlert } from '../alerts/usePriceAlerts.ts';
 import { ChartSettingsDialog } from '../chart/ChartSettingsDialog.tsx';
 import type { ChartSettings } from '../chart/settings.ts';
 import type { SyntheticOptions } from '../chart/synthetic.ts';
 import { DrawingSettings } from '../drawings/DrawingSettings.tsx';
 import type { Drawing } from '../drawings/model.ts';
+import type { PaneIndicators } from '../indicators/compute.ts';
 import type { IndicatorChange } from '../indicators/instance.ts';
 import { IndicatorSettings } from '../indicators/IndicatorSettings.tsx';
+import { ScriptSettings } from '../scripts/ScriptSettings.tsx';
+import { scriptIdOf } from '../scripts/ids.ts';
+import type { UserScript } from '../scripts/model.ts';
 import type { PaneState } from '../workspace/state.ts';
 import { NameDialog } from './LayoutMenu.tsx';
 import { GoToDialog, IntervalDialog, ShortcutsDialog } from './QuickDialogs.tsx';
@@ -19,7 +24,7 @@ import { GoToDialog, IntervalDialog, ShortcutsDialog } from './QuickDialogs.tsx'
 export type ChartDialog =
   | { kind: 'indicator'; pane: number; key: string }
   | { kind: 'drawing'; id: string }
-  | { kind: 'chart' | 'goto' | 'shortcuts' | 'layout-name' }
+  | { kind: 'chart' | 'goto' | 'shortcuts' | 'layout-name' | 'new-layout' }
   | { kind: 'interval'; text: string }
   | { kind: 'price-alert'; draft: AlertDraft };
 
@@ -27,6 +32,9 @@ interface ChartDialogsProps {
   dialog: ChartDialog | null;
   onClose: () => void;
   catalog: readonly IndicatorSpec[];
+  scripts: ReadonlyMap<string, UserScript>;
+  /** What the indicators of each pane show. */
+  indicators: readonly PaneIndicators[];
   panes: readonly PaneState[];
   active: PaneState | undefined;
   /** Bars the active chart shows, and the size its bricks or boxes take by default. */
@@ -44,6 +52,9 @@ interface ChartDialogsProps {
   intervalAvailable: (tf: string) => boolean;
   onInterval: (tf: string) => void;
   onLayoutName: (name: string) => void;
+  onNewLayout: (name: string) => void;
+  /** What an alert on a market can compare. */
+  alertOptions: (instrument: string) => AlertOptions;
   onAlert: (id: string | null, alert: NewAlert) => void;
 }
 
@@ -54,9 +65,15 @@ export function ChartDialogs(p: ChartDialogsProps) {
       return null;
     case 'indicator': {
       const instance = p.panes[dialog.pane]?.indicators.find((x) => x.key === dialog.key);
-      const spec = p.catalog.find((s) => s.id === instance?.id);
-      if (instance === undefined || spec === undefined) return null;
-      return <IndicatorSettings key={instance.key} spec={spec} instance={instance} onChange={(change) => p.onIndicator(dialog.pane, instance.key, change)} onClose={onClose} />;
+      if (instance === undefined) return null;
+      const onChange = (change: IndicatorChange) => p.onIndicator(dialog.pane, instance.key, change);
+      const script = p.scripts.get(scriptIdOf(instance.id) ?? '');
+      if (script !== undefined) {
+        const shown = p.indicators[dialog.pane]?.indicators.find((x) => x.key === instance.key);
+        return <ScriptSettings key={instance.key} script={script} instance={instance} indicator={shown} timeZone={p.timeZone} onChange={onChange} onClose={onClose} />;
+      }
+      const spec = p.catalog.find((s) => s.id === instance.id);
+      return spec === undefined ? null : <IndicatorSettings key={instance.key} spec={spec} instance={instance} onChange={onChange} onClose={onClose} />;
     }
     case 'drawing': {
       const drawing = p.drawings.find((d) => d.id === dialog.id);
@@ -74,8 +91,10 @@ export function ChartDialogs(p: ChartDialogsProps) {
       return <IntervalDialog initial={dialog.text} available={p.intervalAvailable} onPick={p.onInterval} onClose={onClose} />;
     case 'layout-name':
       return <NameDialog title="Save layout" action="Save" initial="" taken={p.layoutNames} replaces onName={p.onLayoutName} onClose={onClose} />;
+    case 'new-layout':
+      return <NameDialog title="New layout" action="Create" initial="" taken={p.layoutNames} onName={p.onNewLayout} onClose={onClose} />;
     case 'price-alert':
-      return <PriceAlertDialog draft={dialog.draft} timeZone={p.timeZone} onSave={(alert) => p.onAlert(dialog.draft.id, alert)} onClose={onClose} />;
+      return <PriceAlertDialog draft={dialog.draft} options={p.alertOptions(dialog.draft.instrument)} timeZone={p.timeZone} onSave={(alert) => p.onAlert(dialog.draft.id, alert)} onClose={onClose} />;
     case 'shortcuts':
       return <ShortcutsDialog onClose={onClose} />;
   }

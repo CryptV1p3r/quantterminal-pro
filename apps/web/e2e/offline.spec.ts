@@ -105,6 +105,13 @@ async function offlineWorkstation(page: Page) {
   await expect(pane(page)).toHaveAttribute('data-indicator-lines', '3');
   await expect(page.getByTestId('indicator-error')).toHaveCount(0);
 
+  // An own script, from an example to the chart: the editor and its worker are cached too.
+  await openPanel(page, 'scripts');
+  await page.locator('[data-testid="script-sample"][data-sample="bands"]').click();
+  await page.getByTestId('script-apply').click();
+  await expect(page.getByTestId('script-run')).toHaveAttribute('data-bars', '1500');
+  await expect(page.getByTestId('legend-indicator')).toHaveCount(2);
+
   // A backtest on the cached WASM core in the strategy worker.
   await page.getByTestId('panel-tester').click();
   await page.getByTestId('tester-run').click();

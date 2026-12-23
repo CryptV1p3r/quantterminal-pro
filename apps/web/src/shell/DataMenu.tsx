@@ -10,7 +10,7 @@ import { SYNC_KEYS, SYNC_LABELS, type SyncKey, type SyncSettings } from '../work
 
 const FORMAT_LABELS: Record<ExportFormat, string> = { csv: 'CSV', parquet: 'Parquet', arrow: 'Arrow' };
 
-interface DataMenuProps {
+export interface DataPanelProps {
   importAccept: string;
   lakeReady: boolean;
   canExport: boolean;
@@ -23,13 +23,11 @@ interface DataMenuProps {
   onSync: (key: SyncKey, on: boolean) => void;
   onPalette: () => void;
   onShortcuts: () => void;
-  /** Status lines (lake, series, live saves, errors); always in the page so scripts can read them. */
+  /** Status lines: the lake, the series, live saves, errors. */
   status: ReactNode;
-  /** A problem worth a dot on the button (a rejected row, a lake error). */
-  alert: boolean;
 }
 
-const ROW = 'flex h-8 w-full cursor-pointer items-center gap-2.5 rounded px-2 text-left text-[13px] text-ink hover:bg-panel-hover [&_svg]:size-4 [&_svg]:text-ink-muted';
+const ROW = 'flex h-8 phone:h-12 w-full cursor-pointer items-center gap-2.5 rounded px-2 text-left text-[14px] text-ink hover:bg-panel-hover [&_svg]:size-4 [&_svg]:text-ink-muted';
 
 /**
  * The `⋯` menu: open and import bars, export the active series, pane synchronization, the
@@ -37,7 +35,7 @@ const ROW = 'flex h-8 w-full cursor-pointer items-center gap-2.5 rounded px-2 te
  * Its contents stay mounted while it is closed (hidden), so the status lines and the file
  * inputs are always in the page.
  */
-export function DataMenu(props: DataMenuProps) {
+export function DataMenu({ alert, ...props }: DataPanelProps & { /** A problem worth a dot on the button (a rejected row, a lake error). */ alert: boolean }) {
   const [open, setOpen] = useState(false);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -58,7 +56,7 @@ export function DataMenu(props: DataMenuProps) {
           onClick={() => setOpen((o) => !o)}
         >
           <Ellipsis className="size-[18px]" strokeWidth={1.6} />
-          {props.alert && <span className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-down" />}
+          {alert && <span className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-down" />}
         </button>
       </Tip>
       <div
@@ -72,119 +70,132 @@ export function DataMenu(props: DataMenuProps) {
           open ? 'animate-pop-in' : 'hidden',
         )}
       >
-        <Section title="Data">
-          <label className={ROW}>
-            <FileJson />
-            Open bars (JSON)
-            <input data-testid="file-input" type="file" accept="application/json,.json" className="hidden" onChange={props.onFile} />
-          </label>
-          <label className={cn(ROW, !props.lakeReady && 'pointer-events-none opacity-45')}>
-            <Upload />
-            Import CSV, Parquet or Arrow
-            <input id={IMPORT_BARS_INPUT} data-testid="import-input" type="file" accept={props.importAccept} className="hidden" disabled={!props.lakeReady} onChange={props.onImport} />
-          </label>
-          <div className="flex items-center gap-2 px-2 py-1">
-            <Download className="size-4 text-ink-muted" />
-            <span className="text-[13px]">Export series as</span>
-            <select
-              data-testid="export-format"
-              aria-label="Export format"
-              className="ml-auto h-7 rounded-md bg-panel-raised px-1.5 text-[12px]"
-              value={props.exportFormat}
-              onChange={(e) => props.onExportFormat(e.target.value as ExportFormat)}
-            >
-              {EXPORT_FORMATS.map((format) => (
-                <option key={format} value={format}>
-                  {FORMAT_LABELS[format]}
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              data-testid="export-button"
-              className="h-7 rounded-md bg-ink px-2.5 text-[12px] font-medium text-canvas hover:bg-ink/85 disabled:opacity-40"
-              disabled={!props.canExport}
-              onClick={props.onExport}
-            >
-              Export
-            </button>
-          </div>
-        </Section>
-        <Section title="Sync across charts">
-          <div className="grid grid-cols-2 gap-x-1 px-1 pb-1">
-            {SYNC_KEYS.map((key) => (
-              <button
-                key={key}
-                type="button"
-                data-testid={`sync-${key}`}
-                role="switch"
-                aria-pressed={props.sync[key]}
-                aria-checked={props.sync[key]}
-                className="flex h-8 items-center justify-between rounded px-1.5 text-[13px] hover:bg-panel-hover"
-                onClick={() => props.onSync(key, !props.sync[key])}
-              >
-                {SYNC_LABELS[key]}
-                <span className={cn('relative h-3.5 w-6 rounded-full transition-colors', props.sync[key] ? 'bg-accent' : 'bg-edge-strong')}>
-                  <span className={cn('absolute top-0.5 size-2.5 rounded-full bg-ink transition-[left]', props.sync[key] ? 'left-3' : 'left-0.5')} />
-                </span>
-              </button>
-            ))}
-          </div>
-        </Section>
-        <Section title="Status">
-          <div className="flex flex-col gap-1 px-2 pb-1.5 text-[12px] leading-snug text-ink-muted [&>*]:break-words">{props.status}</div>
-        </Section>
-        <div className="border-t border-panel-edge pt-1">
-          <button
-            type="button"
-            data-testid="palette-button"
-            className={ROW}
-            onClick={() => {
-              setOpen(false);
-              props.onPalette();
-            }}
-          >
-            <Command />
-            Command palette
-            <kbd className="ml-auto font-sans text-[11px] text-ink-faint">Ctrl K</kbd>
-          </button>
-          <button
-            type="button"
-            data-testid="shortcuts-button"
-            className={ROW}
-            onClick={() => {
-              setOpen(false);
-              props.onShortcuts();
-            }}
-          >
-            <Keyboard />
-            Keyboard shortcuts
-            <kbd className="ml-auto font-sans text-[11px] text-ink-faint">Ctrl /</kbd>
-          </button>
-          <div data-testid="about" className="flex items-start gap-2.5 px-2 py-1.5 text-[12px] leading-snug text-ink-muted">
-            <Info className="mt-0.5 size-4 shrink-0" />
-            <span>
-              QuantTerminal Pro. Charts by{' '}
-              <a className="text-accent hover:underline" href="https://www.tradingview.com/" target="_blank" rel="noreferrer">
-                TradingView Lightweight Charts™
-              </a>
-              , Copyright © 2025 TradingView, Inc.{' '}
-              <a className="text-accent hover:underline" href="/licenses/icons.txt" target="_blank" rel="noreferrer">
-                Coin icons and flags
-              </a>{' '}
-              are open source.
-            </span>
-          </div>
-        </div>
+        <DataPanel
+          {...props}
+          onPalette={() => {
+            setOpen(false);
+            props.onPalette();
+          }}
+          onShortcuts={() => {
+            setOpen(false);
+            props.onShortcuts();
+          }}
+        />
       </div>
     </div>
+  );
+}
+
+/** What the `⋯` menu holds; the phone layout shows it as a page. */
+export function DataPanel(props: DataPanelProps) {
+  return (
+    <>
+      <Section title="Data">
+        <label className={ROW}>
+          <FileJson />
+          Open bars (JSON)
+          <input data-testid="file-input" type="file" accept="application/json,.json" className="hidden" onChange={props.onFile} />
+        </label>
+        <label className={cn(ROW, !props.lakeReady && 'pointer-events-none opacity-45')}>
+          <Upload />
+          Import CSV, Parquet or Arrow
+          <input id={IMPORT_BARS_INPUT} data-testid="import-input" type="file" accept={props.importAccept} className="hidden" disabled={!props.lakeReady} onChange={props.onImport} />
+        </label>
+        <div className="flex items-center gap-2 px-2 py-1">
+          <Download className="size-4 text-ink-muted" />
+          <span className="text-[14px]">Export series as</span>
+          <select
+            data-testid="export-format"
+            aria-label="Export format"
+            className="ml-auto h-7 rounded-md bg-panel-raised px-1.5 text-[13px]"
+            value={props.exportFormat}
+            onChange={(e) => props.onExportFormat(e.target.value as ExportFormat)}
+          >
+            {EXPORT_FORMATS.map((format) => (
+              <option key={format} value={format}>
+                {FORMAT_LABELS[format]}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            data-testid="export-button"
+            className="h-7 rounded-md bg-ink px-2.5 text-[13px] font-medium text-canvas hover:bg-ink/85 disabled:opacity-40"
+            disabled={!props.canExport}
+            onClick={props.onExport}
+          >
+            Export
+          </button>
+        </div>
+      </Section>
+      <Section title="Sync across charts">
+        <div className="grid grid-cols-2 gap-x-1 px-1 pb-1">
+          {SYNC_KEYS.map((key) => (
+            <button
+              key={key}
+              type="button"
+              data-testid={`sync-${key}`}
+              role="switch"
+              aria-pressed={props.sync[key]}
+              aria-checked={props.sync[key]}
+              className="flex h-8 items-center justify-between rounded px-1.5 text-[14px] hover:bg-panel-hover"
+              onClick={() => props.onSync(key, !props.sync[key])}
+            >
+              {SYNC_LABELS[key]}
+              <span className={cn('relative h-3.5 w-6 rounded-full transition-colors', props.sync[key] ? 'bg-accent' : 'bg-edge-strong')}>
+                <span className={cn('absolute top-0.5 size-2.5 rounded-full bg-ink transition-[left]', props.sync[key] ? 'left-3' : 'left-0.5')} />
+              </span>
+            </button>
+          ))}
+        </div>
+      </Section>
+      <Section title="Status">
+        <div className="flex flex-col gap-1 px-2 pb-1.5 text-[13px] leading-snug text-ink-muted [&>*]:break-words">{props.status}</div>
+      </Section>
+      <div className="border-t border-panel-edge pt-1">
+        <button
+          type="button"
+          data-testid="palette-button"
+          className={ROW}
+          onClick={props.onPalette}
+        >
+          <Command />
+          Command palette
+          <kbd className="ml-auto font-sans text-[12px] text-ink-faint phone:hidden">Ctrl K</kbd>
+        </button>
+        <button
+          type="button"
+          data-testid="shortcuts-button"
+          className={cn(ROW, 'phone:hidden')}
+          onClick={props.onShortcuts}
+        >
+          <Keyboard />
+          Keyboard shortcuts
+          <kbd className="ml-auto font-sans text-[12px] text-ink-faint">Ctrl /</kbd>
+        </button>
+        <div data-testid="about" className="flex items-start gap-2.5 px-2 py-1.5 text-[13px] leading-snug text-ink-muted">
+          <Info className="mt-0.5 size-4 shrink-0" />
+          <span>
+            QuantTerminal Pro. Charts by{' '}
+            <a className="text-accent hover:underline" href="https://www.tradingview.com/" target="_blank" rel="noreferrer">
+              TradingView Lightweight Charts™
+            </a>
+            , Copyright © 2025 TradingView, Inc.{' '}
+            <a className="text-accent hover:underline" href="/licenses/icons.txt" target="_blank" rel="noreferrer">
+              Coin icons and flags
+            </a>{' '}
+            are open source.
+          </span>
+        </div>
+      </div>
+    </>
   );
 }
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section className="border-b border-panel-edge pb-1 last:border-b-0">
-      <h3 className="px-2 pt-2 pb-1 text-[11px] font-medium text-ink-faint">{title}</h3>
+      <h3 className="px-2 pt-2 pb-1 text-[12px] font-medium text-ink-faint">{title}</h3>
       {children}
     </section>
   );

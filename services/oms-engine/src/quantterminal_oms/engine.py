@@ -37,6 +37,7 @@ from .domain import (
     Cancel,
     CancelRequested,
     Command,
+    EntryMoveRequested,
     Event,
     FlattenRequested,
     OrderCancelled,
@@ -64,8 +65,16 @@ from .venues.base import ExecutionPreview, PreviewRequest, Venue
 
 log = logging.getLogger("quantterminal_oms.engine")
 
-UserRequest = CancelRequested | FlattenRequested | StopMoveRequested | TargetMoveRequested
+UserRequest = (
+    CancelRequested
+    | FlattenRequested
+    | StopMoveRequested
+    | TargetMoveRequested
+    | EntryMoveRequested
+)
 Listener = Callable[[ManagedBracket], None]
+Guard = Callable[[UserRequest], None]
+"""Raises ``InvalidRequestError`` for a user request another part of the server must refuse."""
 
 LATE_FILL_MS = 15 * 60_000
 """A fill this old for a bracket that has ended is not acted on: the position may have been
@@ -129,6 +138,7 @@ class Engine:
         self._quiet_saved: dict[str, int] = {}
         self._dirty: set[str] = set()
         self._listeners: list[Listener] = []
+        self._guards: list[Guard] = []
         self._batches = 0
         self._subscribed: set[tuple[str, str]] = set()
         self._started = False
@@ -201,6 +211,10 @@ class Engine:
         self._listeners.append(listener)
         return lambda: self._listeners.remove(listener)
 
+    def guard(self, guard: Guard) -> None:
+        """Asks ``guard`` about every user request before the bracket sees it."""
+        self._guards.append(guard)
+
     # -- user API ---------------------------------------------------------------------------------
 
     async def submit(
@@ -239,6 +253,8 @@ class Engine:
         if event.order_id not in self._brackets:
             self.store.load(event.order_id)  # raises UnknownBracketError for unknown ids
             raise InvalidRequestError(f"bracket {event.order_id} is closed")
+        for guard in self._guards:
+            guard(event)
         await self._apply(event.order_id, event, raise_invalid=True)
         return self._brackets.get(event.order_id) or self.store.load(event.order_id)
 

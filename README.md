@@ -8,7 +8,7 @@ research operating system. See [`docs/SPEC.md`](docs/SPEC.md) for the product sp
 
 | Path | Language | Purpose |
 | --- | --- | --- |
-| `crates/quant-core` | Rust → native + WASM | Primitives, validation, Arrow/Parquet, indicators and candlestick patterns, backtests, the six validation checks, seasonals, order flow, sessions, screener, chart-to-backtest pipeline, alert compiler, portfolio risk |
+| `crates/quant-core` | Rust → native + WASM | Primitives, validation, Arrow/Parquet, indicators and candlestick patterns, indicators written in the Pine language, backtests, the six validation checks, seasonals, order flow, sessions, screener, chart-to-backtest pipeline, alert compiler, portfolio risk |
 | `crates/quant-py`, `crates/quant-node` | Rust | PyO3 and napi-rs bindings of the core |
 | `packages/sdk-python` | Python | `quantterminal`: models, DuckDB/Parquet data lake, quant API, strategy builder, market data loaders, chart-to-backtest runs with signed certificates, risk, MCP server |
 | `packages/sdk-ts` | TypeScript | `@quantterminal/sdk`: types, decoders, validators, DuckDB lake, market tables, certificate verification |
@@ -39,7 +39,9 @@ One command starts everything on `127.0.0.1` and stops it all on Ctrl-C:
 
 The first run creates `~/.quantterminal` (mode 700; set `QT_HOME` to move it) with a paper-only
 `oms.toml`, the administrator token in `oms.token` (mode 600), the OMS databases, an empty
-server lake and the logs. Paste the token into a panel's token field to sign in: it stays in
+server lake and the logs. Paper orders fill at the live prices of Binance spot (`BTCUSDT`, `BTC-USDT`)
+and Hyperliquid (`BTC-PERP`), and positions are still there after a restart; `live = false` under
+`[venues.paper]` turns the prices off. Paste the token into a panel's token field to sign in: it stays in
 page memory, never in storage or a URL. Create more users (for multiplayer rooms and the social
 feed) as the administrator:
 
@@ -57,8 +59,7 @@ from environment variables or mode-600 files only. The dYdX daemon starts too wh
 `QT_DAEMON_TOKEN_FILE` is set.
 
 Desktop app: see [`apps/desktop`](apps/desktop/README.md) (Tauri v2, embeds the web build).
-Phones and tablets get the touch layout of the same workstation; install it from the browser
-menu to keep it offline.
+Phones and small tablets get a layout of their own, see [On your phone](#on-your-phone).
 
 Run every verification gate (Rust, WASM, Python, TypeScript, Playwright, the desktop smoke test
 and the launcher self-test):
@@ -78,13 +79,94 @@ bash scripts/verify.sh
 * Right-click a chart, its price scale, an indicator or a drawing for what can be done there. The object list on the
   right rail shows everything on the chart and the values under the crosshair.
 * The workspace comes back as you left it. `Ctrl+S` saves it as a named layout.
-* `Alt+A` sets a price alert at the pointer: a level, a price channel, or a move in percent, once or every time, for as
-  long as you say, with a sound. Price alerts work while the page is open; smart alerts on the OMS work without it.
+* `Alt+A` sets an alert at the pointer: a level, a price channel, or a move in percent, once or every time, for as long
+  as you say, with a sound. The bell of a selected drawing sets one on its line or area, and the alert follows when you
+  move the drawing. Right-click an indicator, your own ones included, to be told when it reaches a level or another line.
+  **Add a condition** joins up to five that have to hold on the same bar, such as the RSI below 30 while the price is
+  above its EMA. These alerts work while the page is open; smart alerts on the OMS work without it.
+* **Orders on the chart:** connect the OMS and your paper orders and positions are lines on every chart of their market.
+  Right-click a price to buy or sell there. Drag the entry, the stop or a target to change the order (the stop and targets
+  come along with the entry), press `Esc` to let go, or close it with the X on its label. The label of a target or stop
+  says what you would win or lose there.
 * **Replay** plays the past back: click the bar to start after, or take a date, the first bar or a random one. `Shift`
   with the arrow keys plays, pauses and steps, and paper orders fill on the replayed prices.
 * The **Strategy Tester** reports the account beside buying and holding, drawdowns, results by month, quarter, year and
   side, and every trade: click one to see it on the chart, or save the list as CSV. Set the starting capital and costs.
 * Type a letter to search a symbol, a digit for an interval, `/` for indicators and `?` for every shortcut.
+* Every symbol you open gets a tab, and so does every tool page. `+` opens the **New tab** page: your saved layouts
+  (star the ones to keep first), a new layout, a symbol, or a tool such as the heatmaps, the screener, the calendar or
+  the risk cockpit. **Show beside the chart** moves a tool from its page to the side panel.
+
+## On your phone
+
+A phone shows one chart over the whole screen, with two bars at the bottom:
+
+* **Left bar:** tap the symbol to search another one, swipe along it for the next one of the watchlist, tap the interval
+  for date ranges and intervals. Hold an interval to make it a favorite.
+* **Right bar:** the pencil has the 42 drawing tools, the arrows open the trade page, the dots open every other tool:
+  layouts, indicators, compare, alerts, replay, the tester, the heatmaps and the rest.
+* **On the chart:** one finger moves it, two fingers stretch it. Hold for the cross hair and the plus that sets an alert at
+  a price, or hold a drawing for its menu. Tap an indicator's name for its buttons.
+* **Orders:** drag the label of an entry, stop or target with a finger to move it, and tap its X to close it.
+* **Drawing:** drag anywhere to aim, so the finger never hides the point, then tap to place it. The small bar with your
+  favorite tools can be moved, and switched off in the drawing sheet.
+* The **X** closes the chart and leads to the watchlist, with the heatmaps and the alerts one tap away. The phone's back
+  button closes whatever is on top.
+
+To try it on the computer, make the browser window narrow or add `?mobile=1` to the address.
+
+The app answers only the computer it runs on (127.0.0.1), so an Android phone reaches it through its USB cable:
+
+1. Turn on USB debugging on the phone and plug it in.
+2. Open `chrome://inspect/#devices` in Chrome on the computer and choose **Port forwarding**.
+3. Check **Enable port forwarding**, and add port `4173` with the address `localhost:4173`. Add `8710` with `localhost:8710`
+   too if you want to send paper orders from the phone.
+4. Open `http://localhost:4173` in Chrome on the phone and install it from the browser menu.
+
+Once installed it opens without the computer too, with the bars saved on the phone and live crypto prices.
+
+## Your own indicators
+
+Open the **Indicator editor** on the right rail (or from **New tab**, as a page of its own). Write an indicator, paste one, open
+a `.pine` file, or start from one of five examples. It reads the Pine language, versions 4, 5 and 6, in an engine of our own
+that is part of the app: scripts run on your bars, on your device, also offline, and never reach the network or your files.
+
+* The editor suggests names and arguments, explains a function under the pointer, and underlines mistakes as you type, with
+  the line and what to do about it. `Ctrl+S` saves the script and draws it. What you typed but did not save is kept.
+* On the chart a script is an indicator like any other: hide, copy, move and remove it, open its code with the `<>` button.
+  Its settings have the inputs the script asks for, the look of what it draws, and an alert for each of its conditions,
+  when the bar closes or at once. These alerts work while the chart is on screen.
+* It can draw lines, bands, fills, shapes, columns, candles, backgrounds, bar colors, levels, labels, boxes, polylines and
+  tables, use its own functions, types, methods, arrays and maps, and read larger timeframes with `request.security`.
+* A script runs on the newest 20,000 bars of its chart, and one that never ends is stopped.
+* Not available yet, and said so where a script uses it: strategies (use the Strategy Tester), libraries of other authors,
+  matrices, regular expressions, other symbols, and timeframes smaller than the chart's.
+
+The same engine runs in Python (`quantterminal.script`), Node (`scriptRun` in `@quantterminal/quant-node`) and the browser
+(`@quantterminal/quant-wasm`), with the same numbers. Scripts you copy from other people keep their authors' licenses.
+Pine is a language by TradingView, which has no part in this project.
+
+## Heatmaps
+
+Open them from **New tab** or the right rail. They need no account and no API key:
+
+* **Stocks**: S&P 500, Nasdaq 100, S&P 100 or the whole US market, by sector. Live prices come from tokenized shares on
+  CoinGecko, which trade around the clock and can differ slightly from the exchange. Every other member shows its last
+  session, close against close, from the daily file of the iShares fund that tracks the index.
+* **Crypto**: the 500 largest coins, by market cap, fully diluted value or volume, with or without stablecoins and Bitcoin.
+* **ETFs**: funds with a tokenized version, by asset class or issuer. Their tile is what was issued on chain, not the size
+  of the fund.
+* **Exchanges**: Binance spot pairs, and Hyperliquid perps by change, funding or open interest.
+* **My symbols**: everything saved in the browser and on your watchlist, and snapshots kept in the lake.
+
+Color them by the change over an hour, a day, a week, a month or a year. Scroll to zoom, drag to move, click a sector's name
+to open it, click a tile for its card and double-click it for its chart. A click on the color scale shows only those tiles.
+The table view sorts the same figures, and the camera saves the map as an image. CoinGecko answers a few requests a minute
+without a key, so the figures refresh every five minutes; the last ones stay on this device and open at once, also offline.
+
+The holdings files are fetched by the app's own server when you open a stock heatmap (iShares refuses other pages) and are
+for your personal use: do not redistribute them. The desktop app has no such server: import a holdings file there, from the
+heatmap's settings or with `quantterminal market LAKE sp500 --export sp500.parquet`.
 
 ## Live data
 

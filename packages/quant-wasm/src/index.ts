@@ -2,8 +2,8 @@
  * QuantTerminal Pro's Rust core in the browser: the indicator catalog and engine, volume
  * profile, cumulative volume delta, canonical primitive validation, the backtest runners, the
  * six graduation checks, seasonals, order flow (footprint, book, DOM events), session analytics,
- * the natural-language screener and alert compilers, the chart-to-backtest pipeline and the
- * portfolio risk engine, compiled to WebAssembly.
+ * the natural-language screener and alert compilers, the chart-to-backtest pipeline, the
+ * portfolio risk engine and chart scripts, compiled to WebAssembly.
  *
  * Call {@link loadQuantCore} (async, fetches the `.wasm`) or {@link loadQuantCoreSync} (with
  * the bytes in hand, e.g. in tests or workers) once before anything else.
@@ -42,6 +42,9 @@ import init, {
   sandboxInspect as rawSandboxInspect,
   sandboxValidate as rawSandboxValidate,
   screenerCompile as rawScreenerCompile,
+  scriptCheck as rawScriptCheck,
+  scriptReference as rawScriptReference,
+  scriptRun as rawScriptRun,
   seasonals as rawSeasonals,
   sessionAnalytics as rawSessionAnalytics,
   socialReputation as rawSocialReputation,
@@ -61,6 +64,7 @@ import { agentApi } from './agent.js';
 import { alertsApi } from './alerts.js';
 import { orderflowApi } from './orderflow.js';
 import { riskApi } from './risk.js';
+import { scriptApi } from './script.js';
 import { socialApi } from './social.js';
 import { strategyApi } from './strategy.js';
 
@@ -68,6 +72,7 @@ export * from './agent.js';
 export * from './alerts.js';
 export * from './orderflow.js';
 export * from './risk.js';
+export * from './script.js';
 export * from './social.js';
 export * from './strategy.js';
 
@@ -80,7 +85,9 @@ export type IndicatorCategory =
   | 'volume'
   | 'statistic'
   | 'price'
-  | 'pattern';
+  | 'pattern'
+  /** Written by the user: no entry of the catalog has it. */
+  | 'script';
 
 /** A bar field an indicator reads. */
 export type IndicatorInput = 'open' | 'high' | 'low' | 'close' | 'volume' | 'timestamp';
@@ -374,6 +381,18 @@ const risk = riskApi(() => {
 export const riskReport = risk.riskReport;
 /** The built-in stress scenarios. */
 export const riskScenarios = risk.riskScenarios;
+
+const script = scriptApi(() => {
+  requireLoaded();
+  return { scriptCheck: rawScriptCheck, scriptReference: rawScriptReference, scriptRun: rawScriptRun };
+});
+
+/** Reads a chart script: settings, plots, alert conditions and mistakes. */
+export const scriptCheck = script.scriptCheck;
+/** The language of chart scripts, for an editor. */
+export const scriptReference = script.scriptReference;
+/** Runs a chart script over bars. */
+export const scriptRun = script.scriptRun;
 
 const social = socialApi(() => {
   requireLoaded();

@@ -41,7 +41,7 @@ const toolsOf = (group: ToolGroup): readonly ChartTool[] => group.sections.flatM
 const KEYS: Partial<Record<ChartTool, string>> = { trendline: 'Alt+T', hline: 'Alt+H', hray: 'Alt+J', vline: 'Alt+V', crossline: 'Alt+C', fib: 'Alt+F', brush: 'Alt+B', rectangle: 'Alt+Shift+R', ruler: 'Shift+click' };
 
 const RAIL_BUTTON =
-  'relative grid size-9 shrink-0 place-items-center rounded-lg text-ink-muted transition-colors hover:bg-panel-hover hover:text-ink aria-pressed:bg-panel-raised aria-pressed:text-ink';
+  'relative grid size-9 shrink-0 place-items-center rounded-lg text-ink-muted transition-colors hover:bg-panel-hover hover:text-ink aria-pressed:bg-strip aria-pressed:text-ink';
 
 interface DrawingRailProps {
   tool: ChartTool | null;
@@ -65,10 +65,10 @@ export function DrawingRail({ tool, prefs, drawingCount, onTool, onPref, onClear
     onTool(tool === t ? null : t);
   };
   return (
-    <nav data-testid="drawing-rail" aria-label="Drawing tools" className="no-scrollbar flex w-11 shrink-0 flex-col items-center gap-0.5 overflow-y-auto">
+    <nav data-testid="drawing-rail" aria-label="Drawing tools" className="no-scrollbar flex w-[52px] shrink-0 flex-col items-center gap-0.5 overflow-y-auto border-r border-panel-edge py-1.5">
       <Tip label="Cross" side="right" shortcut="Esc">
         <button type="button" data-testid="tool-cursor" aria-label="Cross" aria-pressed={tool === null} className={RAIL_BUTTON} onClick={() => onTool(null)}>
-          <Crosshair className="size-[18px]" strokeWidth={1.5} />
+          <Crosshair className="size-[21px]" strokeWidth={1.5} />
         </button>
       </Tip>
       <Divider />
@@ -127,7 +127,7 @@ export function DrawingRail({ tool, prefs, drawingCount, onTool, onPref, onClear
                       >
                         <ToolIcon tool={t} />
                         <span className="flex-1">{TOOL_LABELS[t]}</span>
-                        {KEYS[t] !== undefined && <span className="text-[11px] text-ink-faint">{KEYS[t]}</span>}
+                        {KEYS[t] !== undefined && <span className="text-[12px] text-ink-faint">{KEYS[t]}</span>}
                       </MenuItem>
                     ))}
                   </div>
@@ -139,23 +139,23 @@ export function DrawingRail({ tool, prefs, drawingCount, onTool, onPref, onClear
       })}
       <Divider />
       <Toggle testId="pref-magnet" label="Magnet: snap to open, high, low or close" on={prefs.magnet} onChange={(on) => onPref('magnet', on)}>
-        <Magnet className="size-[18px]" strokeWidth={1.5} />
+        <Magnet className="size-[21px]" strokeWidth={1.5} />
       </Toggle>
       <Toggle testId="pref-keep" label="Stay in drawing mode" on={prefs.keep} onChange={(on) => onPref('keep', on)}>
-        <PencilLine className="size-[18px]" strokeWidth={1.5} />
+        <PencilLine className="size-[21px]" strokeWidth={1.5} />
       </Toggle>
       <Toggle testId="pref-locked" label={prefs.locked ? 'Unlock all drawings' : 'Lock all drawings'} on={prefs.locked} onChange={(on) => onPref('locked', on)}>
-        {prefs.locked ? <Lock className="size-[18px]" strokeWidth={1.5} /> : <LockOpen className="size-[18px]" strokeWidth={1.5} />}
+        {prefs.locked ? <Lock className="size-[21px]" strokeWidth={1.5} /> : <LockOpen className="size-[21px]" strokeWidth={1.5} />}
       </Toggle>
       <Toggle testId="pref-hidden" label={prefs.hidden ? 'Show all drawings' : 'Hide all drawings'} on={prefs.hidden} onChange={(on) => onPref('hidden', on)}>
-        {prefs.hidden ? <EyeOff className="size-[18px]" strokeWidth={1.5} /> : <Eye className="size-[18px]" strokeWidth={1.5} />}
+        {prefs.hidden ? <EyeOff className="size-[21px]" strokeWidth={1.5} /> : <Eye className="size-[21px]" strokeWidth={1.5} />}
       </Toggle>
       <Divider />
       <Menu modal={false}>
         <Tip label="Remove objects" side="right">
           <MenuTrigger asChild>
             <button type="button" data-testid="rail-remove" aria-label="Remove objects" className={RAIL_BUTTON}>
-              <Trash2 className="size-[18px]" strokeWidth={1.5} />
+              <Trash2 className="size-[21px]" strokeWidth={1.5} />
             </button>
           </MenuTrigger>
         </Tip>

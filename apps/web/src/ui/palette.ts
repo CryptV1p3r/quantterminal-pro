@@ -5,21 +5,23 @@
  */
 export const PALETTE = {
   /** Behind and between the panels. */
-  canvas: '#08090a',
+  canvas: '#000000',
   /** Panels and charts. */
-  panel: '#101113',
+  panel: '#000000',
   /** Menus, inputs, the selected row. */
-  raised: '#1a1c1f',
-  hover: '#212327',
-  /** Hairlines and grid lines. */
-  line: '#1c1e21',
-  edge: '#2c2f34',
-  ink: '#e6e8ea',
-  muted: '#8d9299',
-  faint: '#5e636a',
-  up: '#2fb98a',
-  down: '#ee5d6c',
-  warn: '#eba53a',
+  raised: '#1f1f1f',
+  hover: '#2a2a2a',
+  /** Hairlines. */
+  line: '#262626',
+  edge: '#3a3a3a',
+  /** Grid lines of a chart. */
+  grid: '#1a1a1a',
+  ink: '#e6e6e6',
+  muted: '#9c9c9c',
+  faint: '#757575',
+  up: '#22ab94',
+  down: '#f23645',
+  warn: '#f7a02b',
   /** Drawings, positions, icebergs: marks the user or the engine puts on the market. */
   mark: '#5ab0f2',
 } as const;
@@ -30,16 +32,22 @@ export function alpha(hex: string, a: number): string {
   return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
 }
 
+/** Black or white text for a filled `#rrggbb` label, by the rule Lightweight Charts has for its own. */
+export function inkOn(hex: string): string {
+  const n = Number.parseInt(hex.slice(1), 16);
+  return 0.199 * ((n >> 16) & 255) + 0.687 * ((n >> 8) & 255) + 0.114 * (n & 255) > 160 ? '#000000' : '#ffffff';
+}
+
 /** Type for canvas text, the same families as the interface. */
 export const CANVAS_SANS = '"IBM Plex Sans", ui-sans-serif, system-ui, sans-serif';
 export const CANVAS_MONO = '"IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
 
 /** Lines the user adds to a chart, in the order they are handed out. None of them reads as an up or a down. */
-export const SERIES_COLORS = ['#eba53a', '#5ab0f2', '#b388eb', '#4dc4c9', '#f08ab4', '#b9c95a', '#f2825a', '#8b9cf5'] as const;
+export const SERIES_COLORS = ['#f7a02b', '#5ab0f2', '#b388eb', '#4dc4c9', '#f08ab4', '#b9c95a', '#f2825a', '#8b9cf5'] as const;
 
 /** Swatches offered for drawings and indicator lines: greys, then one row of hues. */
 export const SWATCHES = [
-  '#e6e8ea', '#b4b8bd', '#8d9299', '#5e636a', '#2c2f34', '#08090a',
-  '#ee5d6c', '#f2825a', '#eba53a', '#f0d35b', '#b9c95a', '#2fb98a',
+  '#e6e6e6', '#bdbdbd', '#9c9c9c', '#757575', '#3a3a3a', '#000000',
+  '#f23645', '#f2825a', '#f7a02b', '#f0d35b', '#b9c95a', '#22ab94',
   '#4dc4c9', '#5ab0f2', '#4f7df0', '#8b9cf5', '#b388eb', '#f08ab4',
 ] as const;

@@ -2,7 +2,8 @@
 
 import { useCallback, useMemo, useRef, useState, type Dispatch } from 'react';
 
-import { draftOf } from '../alerts/PriceAlerts.tsx';
+import { drawingClause, indicatorClause } from '../alerts/options.ts';
+import { draftOf, type AlertDraft } from '../alerts/PriceAlertDialog.tsx';
 import { alertIdOf } from '../alerts/priceAlerts.ts';
 import type { PriceAlerts } from '../alerts/usePriceAlerts.ts';
 import { priceDecimals } from '../chart/adapters.ts';
@@ -15,9 +16,11 @@ import { axisTimeLabel } from '../chart/timeFormat.ts';
 import { downloadFile } from '../data/download.ts';
 import type { ChartTool, Drawing } from '../drawings/model.ts';
 import type { ChartIndicator } from '../indicators/instance.ts';
+import { scriptIdOf } from '../scripts/ids.ts';
 import type { ChartDialog } from '../shell/ChartDialogs.tsx';
 import type { ModuleId } from '../shell/RightDock.tsx';
 import type { ShortcutActions } from '../shell/useShortcuts.ts';
+import type { Side } from '../trade/orders.ts';
 import type { ShownBars } from './shown.ts';
 import type { WorkspaceAction, WorkspaceState } from './state.ts';
 
@@ -31,8 +34,11 @@ interface ChartCommandDeps {
   alerts: PriceAlerts;
   canEdit: (drawing: Drawing) => boolean;
   createDrawing: (pane: number, drawing: NewDrawing) => void;
-  openTicket: (side: 'BUY' | 'SELL', price: number) => void;
+  /** Opens the ticket for an order that waits at `price`. */
+  openTicket: (side: Side, price: number) => void;
   openPanel: (id: ModuleId) => void;
+  /** Opens the code of one of the user's own indicators. */
+  openScript: (id: string) => void;
   /** Says what happened, for a few seconds. */
   notice: (text: string) => void;
 }
@@ -88,14 +94,14 @@ export function useChartCommands(deps: ChartCommandDeps) {
     deps.createDrawing(active, { kind, anchors, ...(text === undefined ? {} : { text }), ...(style === undefined ? {} : { style }), ...(props === undefined ? {} : { props }) });
   };
 
-  const newAlert = (price: number | null) => {
+  const newAlert = (price: number | null, more: Partial<AlertDraft> = {}) => {
     const last = bars?.at(-1)?.close;
     const at = price ?? last ?? null;
     if (pane === undefined || pane.instrument === null || at === null) return;
-    setDialog({ kind: 'price-alert', draft: { id: null, instrument: pane.instrument, price: Number(at.toFixed(decimals)), ...(last === undefined ? {} : { last: Number(last.toFixed(decimals)) }) } });
+    setDialog({ kind: 'price-alert', draft: { id: null, instrument: pane.instrument, price: Number(at.toFixed(decimals)), ...(last === undefined ? {} : { last: Number(last.toFixed(decimals)) }), ...more } });
   };
 
-  const snapshot = async (to: 'file' | 'clipboard') => {
+  const snapshot = async (to: 'file' | 'clipboard' | 'share') => {
     const picture = chart()?.screenshot() ?? null;
     const newest = bars?.at(-1);
     if (picture === null || newest === undefined || pane === undefined) return;
@@ -122,10 +128,18 @@ export function useChartCommands(deps: ChartCommandDeps) {
       }
       const stamp = new Date(now).toISOString().slice(0, 16).replace('T', '_').replace(':', '-');
       const name = `${[newest.symbol, newest.venue, newest.timeframe].map((s) => s.replace(/[^A-Za-z0-9._-]+/g, '_')).join('_')}_${stamp}.png`;
-      downloadFile(new Uint8Array(await (await compose()).arrayBuffer()), name, 'image/png');
+      const image = await compose();
+      const file = new File([image], name, { type: 'image/png' });
+      if (to === 'share' && navigator.canShare?.({ files: [file] })) {
+        await navigator.share({ files: [file], title: `${newest.symbol} ${newest.timeframe}` });
+        return;
+      }
+      downloadFile(new Uint8Array(await image.arrayBuffer()), name, 'image/png');
       notice(`Saved ${name}`);
     } catch (error) {
-      notice(`The chart image could not be ${to === 'file' ? 'saved' : 'copied'}: ${error instanceof Error ? error.message : String(error)}`);
+      // Closing the phone's share sheet without choosing anyone is not a failure.
+      if (error instanceof DOMException && error.name === 'AbortError') return;
+      notice(`The chart image could not be ${to === 'file' ? 'saved' : to === 'share' ? 'shared' : 'copied'}: ${error instanceof Error ? error.message : String(error)}`);
     }
   };
 
@@ -138,7 +152,7 @@ export function useChartCommands(deps: ChartCommandDeps) {
       case 'copy':
         return setCopied(drawing);
       case 'alert':
-        return newAlert(drawing.anchors[0]?.price ?? null);
+        return newAlert(null, drawingClause(drawing, pane?.scale.mode === 'log') ?? {});
     }
     if (!canEdit(drawing)) return;
     switch (what) {
@@ -157,12 +171,26 @@ export function useChartCommands(deps: ChartCommandDeps) {
     }
   };
 
+  const indicatorClauseOf = (index: number, key: string) => {
+    const indicator = deps.indicators[index]?.find((i) => i.key === key);
+    return indicator === undefined ? null : indicatorClause(indicator);
+  };
   const indicatorAction = (index: number, key: string, what: Extract<ChartCommand, { type: 'indicator' }>['do']) => {
     const instance = workspace.panes[index]?.indicators.find((x) => x.key === key);
     if (instance === undefined) return;
     switch (what) {
       case 'settings':
         return setDialog({ kind: 'indicator', pane: index, key });
+      case 'source': {
+        const script = scriptIdOf(instance.id);
+        return script === null ? undefined : deps.openScript(script);
+      }
+      case 'alert': {
+        const clause = indicatorClauseOf(index, key);
+        if (clause === null) return notice('This indicator has no line to watch');
+        const { price, ...rest } = clause;
+        return newAlert(null, price === null ? rest : { ...rest, price });
+      }
       case 'hide':
         return dispatch({ type: 'update-indicator', pane: index, key, change: { hidden: !instance.hidden } });
       case 'duplicate':

@@ -105,6 +105,18 @@ def test_ishares_holdings_keep_equities() -> None:
         parse_ishares_holdings("Ticker,Name\n")
 
 
+def test_ishares_holdings_in_the_layout_of_late_2026() -> None:
+    """A "Type" column, weights at the end as "Market Weight", "-" for rights and escrow lines."""
+    text = (PAYLOADS / "IVV_latest_holdings_sample.csv").read_text()
+    rows = parse_ishares_holdings(text)
+    assert [(r["symbol"], r["sector"], r["weight"], r["price"]) for r in rows] == [
+        ("NVDA", "Information Technology", pytest.approx(0.071), 180.0),
+        ("BRK B", "Financials", pytest.approx(0.0158), 500.0),
+        ("BF B", "Consumer Staples", 0.0, 30.0),
+    ]
+    assert rows[0]["as_of"] == datetime(2026, 12, 18, tzinfo=UTC)
+
+
 def test_coingecko_markets() -> None:
     payload: list[dict[str, Any]] = [
         {
@@ -124,9 +136,25 @@ def test_coingecko_markets() -> None:
             "market_cap": None,
             "last_updated": "2026-12-08T10:00:00.000Z",
         },
+        {
+            "id": "other-bitcoin",
+            "symbol": "BTC",
+            "name": "Same ticker",
+            "market_cap": 5,
+            "last_updated": "2026-12-08T09:59:00.000Z",
+        },
+        {
+            "id": "ether",
+            "symbol": "eth",
+            "name": "Ether",
+            "market_cap": 4e11,
+            "last_updated": "2026-12-08T09:59:30.000Z",
+        },
     ]
     rows = parse_coingecko_markets(payload)
-    assert len(rows) == 1
+    # One snapshot has one time, whatever each coin's last trade was.
+    stamp = datetime(2026, 12, 8, 10, tzinfo=UTC)
+    assert [(r["symbol"], r["as_of"]) for r in rows] == [("BTC", stamp), ("ETH", stamp)]
     assert rows[0]["symbol"] == "BTC"
     assert rows[0]["change_pct"] == pytest.approx(-0.0125)
     assert rows[0]["as_of"] == datetime(2026, 12, 8, 10, tzinfo=UTC)

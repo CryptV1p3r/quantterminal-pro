@@ -88,7 +88,7 @@ export function OrderBook({ source, connected }: Props) {
         <BookStatus state={state} testId="order-book-state" />
         <StepMenu steps={steps} testId="order-book-step" />
       </div>
-      <div className="relative h-5 shrink-0 text-[11.5px] text-ink-faint">
+      <div className="relative h-5 shrink-0 text-[12.5px] text-ink-faint">
         <span className="absolute left-3">Price</span>
         <span className="absolute right-[34%]">Size</span>
         <span className="absolute right-3">Total</span>
@@ -99,7 +99,7 @@ export function OrderBook({ source, connected }: Props) {
       <div
         ref={shareRef}
         data-testid="order-book-share"
-        className="tnum flex h-9 shrink-0 items-center gap-2 px-3 text-[11.5px] before:text-up before:content-[attr(data-bids)'%'] after:text-down after:content-[attr(data-asks)'%']"
+        className="tnum flex h-9 shrink-0 items-center gap-2 px-3 text-[12.5px] before:text-up before:content-[attr(data-bids)'%'] after:text-down after:content-[attr(data-asks)'%']"
       >
         <span className="flex h-1 flex-1 gap-0.5 overflow-hidden rounded-full" title="Share of the size on screen: bids and asks">
           <span className="h-full w-(--bids,50%) bg-up" />

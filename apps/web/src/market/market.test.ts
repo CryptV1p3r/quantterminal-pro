@@ -1,60 +1,13 @@
-import type { FundamentalRow, MacroEvent, NormalizedBar } from '@quantterminal/sdk';
+import type { FundamentalRow, MacroEvent } from '@quantterminal/sdk';
 import { describe, expect, it } from 'vitest';
 
-import { groupSeries } from '../data/loadBars.ts';
 import { eventMarkers, shortLabel, surprise } from './calendar.ts';
 import { changeColor, changeRange } from './colors.ts';
 import { statement, valuation } from './fundamentals.ts';
-import { DAY_MS, lakeSnapshot } from './snapshot.ts';
 import { PALETTE } from '../ui/palette.ts';
 
 const T0 = Date.UTC(2026, 11, 1);
 const HOUR = 3_600_000;
-
-function bars(symbol: string, timeframe: string, step: number, closes: number[], quote = 10): NormalizedBar[] {
-  return closes.map((close, i) => ({
-    symbol,
-    venue: 'binance',
-    asset_class: 'CRYPTO',
-    timeframe,
-    ts_open: T0 + i * step,
-    open: i === 0 ? close - 1 : (closes[i - 1] ?? close),
-    high: close + 1,
-    low: close - 2,
-    close,
-    volume: 2,
-    quote_volume: quote,
-    trades_count: 1,
-  }));
-}
-
-describe('lakeSnapshot', () => {
-  it('measures the trailing day from the finest series', () => {
-    // 30 hourly bars: the window starts at the close of bar 5 (closes at T0 + 6h; the end is T0 + 30h).
-    const hourly = bars('BTCUSDT', '1h', HOUR, Array.from({ length: 30 }, (_, i) => 100 + i));
-    const daily = bars('BTCUSDT', '1d', DAY_MS, [100, 129]);
-    const short = bars('ETHUSDT', '1h', HOUR, [50, 55, 60], 5);
-    const { rows, windowMs } = lakeSnapshot(groupSeries([...hourly, ...daily, ...short]));
-    expect(windowMs).toBe(DAY_MS);
-    expect(rows.map((r) => [r.symbol, r.sector, r.industry])).toEqual([
-      ['BTCUSDT@binance', 'CRYPTO', 'binance'],
-      ['ETHUSDT@binance', 'CRYPTO', 'binance'],
-    ]);
-    const [btc, eth] = rows;
-    expect(btc?.change_pct).toBeCloseTo(129 / 105 - 1, 12);
-    expect(btc?.weight).toBe(24 * 10);
-    expect(btc?.as_of).toBe(T0 + 30 * HOUR);
-    // Shorter than a day: from the first open.
-    expect(eth?.change_pct).toBeCloseTo(60 / 49 - 1, 12);
-    expect(eth?.weight).toBe(15);
-  });
-
-  it('reports the span covered when every series is shorter than the window', () => {
-    const { windowMs } = lakeSnapshot(groupSeries(bars('X', '1m', 60_000, [1, 2, 3])));
-    expect(windowMs).toBe(3 * 60_000);
-    expect(lakeSnapshot([]).rows).toEqual([]);
-  });
-});
 
 describe('colors', () => {
   it('maps changes onto a diverging scale', () => {

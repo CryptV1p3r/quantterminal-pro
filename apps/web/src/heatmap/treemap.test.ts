@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { groupedTreemap, squarify, worstRatio, type Rect } from './treemap.ts';
+import { squarify, worstRatio, type Rect } from './treemap.ts';
 
 const area = (r: Rect) => r.w * r.h;
 const overlap = (a: Rect, b: Rect) =>
@@ -57,30 +57,5 @@ describe('squarify', () => {
     expect(worstRatio([6, 6], 4)).toBeCloseTo(1.5, 12);
     expect(worstRatio([6], 4)).toBeCloseTo(8 / 3, 12);
     expect(worstRatio([], 4)).toBe(Number.POSITIVE_INFINITY);
-  });
-});
-
-describe('groupedTreemap', () => {
-  it('sizes groups by total weight and nests their items below a header', () => {
-    const groups = groupedTreemap(
-      [
-        { label: 'Tech', items: [{ item: 'NVDA', weight: 7 }, { item: 'MSFT', weight: 6 }] },
-        { label: 'Financials', items: [{ item: 'JPM', weight: 2 }] },
-        { label: 'Empty', items: [] },
-      ],
-      { x: 0, y: 0, w: 800, h: 500 },
-      16,
-      1,
-    );
-    expect(groups.map((g) => [g.label, g.weight])).toEqual([
-      ['Tech', 13],
-      ['Financials', 2],
-    ]);
-    const tech = groups[0]!;
-    expect(area(tech.rect) / (800 * 500)).toBeCloseTo(13 / 15, 9);
-    for (const t of tech.tiles) {
-      expect(t.rect.y).toBeGreaterThanOrEqual(tech.rect.y + 16);
-      expect(t.rect.x + t.rect.w).toBeLessThanOrEqual(tech.rect.x + tech.rect.w);
-    }
   });
 });

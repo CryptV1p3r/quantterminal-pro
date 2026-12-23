@@ -47,8 +47,8 @@ export function CurveChart({ ts, values, drawdown, valueTitle, drawdownCurrency 
     if (container === null) return undefined;
     const chart = createChart(container, {
       autoSize: true,
-      layout: { background: { type: ColorType.Solid, color: PALETTE.panel }, textColor: PALETTE.muted, fontFamily: CANVAS_SANS, fontSize: 11, attributionLogo: false, panes: { separatorColor: PALETTE.line } },
-      grid: { vertLines: { color: '#17191b' }, horzLines: { color: '#17191b' } },
+      layout: { background: { type: ColorType.Solid, color: PALETTE.panel }, textColor: PALETTE.muted, fontFamily: CANVAS_SANS, fontSize: 12, attributionLogo: false, panes: { separatorColor: PALETTE.line } },
+      grid: { vertLines: { color: PALETTE.grid }, horzLines: { color: PALETTE.grid } },
       timeScale: { timeVisible: true },
       rightPriceScale: { scaleMargins: { top: 0.08, bottom: 0.06 } },
     });

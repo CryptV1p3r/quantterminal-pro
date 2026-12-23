@@ -255,7 +255,7 @@ const KIND_STYLE: Partial<Record<DrawingKind, Partial<DrawingStyle>>> = {
   date_price_range: { width: 1, fill: 0.14 },
   long_position: { width: 1, fill: 0.18 },
   short_position: { width: 1, fill: 0.18 },
-  avwap: { color: '#eba53a' },
+  avwap: { color: '#f7a02b' },
   vp_fixed: { width: 1, fill: 0.4 },
   highlighter: { color: '#f0d35b', width: 4, fill: 0.3 },
   arrow_up: { color: PALETTE.up },

@@ -13,6 +13,7 @@
 //!   JSON strategies.
 //! * [`checks`]: the six validation checks a strategy must pass before live trading
 //!   (walk-forward, PBO, deflated Sharpe, cost stress, parameter sensitivity, Monte Carlo).
+//! * [`script`]: indicators written as text in the Pine language, compiled and run in a sandbox.
 //! * [`seasonals`]: year × month return matrix and weekday statistics.
 //! * [`stats`], [`rng`]: the statistics and the deterministic generator they share.
 //! * [`api`]: the JSON-level API the WASM, Python and Node bindings wrap.
@@ -34,6 +35,7 @@ pub mod rng;
 pub mod sandbox;
 pub mod schema;
 pub mod screener;
+pub mod script;
 pub mod seasonals;
 mod serde_ext;
 pub mod sessions;

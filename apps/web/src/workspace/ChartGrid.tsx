@@ -58,7 +58,7 @@ export function ChartGrid({ layout, cols, rows, active, maximized, renderPane, o
       data-layout={layout.id}
       data-pane-count={layout.cells.length}
       data-maximized={alone}
-      className="relative grid h-full w-full gap-1.5"
+      className="relative grid h-full w-full gap-px bg-panel-edge"
       style={{ gridTemplateColumns: template(cols), gridTemplateRows: template(rows) }}
     >
       {layout.cells.map((cell, i) => (
@@ -67,7 +67,7 @@ export function ChartGrid({ layout, cols, rows, active, maximized, renderPane, o
           key={`pane-${i}`}
           data-testid="grid-cell"
           data-active={i === active}
-          className={`min-h-0 min-w-0 overflow-hidden rounded-xl bg-panel ${alone && i === active ? 'absolute inset-0 z-30' : 'relative'} ${i === active && !single && !alone ? 'ring-1 ring-ink-faint' : ''}`}
+          className={`min-h-0 min-w-0 overflow-hidden bg-panel ${alone && i === active ? 'absolute inset-0 z-30' : 'relative'} ${i === active && !single && !alone ? 'after:pointer-events-none after:absolute after:inset-0 after:z-20 after:border after:border-ink-muted' : ''}`}
           style={alone && i === active ? undefined : { gridColumn: `${cell.col + 1} / span ${cell.colSpan}`, gridRow: `${cell.row + 1} / span ${cell.rowSpan}` }}
         >
           {renderPane(i)}

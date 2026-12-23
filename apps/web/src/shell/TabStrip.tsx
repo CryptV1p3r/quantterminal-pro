@@ -6,105 +6,167 @@ import { PairMark } from '../coins/PairMark.tsx';
 import { cn } from '../ui/cn.ts';
 import { Tip } from '../ui/primitives.tsx';
 import { BrandMark } from './icons.tsx';
+import { pageOf, pageTitle, type PageId } from './pages.ts';
 import { formatChangePct, formatQuote, toneOf, useQuote } from './quotes.ts';
+import { MODULES } from './RightDock.tsx';
 
 interface TabStripProps {
+  /** Symbols (`BTCUSDT@binance`) and pages (`page:heatmap`), in order. */
   tabs: readonly string[];
-  /** The active chart's instrument: its tab is selected. */
   active: string | null;
-  onSelect: (instrument: string) => void;
-  onClose: (instrument: string) => void;
+  onSelect: (tab: string) => void;
+  onClose: (tab: string) => void;
   onNew: () => void;
   /** The active chart's streaming series, whose price ticks in its tab. */
-  live: { tap: LiveTap; key: string } | null;
+  live: { instrument: string; tap: LiveTap; key: string } | null;
   /** Shown at the right end (offline, alerts). */
   notice?: React.ReactNode;
+  /** The OMS connection menu (sign-in, status and workstation-wide actions). */
+  account: React.ReactNode;
 }
 
 /**
- * Browser-style tabs of the symbols open in this workspace, each with its last price and 24 h
- * change. Picking a tab shows it in the active chart; `+` opens symbol search for a new one.
+ * Browser-style tabs: symbols with their last price and 24 h change, and pages such as the
+ * heatmap. The open one has the colour of the page under it; `+` opens the new tab page.
  */
-export function TabStrip({ tabs, active, onSelect, onClose, onNew, live, notice }: TabStripProps) {
+export function TabStrip({ tabs, active, onSelect, onClose, onNew, live, notice, account }: TabStripProps) {
   return (
-    <div data-testid="tab-strip" className="flex h-10 shrink-0 items-center">
-      <div className="grid w-11 shrink-0 place-items-center text-ink" title="QuantTerminal Pro">
-        <BrandMark className="size-[18px]" />
+    <div data-testid="tab-strip" className="flex h-[42px] shrink-0 items-stretch bg-strip">
+      <div className="grid w-[52px] shrink-0 place-items-center text-ink" title="QuantTerminal Pro">
+        <BrandMark className="size-5" />
       </div>
-      <div role="tablist" aria-label="Open symbols" className="flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none]">
-        {tabs.map((instrument) => (
-          <SymbolTab
-            key={instrument}
-            instrument={instrument}
-            selected={instrument === active}
-            live={instrument === active ? live : null}
-            onSelect={() => onSelect(instrument)}
-            onClose={() => onClose(instrument)}
-          />
-        ))}
+      <div role="tablist" aria-label="Open tabs" className="flex min-w-0 items-stretch overflow-x-auto [scrollbar-width:none]">
+        {tabs.map((tab, i) => {
+          const page = pageOf(tab);
+          const selected = tab === active;
+          return (
+            <Tab
+              key={tab}
+              id={tab}
+              page={page}
+              selected={selected}
+              divided={i > 0 && !selected && tabs[i - 1] !== active}
+              label={page === null ? (tab.split('@')[0] ?? tab) : pageTitle(page)}
+              onSelect={() => onSelect(tab)}
+              onClose={() => onClose(tab)}
+            >
+              {page === null ? <SymbolTab instrument={tab} live={live?.instrument === tab ? live : null} /> : <PageTab page={page} />}
+            </Tab>
+          );
+        })}
       </div>
       <Tip label="New tab">
-        <button type="button" data-testid="new-tab" aria-label="New tab" className="mx-1 grid size-7 shrink-0 place-items-center rounded-md text-ink-muted hover:bg-panel-hover hover:text-ink" onClick={onNew}>
-          <Plus className="size-4" strokeWidth={1.75} />
+        <button
+          type="button"
+          data-testid="new-tab"
+          aria-label="New tab"
+          className="mx-1.5 grid size-8 shrink-0 place-items-center self-center rounded-md text-ink-muted hover:bg-white/10 hover:text-ink"
+          onClick={onNew}
+        >
+          <Plus className="size-5" strokeWidth={1.6} />
         </button>
       </Tip>
       <div className="flex-1" />
-      {notice}
+      <div className="flex shrink-0 items-center gap-1.5 pr-2 pl-3">
+        {notice}
+        {account}
+      </div>
     </div>
   );
 }
 
-function SymbolTab({
-  instrument,
-  selected,
-  live,
-  onSelect,
-  onClose,
-}: {
-  instrument: string;
+interface TabProps {
+  id: string;
+  page: PageId | null;
+  label: string;
   selected: boolean;
-  live: { tap: LiveTap; key: string } | null;
+  /** A hairline on its left: between two tabs that are both closed. */
+  divided: boolean;
   onSelect: () => void;
   onClose: () => void;
-}) {
-  const quote = useQuote(instrument);
-  const [symbol] = instrument.split('@');
+  children: React.ReactNode;
+}
+
+function Tab({ id, page, label, selected, divided, onSelect, onClose, children }: TabProps) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (selected) ref.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [selected]);
   return (
     <div
+      ref={ref}
       role="tab"
       tabIndex={0}
-      data-testid="symbol-tab"
-      data-instrument={instrument}
+      data-testid={page === null ? 'symbol-tab' : 'page-tab'}
+      {...(page === null ? { 'data-instrument': id } : { 'data-page': page })}
       aria-selected={selected}
-      title={instrument}
+      title={page === null ? id : label}
       className={cn(
-        'group relative flex h-8 max-w-[280px] shrink-0 cursor-pointer items-center gap-2 rounded-lg pr-3 pl-2 text-[12px] outline-none select-none focus-visible:ring-1 focus-visible:ring-accent/60',
-        selected ? 'bg-panel-raised text-ink' : 'text-ink-muted hover:bg-panel hover:text-ink',
+        'group relative flex max-w-[300px] min-w-[132px] shrink-0 cursor-pointer items-center gap-2 pr-9 pl-3 text-[14px] outline-none select-none focus-visible:shadow-[inset_0_0_0_1px_var(--color-ink-muted)]',
+        selected ? 'rounded-t-[10px] bg-canvas text-ink' : 'text-ink hover:bg-white/6',
+        divided && 'before:absolute before:left-0 before:h-4 before:w-px before:bg-white/15',
       )}
       onClick={onSelect}
+      onAuxClick={(e) => {
+        // A middle click closes a tab, as in a browser.
+        if (e.button === 1) onClose();
+      }}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') onSelect();
+        else if (e.key === 'Delete') onClose();
       }}
     >
-      <PairMark instrument={instrument} size={18} single />
-      <span className="max-w-[120px] truncate font-medium">{symbol}</span>
-      <span className="tnum ml-1.5 flex items-baseline gap-1.5 group-hover:invisible">
-        {live !== null ? <LivePrice tap={live.tap} liveKey={live.key} /> : <span>{formatQuote(quote.price)}</span>}
-        <span className={toneOf(quote.changePct)}>{formatChangePct(quote.changePct)}</span>
-      </span>
+      {children}
       <button
         type="button"
-        data-testid="symbol-tab-close"
-        aria-label={`Close ${symbol}`}
-        className="invisible absolute right-1.5 grid size-5 place-items-center rounded text-ink-muted group-hover:visible hover:bg-panel-hover hover:text-ink"
+        data-testid={page === null ? 'symbol-tab-close' : 'page-tab-close'}
+        aria-label={`Close ${label}`}
+        className={cn(
+          'absolute right-1.5 grid size-6 place-items-center rounded-md text-ink-muted group-hover:opacity-100 hover:bg-white/12 hover:text-ink focus-visible:opacity-100',
+          !selected && 'opacity-0',
+        )}
         onClick={(e) => {
           e.stopPropagation();
           onClose();
         }}
       >
-        <X className="size-3.5" />
+        <X className="size-4" strokeWidth={1.75} />
       </button>
     </div>
+  );
+}
+
+function PageTab({ page }: { page: PageId }) {
+  const Icon = MODULES.find((m) => m.id === page)?.icon;
+  return (
+    <>
+      {Icon !== undefined && (
+        <span className="grid size-[22px] shrink-0 place-items-center rounded-full bg-ink text-canvas">
+          <Icon className="size-3.5" strokeWidth={2} />
+        </span>
+      )}
+      <span className="truncate font-medium">{pageTitle(page)}</span>
+    </>
+  );
+}
+
+function SymbolTab({ instrument, live }: { instrument: string; live: { tap: LiveTap; key: string } | null }) {
+  const quote = useQuote(instrument);
+  const change = quote.changePct;
+  return (
+    <>
+      <PairMark instrument={instrument} size={22} single />
+      <span className="max-w-[130px] truncate font-medium">{instrument.split('@')[0]}</span>
+      <span className="tnum flex items-center gap-1.5 overflow-hidden">
+        {change !== null && change !== 0 && (
+          <svg viewBox="0 0 10 8" className={cn('w-2.5 shrink-0', toneOf(change), change > 0 && 'rotate-180')} fill="currentColor" aria-hidden="true">
+            <path d="M0 0h10L5 8z" />
+          </svg>
+        )}
+        {live !== null ? <LivePrice tap={live.tap} liveKey={live.key} /> : <span>{formatQuote(quote.price)}</span>}
+        <span className={toneOf(change)}>{formatChangePct(change)}</span>
+      </span>
+    </>
   );
 }
 

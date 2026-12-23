@@ -39,6 +39,17 @@ export interface ShortcutActions {
   replay: (move: ReplayMove) => boolean;
 }
 
+/** The same keys while a page hides the chart: what acts on the chart does nothing. */
+export function withoutChart(actions: ShortcutActions): ShortcutActions {
+  const none = () => undefined;
+  const no = () => false;
+  return {
+    ...actions,
+    ...{ undo: none, redo: none, tool: none, escape: none, selected: no, deleteSelected: none, copy: no, paste: no, interval: none, indicators: none, resetView: none, goTo: none },
+    ...{ newest: none, maximize: none, invert: none, scale: none, alert: none, snapshot: none, hideDrawings: none, saveLayout: none, arrow: no, replay: no },
+  };
+}
+
 export type ReplayMove = 'play' | 'forward' | 'back';
 
 /** Alt with a key, by `KeyboardEvent.code` (letters move around between keyboard layouts and Alt changes them on a Mac). */

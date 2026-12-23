@@ -80,8 +80,9 @@ export async function setIndicators(page: Page, ...ids: string[]): Promise<void>
   await closeDialog(page);
 }
 
-/** Charts `instrument` (`ESZ6@cme`) in the active pane through the symbol search. */
+/** Charts `instrument` (`ESZ6@cme`) in the active pane through the symbol search. A page in front of the chart is left through a symbol's tab. */
 export async function pickSymbol(page: Page, instrument: string): Promise<void> {
+  if (!(await page.getByTestId('symbol-search').isVisible())) await page.getByTestId('symbol-tab').first().click();
   await page.getByTestId('symbol-search').click();
   const dialog = page.getByTestId('symbol-search-dialog');
   await expect(dialog).toBeVisible();
@@ -137,6 +138,13 @@ export async function openPanel(page: Page, id: string): Promise<void> {
   const button = page.getByTestId(`panel-${id}`);
   if ((await button.getAttribute('aria-pressed')) !== 'true') await button.click();
   await expect(button).toHaveAttribute('aria-pressed', 'true');
+}
+
+/** Opens a tool (`heatmap`, `risk`, …) as a page of its own, from the new tab page. */
+export async function openPage(page: Page, id: string): Promise<void> {
+  await page.getByTestId('new-tab').click();
+  await page.locator(`[data-testid="tool-card"][data-tool="${id}"]`).click();
+  await expect(page.locator(`[data-testid="page-tab"][data-page="${id}"]`)).toHaveAttribute('aria-selected', 'true');
 }
 
 /** Drags the open module panel's left edge by `dx` pixels (negative widens it). */

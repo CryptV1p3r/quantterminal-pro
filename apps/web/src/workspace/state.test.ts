@@ -125,6 +125,23 @@ describe('workspace reducer', () => {
     expect(s.panes[1]?.indicators.map((x) => x.key)).toEqual(['i4', 'i5', 'i6']);
   });
 
+  it('takes a deleted script off every chart and keeps its alerts with the first copy', () => {
+    const s = run([
+      { type: 'add-indicator', pane: 0, id: 'script_a1' },
+      { type: 'update-indicator', pane: 0, key: 'i1', change: { alerts: { Up: 'close' } } },
+      { type: 'duplicate-indicator', pane: 0, key: 'i1' },
+      { type: 'add-indicator', pane: 0, id: 'ema' },
+      { type: 'add-indicator', pane: 3, id: 'script_a1' },
+      { type: 'add-indicator', pane: 3, id: 'script_b2' },
+    ]);
+    expect(s.panes[0]?.indicators.map((x) => x.alerts)).toEqual([{ Up: 'close' }, undefined, undefined]);
+    const rest = workspaceReducer(s, { type: 'drop-indicator', id: 'script_a1' });
+    expect(rest.panes[0]?.indicators.map((x) => x.id)).toEqual(['ema']);
+    expect(rest.panes[3]?.indicators.map((x) => x.id)).toEqual(['script_b2']);
+    // Charts without it stay the very same.
+    expect(rest.panes[1]).toBe(s.panes[1]);
+  });
+
   it('leaves a brick size chosen by hand with the instrument it was chosen for', () => {
     const size = (s: WorkspaceState, pane = 0) => s.panes[pane]?.synthetic;
     let s = run([{ type: 'data', available }, { type: 'synthetic', pane: 0, change: { step: 25, lines: 2 } }]);

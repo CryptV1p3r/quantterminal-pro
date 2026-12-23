@@ -42,7 +42,7 @@ balance or has no native stop.
 
 | Kind | Module | Keys | Notes |
 | --- | --- | --- | --- |
-| `paper` | `venues/paper.py` | none | Realistic fill engine: book walk, queue position, latency, maker/taker fees, stop triggers on trades, persisted state |
+| `paper` | `venues/paper.py` | none | Realistic fill engine: book walk, queue position, latency, maker/taker fees, stop triggers on trades, persisted state; `live = true` (or `--paper-live`) fills at live Binance and Hyperliquid prices without a key |
 | `hyperliquid` | `venues/hyperliquid.py` | Agent key approved by the wallet's EIP-712 `ApproveAgent` signature; stored encrypted in the vault | Official Python SDK; gas/slippage preview from the L2 book |
 | `ccxt` | `venues/ccxt_venue.py` | Trade-only API key from the environment | CCXT Pro websockets for orders, fills, trades and books; spot keeps stops server-side |
 | `ibkr` | `venues/ibkr.py` | TWS / IB Gateway session | `ib_async`; `orderRef` carries the client id |
@@ -155,6 +155,7 @@ the OMS does not report as simulated unless the server runs with `--allow-live`.
 | GET | `/v1/brackets/{id}` / `/journal` | One bracket; its event and command journal |
 | POST | `/v1/brackets/{id}/cancel`, `/flatten` | Cancel before fill; close at market |
 | PATCH | `/v1/brackets/{id}/stop`, `/targets/{leg}` | Move the stop or a target |
+| PATCH | `/v1/brackets/{id}/entry` | Move a waiting entry (`entry_price`); `shift_exits` takes the stop and targets along. Refused once it has started to fill, and for a trigger the market has already passed |
 | POST | `/v1/accounts/{account}/cancel-all` | Cancel every active bracket of the account |
 | GET | `/v1/accounts/{account}/positions` | `PortfolioPosition` rows from the venues |
 | GET | `/v1/accounts/{account}/export/{brackets,positions}` | Account-linked export as canonical Parquet, CSV or Arrow (`format=`), importable by both SDKs and the browser lake |
@@ -162,6 +163,7 @@ the OMS does not report as simulated unless the server runs with `--allow-live`.
 | POST / GET | `/v1/strategies/graduations` | Validate a strategy (the OMS reruns the six checks); list graduations |
 | GET / DELETE | `/v1/strategies/graduations/{strategy_hash}` | Latest graduation with its report; revoke |
 | POST | `/v1/venues/{venue}/market/{symbol}/book`, `/trade` | Market data for paper venues (replay) |
+| GET | `/v1/paper/prices` | The live prices paper venues fill at: markets followed, state of each connection (administrator) |
 | POST | `/v1/dex/hyperliquid/agents`, `/agents/{address}/approve` | Create an agent key, submit the wallet's approval |
 | GET / POST | `/v1/dex/keys`, `/v1/dex/keys/{venue}/{account}/{address}/revoke` | Delegated keys |
 | POST | `/v1/screener/compile` | Compile an English screen (plan, explain, SQL); 422 carries the error span |

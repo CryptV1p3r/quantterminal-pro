@@ -23,7 +23,7 @@ import { CHART_TYPE_GROUPS, CHART_TYPE_LABELS, type ChartType } from '../chart/t
 import type { IntervalBook } from './intervals.ts';
 import { ChartTypeIcon } from './toolIcons.tsx';
 
-const BUTTON = 'flex h-8 items-center gap-1.5 rounded-md px-2 text-[13px] text-ink hover:bg-panel-hover disabled:pointer-events-none disabled:opacity-40 data-[state=open]:bg-panel-hover';
+const BUTTON = 'flex h-8 items-center gap-1.5 rounded-md px-2 text-[14px] text-ink hover:bg-panel-hover disabled:pointer-events-none disabled:opacity-40 data-[state=open]:bg-panel-hover';
 const ICON_BUTTON = 'grid size-8 place-items-center rounded-md text-ink-muted hover:bg-panel-hover hover:text-ink disabled:pointer-events-none disabled:opacity-35 data-[state=open]:bg-panel-hover';
 
 const UNIT_GROUPS: Record<string, string> = { s: 'Seconds', m: 'Minutes', h: 'Hours', d: 'Days', w: 'Weeks', M: 'Months' };
@@ -33,7 +33,7 @@ function unitOf(tf: string): string {
   return UNIT_GROUPS[tf.at(-1) ?? ''] ?? 'Other';
 }
 
-const BADGE_TEXT: Record<Badge, string> = {
+export const BADGE_TEXT: Record<Badge, string> = {
   off: 'Live data off',
   idle: 'This chart is not a live market',
   connecting: 'Connecting',
@@ -41,7 +41,7 @@ const BADGE_TEXT: Record<Badge, string> = {
   reconnecting: 'Reconnecting',
   offline: 'Offline',
 };
-const BADGE_DOT: Record<Badge, string> = {
+export const BADGE_DOT: Record<Badge, string> = {
   off: 'bg-ink-faint',
   idle: 'bg-ink-faint',
   connecting: 'bg-warn',
@@ -94,13 +94,11 @@ interface TopToolbarProps {
   layoutMenu: ReactNode;
   /** The `⋯` menu. */
   dataMenu: ReactNode;
-  /** The OMS connection menu (sign-in, status and workstation-wide actions). */
-  account: ReactNode;
 }
 
 /**
  * The one toolbar above the charts: symbol search, compare, timeframe, chart type, indicators,
- * alert, replay, undo and redo; on the right the layout picker, snapshots, the `⋯` menu, the account, the Live
+ * alert, replay, undo and redo; on the right the layout picker, snapshots, the `⋯` menu, the Live
  * switch (its dot is the connection; latency in its tooltip and the `⋯` menu) and the Trade button.
  */
 export function TopToolbar(p: TopToolbarProps) {
@@ -113,7 +111,7 @@ export function TopToolbar(p: TopToolbarProps) {
   const onStrip = p.timeframe !== null && starred.includes(p.timeframe);
   const latency = p.live.badge === 'live' && p.live.latencyMs !== null ? Math.max(0, Math.round(p.live.latencyMs)) : null;
   return (
-    <div data-testid="toolbar" role="toolbar" aria-label="Chart toolbar" className="@container/toolbar flex h-10 shrink-0 items-center gap-0.5 px-1.5 pb-1.5">
+    <div data-testid="toolbar" role="toolbar" aria-label="Chart toolbar" className="@container/toolbar flex h-[46px] shrink-0 items-center gap-0.5 border-b border-panel-edge px-2">
       <Tip
         label={
           <span data-testid="live-tooltip" className="block max-w-72">
@@ -145,19 +143,19 @@ export function TopToolbar(p: TopToolbarProps) {
         data-testid="symbol-search"
         data-instrument={p.instrument ?? ''}
         aria-label="Symbol search"
-        className="flex h-8 items-center gap-2 rounded-md pr-1.5 pl-1.5 text-[14px] hover:bg-panel-hover"
+        className="flex h-8 items-center gap-2 rounded-md pr-1.5 pl-1.5 text-[15px] hover:bg-panel-hover"
         onClick={p.onSymbolSearch}
       >
         {p.instrument !== null && <PairMark instrument={p.instrument} size={22} />}
         <span className="font-semibold text-ink">{symbol ?? 'Pick a symbol'}</span>
-        {venue !== null && <span className="text-[12px] text-ink-faint">{venueLabel(venue)}</span>}
+        {venue !== null && <span className="text-[13px] text-ink-faint">{venueLabel(venue)}</span>}
         <ChevronDown className="size-3.5 text-ink-faint" />
       </button>
       <Menu modal={false}>
         <Tip label="Compare symbol">
           <MenuTrigger asChild>
             <button type="button" data-testid="compare-button" aria-label="Compare symbol" className={ICON_BUTTON}>
-              <CirclePlus className="size-[18px]" strokeWidth={1.5} />
+              <CirclePlus className="size-[20px]" strokeWidth={1.5} />
             </button>
           </MenuTrigger>
         </Tip>
@@ -182,7 +180,7 @@ export function TopToolbar(p: TopToolbarProps) {
               type="button"
               data-testid={`favorite-interval-${tf}`}
               aria-pressed={tf === p.timeframe}
-              className="tnum h-8 rounded-md px-2 text-[13px] text-ink-muted hover:bg-panel-hover hover:text-ink aria-pressed:bg-panel-raised aria-pressed:font-medium aria-pressed:text-ink"
+              className="tnum h-8 rounded-md px-2 text-[14px] text-ink-muted hover:bg-panel-hover hover:text-ink aria-pressed:bg-panel-raised aria-pressed:font-medium aria-pressed:text-ink"
               onClick={() => p.onTimeframe(tf)}
             >
               {tf}
@@ -213,8 +211,8 @@ export function TopToolbar(p: TopToolbarProps) {
                     className="group tnum data-[state=checked]:bg-edge-strong data-[state=checked]:font-medium"
                   >
                     <span className="flex-1">{t.tf}</span>
-                    {t.live && <span className="text-[11px] text-up">live</span>}
-                    {!t.live && t.loaded && <span className="text-[11px] text-ink-faint">lake</span>}
+                    {t.live && <span className="text-[12px] text-up">live</span>}
+                    {!t.live && t.loaded && <span className="text-[12px] text-ink-faint">lake</span>}
                     {p.intervals.custom.includes(t.tf) && (
                       <button
                         type="button"
@@ -268,7 +266,7 @@ export function TopToolbar(p: TopToolbarProps) {
         </MenuContent>
       </Menu>
       <button type="button" data-testid="indicators-button" className={BUTTON} disabled={!p.indicatorsReady} onClick={p.onIndicators}>
-        <svg viewBox="0 0 24 24" className="size-[18px] text-ink-muted" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <svg viewBox="0 0 24 24" className="size-[20px] text-ink-muted" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M3 17c2.5 0 3.5-8 6-8s3 6 5.5 6S18 5 21 5" />
           <path d="M3 21h18" opacity="0.5" />
         </svg>
@@ -276,22 +274,22 @@ export function TopToolbar(p: TopToolbarProps) {
       </button>
       <Tip label="New alert" shortcut="Alt A">
         <button type="button" data-testid="alert-button" aria-label="New alert" className={ICON_BUTTON} onClick={p.onAlert}>
-          <AlarmClockPlus className="size-[18px]" strokeWidth={1.5} />
+          <AlarmClockPlus className="size-[20px]" strokeWidth={1.5} />
         </button>
       </Tip>
       <Tip label="Replay">
         <button type="button" data-testid="panel-replay" aria-label="Replay" aria-pressed={p.replayOn} className={cn(ICON_BUTTON, 'aria-pressed:bg-panel-raised aria-pressed:text-ink')} onClick={p.onReplay}>
-          <Rewind className="size-[18px]" strokeWidth={1.5} />
+          <Rewind className="size-[20px]" strokeWidth={1.5} />
         </button>
       </Tip>
       <Tip label="Undo" shortcut="Ctrl Z">
         <button type="button" data-testid="undo-button" aria-label="Undo" className={ICON_BUTTON} disabled={!p.canUndo} onClick={p.onUndo}>
-          <Undo2 className="size-[18px]" strokeWidth={1.5} />
+          <Undo2 className="size-[20px]" strokeWidth={1.5} />
         </button>
       </Tip>
       <Tip label="Redo" shortcut="Ctrl Y">
         <button type="button" data-testid="redo-button" aria-label="Redo" className={ICON_BUTTON} disabled={!p.canRedo} onClick={p.onRedo}>
-          <Redo2 className="size-[18px]" strokeWidth={1.5} />
+          <Redo2 className="size-[20px]" strokeWidth={1.5} />
         </button>
       </Tip>
       <div className="flex-1" />
@@ -300,7 +298,7 @@ export function TopToolbar(p: TopToolbarProps) {
         <Tip label="Chart image">
           <MenuTrigger asChild>
             <button type="button" data-testid="snapshot-button" aria-label="Chart image" className={ICON_BUTTON} disabled={!p.canSnapshot}>
-              <Camera className="size-[18px]" strokeWidth={1.5} />
+              <Camera className="size-[20px]" strokeWidth={1.5} />
             </button>
           </MenuTrigger>
         </Tip>
@@ -317,11 +315,10 @@ export function TopToolbar(p: TopToolbarProps) {
         </MenuContent>
       </Menu>
       {p.dataMenu}
-      {p.account}
       <button
         type="button"
         data-testid="trade-button"
-        className="order-last ml-1.5 h-8 rounded-md bg-accent px-3.5 text-[13px] font-semibold text-canvas hover:bg-accent-strong"
+        className="order-last ml-1.5 h-8 rounded-md bg-accent px-3.5 text-[14px] font-semibold text-canvas hover:bg-accent-strong"
         onClick={p.onTrade}
       >
         Trade

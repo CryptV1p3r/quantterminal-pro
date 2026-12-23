@@ -105,7 +105,7 @@ export function WorkspacePanel({ offline, collab, symbol, lastPrice, drawingCoun
 
   return (
     <div data-testid="workspace-panel" className="@container h-full overflow-y-auto text-xs">
-      <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] gap-2 p-2 @6xl:h-full @6xl:grid-cols-[minmax(16rem,1fr)_minmax(18rem,1.2fr)_minmax(20rem,1.6fr)] @6xl:overflow-hidden">
+      <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] gap-2 p-2 phone:grid-cols-1 @6xl:h-full @6xl:grid-cols-[minmax(16rem,1fr)_minmax(18rem,1.2fr)_minmax(20rem,1.6fr)] @6xl:overflow-hidden">
         <div className={`${card} @6xl:overflow-auto`}>
           <span className="font-semibold">Offline</span>
           <span data-testid="pwa-state" data-state={pwa}>
@@ -142,7 +142,7 @@ export function WorkspacePanel({ offline, collab, symbol, lastPrice, drawingCoun
             <span className="w-16 text-ink-muted">Account</span>
             <input
               data-testid="ticket-account"
-              className={`${input} flex-1`}
+              className={`${input} min-w-0 flex-1`}
               value={ticket.account}
               onChange={(e) => setTicket({ ...ticket, account: e.target.value })}
               list="ticket-accounts"
@@ -155,7 +155,7 @@ export function WorkspacePanel({ offline, collab, symbol, lastPrice, drawingCoun
           </label>
           <label className="flex items-center gap-1">
             <span className="w-16 text-ink-muted">Venue</span>
-            <input data-testid="ticket-venue" className={`${input} flex-1`} value={ticket.venue} onChange={(e) => setTicket({ ...ticket, venue: e.target.value })} />
+            <input data-testid="ticket-venue" className={`${input} min-w-0 flex-1`} value={ticket.venue} onChange={(e) => setTicket({ ...ticket, venue: e.target.value })} />
           </label>
           <span className="flex gap-1">
             {(['BUY', 'SELL'] as const).map((side) => (
@@ -194,7 +194,7 @@ export function WorkspacePanel({ offline, collab, symbol, lastPrice, drawingCoun
               <input
                 data-testid={`ticket-${field}`}
                 inputMode="decimal"
-                className={`${input} flex-1 tabular-nums`}
+                className={`${input} min-w-0 flex-1 tabular-nums`}
                 value={ticket[field]}
                 onChange={(e) => setTicket({ ...ticket, [field]: e.target.value })}
               />
@@ -211,7 +211,7 @@ export function WorkspacePanel({ offline, collab, symbol, lastPrice, drawingCoun
           <span className="text-ink-muted">Orders queued offline only ever go to simulated venues; a live venue is refused on reconnect.</span>
         </form>
 
-        <div className={`${card} col-span-2 @6xl:col-span-1 @6xl:overflow-auto`}>
+        <div className={`${card} col-span-2 phone:col-span-1 @6xl:col-span-1 @6xl:overflow-auto`}>
           <span className="font-semibold">Queued orders</span>
           <table className="w-full">
             <thead>

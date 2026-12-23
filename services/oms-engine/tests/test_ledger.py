@@ -110,6 +110,10 @@ async def test_a_call_is_published_from_its_bracket_and_resolved_by_it(desk: Des
     assert signal.resolution_ts is None
     assert call["execution"]["simulated"] is True
     assert call["screen"]["verdict"] == "publish"
+    # Its readers saw this entry, so it stays there; the stop may still move.
+    held = await desk.http.patch("/v1/brackets/b1/entry", json={"entry_price": 99.0}, headers=alice)
+    assert held.status_code == 422
+    assert "published call" in held.json()["detail"]
     # One call per ticket.
     again = await desk.http.post("/v1/social/signals", json=thesis, headers=alice)
     assert again.status_code == 422

@@ -30,7 +30,7 @@ export function PanelTabs<T extends string>({
           aria-selected={value === t.id}
           aria-pressed={value === t.id}
           className={cn(
-            'relative shrink-0 px-2.5 text-[12px] whitespace-nowrap transition-colors',
+            'relative shrink-0 px-2.5 text-[13px] whitespace-nowrap transition-colors',
             value === t.id ? 'font-medium text-ink after:absolute after:inset-x-2 after:bottom-0 after:h-0.5 after:rounded-full after:bg-accent' : 'text-ink-muted hover:text-ink',
           )}
           onClick={() => onChange(t.id)}

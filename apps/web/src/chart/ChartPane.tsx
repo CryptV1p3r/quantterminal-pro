@@ -8,6 +8,7 @@ import {
   LineSeries,
   LineStyle,
   PriceScaleMode,
+  TrackingModeExitMode,
   createChart,
   createSeriesMarkers,
   createTextWatermark,
@@ -45,8 +46,11 @@ import type { DrawingPrefs } from '../workspace/state.ts';
 import { ChartLegend, type LegendAction, type LegendHandle, type LegendInfo, type LegendRow } from './ChartLegend.tsx';
 import { DrawingQuickBar } from './DrawingQuickBar.tsx';
 import type { ChartHandle, PaneMenu } from './handle.ts';
-import { DisplaySeries, candleColors, usesCandles } from './mainSeries.ts';
-import { ScaleLabels, countdownText } from './scaleLabels.ts';
+import { DisplaySeries, barStyle, candleColors, usesCandles } from './mainSeries.ts';
+import { OrderLayer, type OrderLayerHandle } from './OrderLayer.tsx';
+import { offsetAfterResize } from './resize.ts';
+import { SCALE_FONT_PX, ScaleLabels, countdownText } from './scaleLabels.ts';
+import { TouchAim, type AimTarget, type Aimed } from './TouchAim.tsx';
 import { DEFAULT_CHART_SETTINGS, type ChartSettings } from './settings.ts';
 import { axisTimeLabel, zonedFormatters } from './timeFormat.ts';
 import { NORMAL_SCALE, isPriceDriven, type ChartType, type PriceScale, type ScaleMode } from './types.ts';
@@ -61,14 +65,16 @@ import { breakAtGaps, changedFrom, toLineData, type DrawnLine } from '../indicat
 import { EMPTY_SCENE, type OverlayLine, type SessionScene } from '../sessions/model.ts';
 import { SessionLayer } from '../sessions/primitive.ts';
 import type { LiveTap } from '../live/store.ts';
+import type { OrderLine } from '../trade/orders.ts';
 import { indexAtOrBefore, type SyncHub } from '../workspace/sync.ts';
 import { priceDecimals, toCandles, toChartTime, toVolume } from './adapters.ts';
 import { groupedPriceFormat, priceFormatter } from './priceFormat.ts';
+import { cn } from '../ui/cn.ts';
 import { alpha, CANVAS_SANS, PALETTE, SERIES_COLORS } from '../ui/palette.ts';
 
 const COLORS = {
   text: PALETTE.muted,
-  grid: '#17191b',
+  grid: PALETTE.grid,
   edge: PALETTE.line,
   crosshair: PALETTE.faint,
   crosshairLabel: PALETTE.edge,
@@ -130,6 +136,8 @@ export interface ChartPriceLine {
 export interface ChartAlert {
   id: string;
   price: number;
+  /** It watches a drawing: only a label on the price scale says where that is now. */
+  follows?: boolean;
 }
 
 /** A new drawing, before the workspace gives it an id and owner. */
@@ -146,6 +154,15 @@ interface ChartPaneProps {
   priceLines?: readonly ChartPriceLine[];
   alerts?: readonly ChartAlert[];
   onAlertMove?: (id: string, price: number) => void;
+  /** Orders and positions on this chart's market. */
+  orders?: readonly OrderLine[];
+  /** Lines of `orders` with a change under way. */
+  ordersBusy?: ReadonlySet<string>;
+  /** The market's newest price, which a chart of Heikin Ashi bars or bricks does not show. */
+  marketPrice?: number | null;
+  /** An order was dragged to `price` with the market at `last`. */
+  onOrderMove?: (line: OrderLine, price: number, last: number | null) => void;
+  onOrderClose?: (line: OrderLine) => void;
   drawings?: readonly Drawing[];
   /** Session shading, session profiles and initial balance ranges. */
   sessionScene?: SessionScene;
@@ -203,6 +220,9 @@ interface ChartPaneProps {
   onToolDone?: () => void;
   onDrawingDelete?: (id: string) => void;
   onDrawingClone?: (drawing: Drawing) => void;
+  onDrawingAlert?: (drawing: Drawing) => void;
+  /** Set in the phone layout: tools aim with a crosshair a finger pushes, holding opens menus, and this puts the tool down. */
+  onToolCancel?: (() => void) | undefined;
 }
 
 interface ChartHandles {
@@ -225,6 +245,8 @@ interface Dragging {
   current: Drawing;
   anchor: number | null;
   start: Anchor;
+  /** From the finger to the point it moves, so that the point does not jump under it. */
+  grip: Point;
 }
 
 /** An alert line being dragged. */
@@ -241,6 +263,13 @@ interface Measuring {
   done: boolean;
 }
 
+/** A finger on the chart that has not moved yet. */
+interface Pressing {
+  p: Point;
+  /** Opens the menu when the finger stays. */
+  hold: number;
+}
+
 interface NoteEditor {
   drawing: Drawing;
   x: number;
@@ -251,6 +280,8 @@ const NO_INDICATORS: readonly ChartIndicator[] = [];
 const NO_MARKERS: readonly ChartMarker[] = [];
 const NO_PRICE_LINES: readonly ChartPriceLine[] = [];
 const NO_ALERTS: readonly ChartAlert[] = [];
+const NO_ORDERS: readonly OrderLine[] = [];
+const NONE_BUSY: ReadonlySet<string> = new Set();
 const NO_DRAWINGS: readonly Drawing[] = [];
 const NO_LINES: readonly OverlayLine[] = [];
 const NO_COMPARE: readonly CompareSeries[] = [];
@@ -267,10 +298,16 @@ const legendOutputs = (i: ChartIndicator): IndicatorSeries[] => {
 const legendColor = (look: PlotLook | undefined): string => (look === undefined || look.tone !== undefined || look.toneBy !== undefined ? COLORS.text : look.color);
 /** Compared instruments take their colours from the end of the list, indicators from its start. */
 const compareColor = (k: number): string => SERIES_COLORS[(SERIES_COLORS.length - 1 - k + SERIES_COLORS.length * 4) % SERIES_COLORS.length] ?? COLORS.text;
+/** Tools a finger draws with directly. */
+const freehand = (tool: ChartTool): boolean => tool !== 'zoom' && tool !== 'ruler' && ANCHOR_COUNT[tool] === 'free';
 /** Pixels the pointer must travel for a press to count as a drag. */
 const DRAG_PX = 5;
 /** How close to an alert's line the pointer picks it up. */
 const ALERT_PX = 5;
+/** How far from a line or a point a finger still means it. */
+const FINGER_PX = 14;
+/** A finger that rests this long asks for the menu of what is under it. */
+const HOLD_MS = 450;
 
 /** The compared instrument's close at or before each of the pane's bar times (`NaN` before its first). */
 function alignCloses(name: string, compared: readonly NormalizedBar[], times: readonly number[]): IndicatorSeries {
@@ -320,6 +357,11 @@ export function ChartPane({
   priceLines = NO_PRICE_LINES,
   alerts = NO_ALERTS,
   onAlertMove,
+  orders = NO_ORDERS,
+  ordersBusy = NONE_BUSY,
+  marketPrice = null,
+  onOrderMove,
+  onOrderClose,
   drawings = NO_DRAWINGS,
   sessionScene = EMPTY_SCENE,
   overlayLines = NO_LINES,
@@ -360,6 +402,8 @@ export function ChartPane({
   onToolDone,
   onDrawingDelete,
   onDrawingClone,
+  onDrawingAlert,
+  onToolCancel,
 }: ChartPaneProps) {
   const wrapperRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -370,6 +414,9 @@ export function ChartPane({
   const priceLinesRef = useRef<IPriceLine[]>([]);
   const alertLinesRef = useRef(new Map<string, IPriceLine>());
   const draggingAlertRef = useRef<DraggingAlert | null>(null);
+  const ordersRef = useRef<OrderLayerHandle>(null);
+  /** The chart and its main series, for the layers that are components of their own. */
+  const [canvas, setCanvas] = useState<Pick<ChartHandles, 'chart' | 'candles'> | null>(null);
   const shownRef = useRef<{ key: string; bars: readonly NormalizedBar[] }>({ key: '\u0000', bars: [] });
   /** `ts_open` of the newest candle the series holds (React data or live ticks). */
   const lastTimeRef = useRef<number | null>(null);
@@ -387,6 +434,7 @@ export function ChartPane({
   const placingRef = useRef<Placing | null>(null);
   const draggingRef = useRef<Dragging | null>(null);
   const measuringRef = useRef<Measuring | null>(null);
+  const pressingRef = useRef<Pressing | null>(null);
   const legendRef = useRef<LegendHandle>(null);
   /** Bar index under the crosshair; `null` shows the newest bar in the legend. */
   const hoverRef = useRef<number | null>(null);
@@ -394,6 +442,7 @@ export function ChartPane({
   const [paneCount, setPaneCount] = useState(1);
   const [boxes, setBoxes] = useState<readonly PaneBox[]>(NO_BOXES);
   const [editor, setEditor] = useState<NoteEditor | null>(null);
+  const tipRef = useRef<HTMLDivElement>(null);
 
   const times = useMemo(() => bars.map((bar) => bar.ts_open), [bars]);
   const stepMs = useMemo(() => {
@@ -405,13 +454,14 @@ export function ChartPane({
   const decimals = settings.decimals ?? ownDecimals;
   /** Formats of every indicator value, in the order the legend shows them. */
   const formats = useMemo(() => indicators.map((i) => valueFormatter(i, decimals)), [indicators, decimals]);
+  const phone = onToolCancel !== undefined;
   const liveOn = liveTap !== null && liveKey !== null && liveKey === dataKey;
 
   // Everything the event handlers read, kept current without re-subscribing them.
-  const now = { bars, times, index, instrument, paneId, hub, drawings, selectedDrawing, tool, decimals, pickMode, picksReplay: onReplayPick !== null, chartType, drawingPrefs, alerts, indicators, formats, liveOn, liveTap, liveKey, stepMs, settings, scale, timeZone };
+  const now = { bars, times, index, instrument, paneId, hub, drawings, selectedDrawing, tool, decimals, pickMode, picksReplay: onReplayPick !== null, chartType, drawingPrefs, alerts, indicators, formats, liveOn, liveTap, liveKey, stepMs, settings, scale, timeZone, phone };
   const live = useRef(now);
   live.current = now;
-  const handlers = { onActivate, onAlertMove, onDrawingCreate, onDrawingChange, onDrawingSelect, onDrawingOpen, onPick, onReplayPick, onPinSelect, onNeedOlder, onToolDone, onMenu, onAutoScale, onHover, onIndicator };
+  const handlers = { onActivate, onAlertMove, onOrderMove, onOrderClose, onDrawingCreate, onDrawingChange, onDrawingSelect, onDrawingOpen, onPick, onReplayPick, onPinSelect, onNeedOlder, onToolDone, onMenu, onAutoScale, onHover, onIndicator };
   const callbacks = useRef(handlers);
   callbacks.current = handlers;
 
@@ -471,10 +521,14 @@ export function ChartPane({
     shown.forEach((indicator, k) => {
       const as = format[k] ?? String;
       // A shifted line shows the value drawn at the bar, not the one computed from it.
-      for (const series of legendOutputs(indicator)) values.push(text(series.values[at - series.offset], as));
+      for (const series of legendOutputs(indicator)) {
+        const place = at - series.offset;
+        // A script that has not seen the newest bar yet shows its last value rather than none.
+        values.push(text(indicator.script !== undefined && hover === null ? series.values[Math.min(place, series.values.length - 1)] : series.values[place], as));
+      }
     });
     for (const line of compareRef.current.drawn) values.push(text(line.series.values[at], priceFormatter(Math.min(Math.max(d, 2), 6))));
-    legendApi.set(bar, previous, d, values);
+    legendApi.set(bar, previous, d, values, hover !== null);
   };
 
   /** The bar the legend describes: the one under the crosshair, or the newest for `null`. */
@@ -574,7 +628,7 @@ export function ChartPane({
         background: { type: ColorType.Solid, color: PALETTE.panel },
         textColor: COLORS.text,
         fontFamily: CANVAS_SANS,
-        fontSize: 11,
+        fontSize: SCALE_FONT_PX,
         // The Lightweight Charts attribution is shown in the workstation's About menu instead.
         attributionLogo: false,
         panes: { separatorColor: COLORS.edge, separatorHoverColor: alpha(PALETTE.ink, 0.12), enableResize: true },
@@ -605,6 +659,15 @@ export function ChartPane({
     };
     const labels = new ScaleLabels();
     candles.attachPrimitive(labels);
+    // Free space right of the newest bar is kept in bars, so in a chart made narrower it would push the bars off
+    // screen. It shrinks and grows with the chart instead.
+    let width = chart.timeScale().width();
+    const onWidth = (next: number) => {
+      const offset = offsetAfterResize(chart.timeScale().scrollPosition(), width, next, live.current.settings.marginRight);
+      width = next;
+      if (offset !== null) chart.timeScale().scrollToPosition(offset, false);
+    };
+    chart.timeScale().subscribeSizeChange(onWidth);
     const main = chart.panes()[0];
     if (main === undefined) return undefined;
     handlesRef.current = {
@@ -620,6 +683,24 @@ export function ChartPane({
       labels,
       watermark: createTextWatermark(main, { visible: false }),
     };
+    setCanvas({ chart, candles });
+
+    /** What a script says about the place under the pointer, beside it. */
+    const showTip = (point: Point | null, pane: number) => {
+      const tip = tipRef.current;
+      if (tip === null) return;
+      const text = point === null ? null : (handlesRef.current?.indicators.tipAt(pane, point.x, point.y) ?? null);
+      if (text === null || point === null) {
+        if (tip.style.visibility !== 'hidden') tip.style.visibility = 'hidden';
+        return;
+      }
+      if (tip.textContent !== text) tip.textContent = text;
+      const top = (chart.panes()[pane]?.getHTMLElement()?.getBoundingClientRect().top ?? 0) - container.getBoundingClientRect().top;
+      const { clientWidth: width, clientHeight: height } = container;
+      tip.style.left = `${Math.max(4, point.x + 14 + tip.offsetWidth > width ? point.x - 10 - tip.offsetWidth : point.x + 14)}px`;
+      tip.style.top = `${Math.max(4, Math.min(top + point.y + 14, height - tip.offsetHeight - 4))}px`;
+      tip.style.visibility = 'visible';
+    };
 
     const onCrosshair = (param: MouseEventParams<Time>) => {
       const { hub: h, index: idx, instrument: inst, paneId: id, bars: list } = live.current;
@@ -628,6 +709,7 @@ export function ChartPane({
       // Redrawing the chart and another pane's crosshair arrive without an event: the pointer is where it was.
       const fromUser = param.sourceEvent !== undefined;
       const plus = plusRef.current;
+      if (fromUser || param.point === undefined) showTip(param.point ?? null, param.paneIndex ?? 0);
       if (fromUser || param.point === undefined) {
         const at = param.point !== undefined && (param.paneIndex ?? 0) === 0 ? param.point : null;
         pointerRef.current = at;
@@ -685,6 +767,7 @@ export function ChartPane({
       chart.unsubscribeDblClick(onDouble);
       chart.unsubscribeCrosshairMove(onCrosshair);
       chart.timeScale().unsubscribeVisibleLogicalRangeChange(onRange);
+      chart.timeScale().unsubscribeSizeChange(onWidth);
       handlesRef.current = null;
       overlayRef.current = { layout: '', series: [], drawn: [] };
       compareRef.current = { layout: '', series: [], drawn: [] };
@@ -967,13 +1050,13 @@ export function ChartPane({
   useEffect(() => {
     const handles = handlesRef.current;
     if (handles === null) return;
-    const rebuilt = handles.indicators.set(indicators, times, stepMs, { labels: settings.indicatorLabels, priceDecimals: decimals, bars });
+    const rebuilt = handles.indicators.set(indicators, times, stepMs, { labels: settings.indicatorLabels, priceDecimals: decimals, bars, index, main: { series: handles.display?.api ?? handles.candles, style: barStyle(chartType) } });
     if (rebuilt) {
       setPaneCount(handles.chart.panes().length);
       measurePanes();
     }
     paintLegend();
-  }, [bars, times, stepMs, indicators, decimals, settings.indicatorLabels]);
+  }, [bars, times, stepMs, index, indicators, decimals, settings.indicatorLabels, chartType]);
 
   // The legends of indicator panes follow their panes as the user drags the borders between them.
   useEffect(() => {
@@ -1092,7 +1175,7 @@ export function ChartPane({
     }
     for (const alert of alerts) {
       const line = lines.get(alert.id);
-      if (line === undefined) lines.set(alert.id, handles.candles.createPriceLine({ price: alert.price, color: PALETTE.mark, title: 'Alert', lineWidth: 1, lineStyle: LineStyle.LargeDashed, axisLabelVisible: true }));
+      if (line === undefined) lines.set(alert.id, handles.candles.createPriceLine({ price: alert.price, color: PALETTE.mark, title: 'Alert', lineWidth: 1, lineStyle: LineStyle.LargeDashed, lineVisible: alert.follows !== true, axisLabelVisible: true }));
       else line.applyOptions({ price: alert.price });
     }
     if (wrapperRef.current !== null) wrapperRef.current.dataset.alerts = String(alerts.length);
@@ -1152,10 +1235,11 @@ export function ChartPane({
   }
 
   /** The alert whose line is under `p`. */
-  function alertAt(p: Point): ChartAlert | null {
+  function alertAt(p: Point, within = ALERT_PX): ChartAlert | null {
     const { candles } = handlesRef.current ?? {};
-    let [best, distance]: [ChartAlert | null, number] = [null, ALERT_PX];
+    let [best, distance]: [ChartAlert | null, number] = [null, within];
     for (const alert of live.current.alerts) {
+      if (alert.follows === true) continue;
       const y = candles?.priceToCoordinate(alert.price) ?? null;
       if (y !== null && Math.abs(y - p.y) <= distance) [best, distance] = [alert, Math.abs(y - p.y)];
     }
@@ -1214,6 +1298,47 @@ export function ChartPane({
     return x === null || y === null ? snap(raw) : (handles.drawings.toAnchor(constrain({ x, y }, p)) ?? raw);
   }
 
+  /** The crosshair a finger pushes stands at `p`: the point it would set is shown there, or with `fix` set. */
+  function aim(p: Point, fix: boolean): Aimed | null {
+    const handles = handlesRef.current;
+    const { tool: current, decimals: d } = live.current;
+    const raw = handles?.drawings.toAnchor(p) ?? null;
+    if (handles === null || raw === null || current === null) return null;
+    const anchor = snap(raw);
+    if (current === 'zoom' || current === 'ruler') {
+      const measuring = measuringRef.current;
+      if (measuring !== null && !measuring.done) {
+        measuring.measure = { ...measuring.measure, b: anchor };
+        if (fix) finishMeasure();
+      } else if (fix) measuringRef.current = { measure: { kind: current, a: anchor, b: anchor }, start: p, done: false };
+    } else if (ANCHOR_COUNT[current] === 1) {
+      if (fix) create(current, isPosition(current) ? positionAt(current, anchor) : [anchor]);
+    } else {
+      const placing = placingRef.current;
+      if (!fix) placingRef.current = placing === null ? null : movePlacing(placing, anchor, p);
+      else if (placing === null) placingRef.current = startPlacing(current, anchor, p);
+      else {
+        const next = fixPoint(placing, anchor, p);
+        placingRef.current = next.placing;
+        if (next.done) finishPlacing(next.placing.anchors);
+      }
+    }
+    paintDrawings();
+    return {
+      x: handles.drawings.timeToX(anchor.time) ?? p.x,
+      y: handles.drawings.priceToY(anchor.price) ?? p.y,
+      price: priceFormatter(d)(anchor.price),
+      placed: placingRef.current?.fixed ?? (measuringRef.current?.done === false ? 1 : 0),
+    };
+  }
+  const aimTarget: AimTarget = {
+    size: () => handlesRef.current?.chart.paneSize(0) ?? { width: 0, height: 0 },
+    aim,
+    finish: endPath,
+    span: () => handlesRef.current?.chart.timeScale().getVisibleLogicalRange() ?? null,
+    show: (span) => handlesRef.current?.chart.timeScale().setVisibleLogicalRange(span),
+  };
+
   /** Ends a zoom (the view moves to the dragged span) or a measurement (it stays until the next press). */
   function finishMeasure() {
     const measuring = measuringRef.current;
@@ -1266,8 +1391,74 @@ export function ChartPane({
     }
   }
 
+  const endPress = () => {
+    window.clearTimeout(pressingRef.current?.hold);
+    pressingRef.current = null;
+  };
+
+  /**
+   * A finger on a phone's chart. It pans far more often than it means what is under it, so only the
+   * selected drawing moves with it; a tap selects, and holding opens the menu of a line or a scale.
+   */
+  function onFingerDown(event: ReactPointerEvent<HTMLDivElement>) {
+    const handles = handlesRef.current;
+    const container = containerRef.current;
+    if (handles === null || container === null || !event.isPrimary) return endPress();
+    const rect = container.getBoundingClientRect();
+    const p = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+    const { clientX, clientY } = event;
+    endPress();
+    handles.chart.applyOptions({ trackingMode: { exitMode: TrackingModeExitMode.OnNextTap } });
+    pressingRef.current = {
+      p,
+      hold: window.setTimeout(() => {
+        pressingRef.current = null;
+        if (!openMenu(clientX, clientY, true)) return;
+        dropDrag();
+        // The crosshair that a resting finger also brings up leaves with it.
+        handles.chart.applyOptions({ trackingMode: { exitMode: TrackingModeExitMode.OnTouchEnd } });
+      }, HOLD_MS),
+    };
+    const at = pointOf(event);
+    const raw = at === null ? null : handles.drawings.toAnchor(at);
+    const { drawingPrefs: prefs, drawings: list, selectedDrawing: chosen } = live.current;
+    const hit = at === null || prefs.hidden ? null : handles.drawings.hit(at, FINGER_PX);
+    const drawing = hit === null || hit.id !== chosen ? undefined : list.find((d) => d.id === hit.id);
+    if (hit === null || raw === null || at === null || drawing === undefined || prefs.locked || drawing.locked === true) return;
+    event.stopPropagation();
+    const handle = handles.drawings.handleAt(hit);
+    draggingRef.current = { original: drawing, current: drawing, anchor: hit.anchor, start: snap(raw), grip: handle === null ? { x: 0, y: 0 } : { x: handle.x - at.x, y: handle.y - at.y } };
+    handles.chart.applyOptions({ handleScroll: false, handleScale: false });
+    event.currentTarget.setPointerCapture(event.pointerId);
+  }
+
+  /** A finger left the chart where it came down. */
+  function onTap(p: Point, at: { x: number; y: number }) {
+    const handles = handlesRef.current;
+    if (handles === null) return;
+    const main = handles.chart.paneSize(0);
+    if (p.x > main.width || p.y > main.height) return;
+    const pin = handles.collab.pinAt(p);
+    if (pin !== null) return callbacks.current.onPinSelect?.(pin);
+    const { drawingPrefs: prefs, selectedDrawing: chosen } = live.current;
+    const hit = prefs.hidden ? null : handles.drawings.hit(p, FINGER_PX);
+    if (hit !== null) return hit.id === chosen ? undefined : callbacks.current.onDrawingSelect?.(hit.id);
+    if (chosen !== null) return callbacks.current.onDrawingSelect?.(null);
+    const alert = alertAt(p, FINGER_PX);
+    if (alert !== null) callbacks.current.onMenu?.({ kind: 'alert', id: alert.id, ...at });
+  }
+
+  /** Gives up a drag without a change. */
+  function dropDrag() {
+    if (draggingRef.current === null) return;
+    draggingRef.current = null;
+    handlesRef.current?.chart.applyOptions({ handleScroll: true, handleScale: true });
+    paintDrawings();
+  }
+
   function onPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
     callbacks.current.onActivate?.();
+    if (live.current.phone && event.pointerType !== 'mouse' && live.current.tool === null && !live.current.pickMode && !live.current.picksReplay) return onFingerDown(event);
     const handles = handlesRef.current;
     const p = pointOf(event);
     if (handles === null || p === null || event.button !== 0) return;
@@ -1332,6 +1523,13 @@ export function ChartPane({
     const hit = prefs.hidden ? null : handles.drawings.hit(p);
     const drawing = hit === null ? undefined : live.current.drawings.find((d) => d.id === hit.id);
     if (hit === null || drawing === undefined) {
+      const order = ordersRef.current?.at(p.y, ALERT_PX) ?? null;
+      if (order !== null) {
+        event.stopPropagation();
+        ordersRef.current?.grab(order, p.y);
+        event.currentTarget.setPointerCapture(event.pointerId);
+        return;
+      }
       const alert = alertAt(p);
       const line = alert === null ? undefined : alertLinesRef.current.get(alert.id);
       if (alert !== null && line !== undefined && callbacks.current.onAlertMove !== undefined) {
@@ -1347,7 +1545,7 @@ export function ChartPane({
     // Locked drawings can be selected (and deleted) but not moved: the chart pans instead.
     if (prefs.locked || drawing.locked === true) return;
     event.stopPropagation();
-    draggingRef.current = { original: drawing, current: drawing, anchor: hit.anchor, start: snap(raw) };
+    draggingRef.current = { original: drawing, current: drawing, anchor: hit.anchor, start: snap(raw), grip: { x: 0, y: 0 } };
     handles.chart.applyOptions({ handleScroll: false, handleScale: false });
     event.currentTarget.setPointerCapture(event.pointerId);
   }
@@ -1364,10 +1562,16 @@ export function ChartPane({
       if (container !== null) container.style.cursor = 'crosshair';
       return;
     }
-    const raw = p === null ? null : handles.drawings.toAnchor(p);
-    const anchor = raw === null || p === null ? null : anchorFor(raw, p, event.shiftKey);
-    const placing = placingRef.current;
+    const pressing = pressingRef.current;
+    if (pressing !== null && p !== null && event.isPrimary) {
+      if (Math.hypot(p.x - pressing.p.x, p.y - pressing.p.y) <= DRAG_PX) return;
+      endPress();
+    }
     const dragging = draggingRef.current;
+    const held = p === null || dragging === null ? p : { x: p.x + dragging.grip.x, y: p.y + dragging.grip.y };
+    const raw = held === null ? null : handles.drawings.toAnchor(held);
+    const anchor = raw === null || held === null ? null : anchorFor(raw, held, event.shiftKey);
+    const placing = placingRef.current;
     const measuring = measuringRef.current;
     if (measuring !== null && !measuring.done && anchor !== null) {
       measuring.measure = { ...measuring.measure, b: anchor };
@@ -1389,6 +1593,10 @@ export function ChartPane({
       paintDrawings();
       return;
     }
+    if (ordersRef.current?.dragging() === true && p !== null) {
+      ordersRef.current.drag(p.y);
+      return;
+    }
     const alertDrag = draggingAlertRef.current;
     if (alertDrag !== null && p !== null) {
       const price = handles.candles.coordinateToPrice(p.y);
@@ -1404,7 +1612,7 @@ export function ChartPane({
       const over = hit !== null;
       const fixed = prefs.locked || (hit !== null && list.find((d) => d.id === hit.id)?.locked === true);
       const overPin = handles.collab.pinAt(p) !== null;
-      const overAlert = current === null && !over && alertAt(p) !== null;
+      const overAlert = current === null && !over && (alertAt(p) !== null || (ordersRef.current?.at(p.y, ALERT_PX) ?? null) !== null);
       container.style.cursor =
         current === 'zoom' ? 'zoom-in' : current !== null || picking ? 'crosshair' : overPin ? 'pointer' : over ? (fixed ? 'pointer' : 'move') : overAlert ? 'ns-resize' : '';
     }
@@ -1415,6 +1623,13 @@ export function ChartPane({
     const container = containerRef.current;
     const rect = container?.getBoundingClientRect();
     const movedFrom = (start: Point) => rect !== undefined && Math.hypot(event.clientX - rect.left - start.x, event.clientY - rect.top - start.y) > DRAG_PX;
+    const pressing = pressingRef.current;
+    if (pressing !== null && event.isPrimary) {
+      endPress();
+      dropDrag();
+      onTap(pressing.p, { x: event.clientX, y: event.clientY });
+      return;
+    }
     if (live.current.picksReplay) {
       // A drag moved the chart; only a click picks.
       const down = cutDownRef.current;
@@ -1450,6 +1665,7 @@ export function ChartPane({
       return;
     }
     reportAutoScale();
+    if (ordersRef.current?.dragging() === true) return ordersRef.current.drop();
     const dragging = draggingRef.current;
     const alertDrag = draggingAlertRef.current;
     if ((dragging === null && alertDrag === null) || handles === null) return;
@@ -1497,10 +1713,10 @@ export function ChartPane({
   }
 
   function onContextMenu(event: React.MouseEvent<HTMLDivElement>) {
-    const handles = handlesRef.current;
-    const container = containerRef.current;
-    if (handles === null || container === null || callbacks.current.onMenu === undefined) return;
+    if (handlesRef.current === null || callbacks.current.onMenu === undefined) return;
     event.preventDefault();
+    // Some phones ask for a menu when a finger rests: the press has its own timer.
+    if (live.current.phone && (event.nativeEvent as globalThis.PointerEvent).pointerType === 'touch') return;
     callbacks.current.onActivate?.();
     const placing = placingRef.current;
     if (placing !== null) {
@@ -1512,31 +1728,38 @@ export function ChartPane({
       }
       return;
     }
-    const rect = container.getBoundingClientRect();
-    const p = { x: event.clientX - rect.left, y: event.clientY - rect.top };
-    const at = { x: event.clientX, y: event.clientY };
-    const main = handles.chart.paneSize(0);
+    openMenu(event.clientX, event.clientY, false);
+  }
+
+  /** Asks for the menu of what is at a window position. A resting finger gets none over the bare chart, where it brings up the crosshair. */
+  function openMenu(x: number, y: number, finger: boolean): boolean {
+    const handles = handlesRef.current;
+    const container = containerRef.current;
     const send = callbacks.current.onMenu;
-    if (p.y > rect.height - handles.chart.timeScale().height()) send({ kind: 'time', ...at });
+    if (handles === null || container === null || send === undefined) return false;
+    const rect = container.getBoundingClientRect();
+    const p = { x: x - rect.left, y: y - rect.top };
+    const main = handles.chart.paneSize(0);
+    if (p.y > rect.height - handles.chart.timeScale().height()) send({ kind: 'time', x, y });
     else if (p.y > main.height) {
       const box = handles.indicators.boxes(container).find((b) => p.y >= b.top && p.y <= b.top + b.height);
-      if (box !== undefined) send({ kind: 'indicator', key: box.key, ...at });
-    } else if (p.x > main.width) send({ kind: 'scale', ...at });
+      if (box === undefined) return false;
+      send({ kind: 'indicator', key: box.key, x, y });
+    } else if (p.x > main.width) send({ kind: 'scale', x, y });
     else {
-      const hit = live.current.drawingPrefs.hidden ? null : handles.drawings.hit(p);
+      const hit = live.current.drawingPrefs.hidden ? null : handles.drawings.hit(p, finger ? FINGER_PX : undefined);
+      const alert = hit === null ? alertAt(p, finger ? FINGER_PX : undefined) : null;
       if (hit !== null) {
         callbacks.current.onDrawingSelect?.(hit.id);
-        send({ kind: 'drawing', id: hit.id, ...at });
-        return;
+        send({ kind: 'drawing', id: hit.id, x, y });
+      } else if (alert !== null) send({ kind: 'alert', id: alert.id, x, y });
+      else if (finger) return false;
+      else {
+        const anchor = handles.drawings.toAnchor(p);
+        send({ kind: 'chart', price: anchor?.price ?? null, time: anchor?.time ?? null, x, y });
       }
-      const alert = alertAt(p);
-      if (alert !== null) {
-        send({ kind: 'alert', id: alert.id, ...at });
-        return;
-      }
-      const anchor = handles.drawings.toAnchor(p);
-      send({ kind: 'chart', price: anchor?.price ?? null, time: anchor?.time ?? null, ...at });
     }
+    return true;
   }
 
   // The pane's commands, for the menus, the bottom bar and the keyboard.
@@ -1630,6 +1853,7 @@ export function ChartPane({
       hidden: i.hidden,
       outputs: legendOutputs(i).map((s) => ({ name: s.name, color: legendColor(i.look.plots[s.name]) })),
       top: boxes.find((b) => b.key === i.key)?.top ?? null,
+      ...(i.script === undefined ? {} : { script: { pending: i.script.pending, error: i.script.error } }),
     }));
     compare.forEach((c, k) =>
       rows.push({
@@ -1661,15 +1885,21 @@ export function ChartPane({
       data-panes={paneCount}
       data-indicator-lines={indicators.reduce((n, i) => n + i.series.length, 0)}
       data-drawings={drawings.length}
+      data-orders={orders.length}
       className="@container relative h-full w-full"
     >
       <div
         ref={containerRef}
         data-testid="chart-surface"
-        className="h-full w-full"
+        className={cn('h-full w-full', phone && 'touch-none')}
         onPointerDownCapture={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
+        onPointerCancel={() => {
+          endPress();
+          dropDrag();
+          ordersRef.current?.cancel();
+        }}
         onPointerLeave={() => {
           cutXRef.current = null;
           paintCut();
@@ -1677,9 +1907,34 @@ export function ChartPane({
         onDoubleClick={onDoubleClick}
         onContextMenu={onContextMenu}
       />
+      {canvas !== null && orders.length > 0 && (
+        <OrderLayer
+          ref={ordersRef}
+          chart={canvas.chart}
+          series={canvas.candles}
+          gone={() => handlesRef.current === null}
+          lines={orders}
+          busy={ordersBusy}
+          decimals={decimals}
+          lastPrice={marketPrice}
+          tap={liveOn ? liveTap : null}
+          tapKey={liveOn ? liveKey : null}
+          phone={phone}
+          onMove={(line, price, last) => callbacks.current.onOrderMove?.(line, price, last)}
+          onClose={(line) => callbacks.current.onOrderClose?.(line)}
+          onActivate={() => callbacks.current.onActivate?.()}
+        />
+      )}
       <div ref={cutRef} data-testid="replay-cut" className="pointer-events-none absolute top-0 z-[1] border-l-2 border-mark bg-canvas/65" style={{ visibility: 'hidden' }}>
-        <span className="tnum absolute bottom-2 left-0 rounded bg-mark px-1.5 py-0.5 text-[11.5px] whitespace-nowrap text-canvas" />
+        <span className="tnum absolute bottom-2 left-0 rounded bg-mark px-1.5 py-0.5 text-[12.5px] whitespace-nowrap text-canvas" />
       </div>
+      <div
+        ref={tipRef}
+        role="tooltip"
+        data-testid="script-tip"
+        className="pointer-events-none absolute z-[3] w-max max-w-72 rounded-md bg-panel-raised px-2 py-1.5 text-xs whitespace-pre-wrap text-ink shadow-lg"
+        style={{ visibility: 'hidden' }}
+      />
       {settings.plusButton && onMenu !== undefined && (
         <button
           ref={plusRef}
@@ -1688,7 +1943,7 @@ export function ChartPane({
           data-testid="scale-plus"
           aria-label="Add an alert, order or line at this price"
           title="Add an alert, order or line at this price"
-          className="absolute top-0 z-[2] grid size-5 place-items-center rounded bg-panel-raised text-ink-muted hover:bg-edge-strong hover:text-ink"
+          className="absolute top-0 z-[2] grid size-5 place-items-center rounded bg-panel-raised text-ink-muted hover:bg-edge-strong hover:text-ink phone:-mt-2.5 phone:size-10 phone:rounded-full phone:text-ink"
           style={{ visibility: 'hidden' }}
           onClick={(e) => onMenu({ kind: 'price', price: pointedPriceRef.current, x: e.clientX, y: e.clientY })}
         >
@@ -1701,6 +1956,7 @@ export function ChartPane({
           info={legend}
           rows={legendRows}
           settings={settings}
+          phone={phone}
           onAction={(key, action) => {
             if (key.startsWith('compare:')) onRemoveCompare?.(key.slice('compare:'.length));
             else onIndicator?.(key, action);
@@ -1710,7 +1966,8 @@ export function ChartPane({
           {legendExtra}
         </ChartLegend>
       )}
-      {selected !== undefined && (
+      {phone && tool !== null && !freehand(tool) && active && <TouchAim key={`${tool} ${paneId}`} tool={tool} target={aimTarget} onCancel={onToolCancel} />}
+      {selected !== undefined && (tool === null || !phone) && (
         <DrawingQuickBar
           drawing={selected}
           locked={drawingPrefs.locked}
@@ -1718,6 +1975,7 @@ export function ChartPane({
           onChange={onDrawingChange}
           onSettings={onDrawingOpen === undefined ? undefined : () => onDrawingOpen(selected)}
           onClone={onDrawingClone === undefined ? undefined : () => onDrawingClone(selected)}
+          onAlert={onDrawingAlert === undefined ? undefined : () => onDrawingAlert(selected)}
           onDelete={onDrawingDelete === undefined ? undefined : () => onDrawingDelete(selected.id)}
         />
       )}

@@ -13,6 +13,7 @@ use crate::indicators::{self, BarInput, IndicatorOutput};
 use crate::orderflow::{Trades, book::BookUpdates};
 use crate::primitives::PrimitiveKind;
 use crate::schema;
+use crate::script::ScriptBars;
 use crate::validation::validate_json;
 
 /// Validates one primitive given as JSON. `primitive` is a type name (`NormalizedBar`) or a
@@ -596,6 +597,72 @@ pub fn risk_report(input_json: &str, config_json: &str) -> Result<String, JsErro
 #[wasm_bindgen(js_name = riskScenarios)]
 pub fn risk_scenarios() -> String {
     api::risk_scenarios()
+}
+
+/// Reads a chart script: settings, plots, alert conditions and diagnostics.
+#[wasm_bindgen(js_name = scriptCheck)]
+pub fn script_check(source: &str) -> String {
+    api::script_check(source)
+}
+
+/// The language of chart scripts: functions, variables and constants with their help.
+#[wasm_bindgen(js_name = scriptReference)]
+pub fn script_reference() -> String {
+    api::script_reference()
+}
+
+/// What a chart script draws, see [`script_run`].
+#[wasm_bindgen]
+#[derive(Debug)]
+pub struct ScriptRun {
+    run: api::ScriptRun,
+}
+
+#[wasm_bindgen]
+impl ScriptRun {
+    /// Everything but the series of the plots, as JSON.
+    #[wasm_bindgen(getter)]
+    pub fn summary(&self) -> String {
+        self.run.summary.clone()
+    }
+
+    /// The number columns of all plots, one after the other.
+    #[wasm_bindgen(getter)]
+    pub fn numbers(&self) -> Vec<f64> {
+        self.run.numbers.clone()
+    }
+
+    /// The colour columns, one after the other, `0xRRGGBBAA`.
+    #[wasm_bindgen(getter)]
+    pub fn colors(&self) -> Vec<u32> {
+        self.run.colors.clone()
+    }
+}
+
+/// Runs a chart script over bars.
+#[wasm_bindgen(js_name = scriptRun)]
+#[allow(clippy::too_many_arguments)]
+pub fn script_run(
+    source: &str,
+    options_json: &str,
+    ts_open_ms: &[f64],
+    open: &[f64],
+    high: &[f64],
+    low: &[f64],
+    close: &[f64],
+    volume: &[f64],
+) -> Result<ScriptRun, JsError> {
+    let ts = api::ts_from_f64(ts_open_ms).map_err(js)?;
+    let bars = ScriptBars {
+        ts: &ts,
+        open,
+        high,
+        low,
+        close,
+        volume,
+    };
+    let run = api::script_run(source, options_json, &bars).map_err(js)?;
+    Ok(ScriptRun { run })
 }
 
 /// Loads and checks a marketplace module (manifest, hash, size, exports).

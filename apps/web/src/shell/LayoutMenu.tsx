@@ -41,7 +41,7 @@ export function LayoutMenu({ layoutId, onLayout, book, current, onOpen, onSave, 
               data-layout={layoutId}
               data-name={current?.name ?? ''}
               aria-label="Layout"
-              className="flex h-8 max-w-44 items-center gap-1.5 rounded-md px-1.5 text-[13px] text-ink-muted hover:bg-panel-hover hover:text-ink data-[state=open]:bg-panel-hover"
+              className="flex h-8 max-w-44 items-center gap-1.5 rounded-md px-1.5 text-[14px] text-ink-muted hover:bg-panel-hover hover:text-ink data-[state=open]:bg-panel-hover"
             >
               {layout !== undefined && <LayoutIcon layout={layout} />}
               {current !== null && <span className="truncate">{current.name}</span>}
@@ -74,14 +74,14 @@ export function LayoutMenu({ layoutId, onLayout, book, current, onOpen, onSave, 
           )}
           <MenuSeparator />
           <MenuLabel className="px-1">Saved layouts</MenuLabel>
-          {book.layouts.length === 0 && <p className="px-2 pb-2 text-[12px] leading-snug text-ink-muted">Save this workspace under a name to come back to its charts, indicators and colors later.</p>}
+          {book.layouts.length === 0 && <p className="px-2 pb-2 text-[13px] leading-snug text-ink-muted">Save this workspace under a name to come back to its charts, indicators and colors later.</p>}
           <div className="max-h-56 overflow-y-auto">
             {book.layouts.map((l) => (
               <MenuItem key={l.id} data-testid="saved-layout" data-name={l.name} className="group" onSelect={() => onOpen(l)}>
                 <Check className={cn(current?.id !== l.id && 'invisible')} />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate">{l.name}</span>
-                  <span className="block text-[11.5px] text-ink-faint">Saved {formatTime(l.savedAt)} UTC</span>
+                  <span className="block text-[12.5px] text-ink-faint">Saved {formatTime(l.savedAt)} UTC</span>
                 </span>
                 <button
                   type="button"
@@ -159,11 +159,11 @@ export function NameDialog({ title, action, initial, taken, replaces = false, on
         >
           <div className="flex gap-2">
             <input aria-label="Layout name" data-testid="layout-name" autoFocus maxLength={MAX_NAME} placeholder="Name" className={cn(FIELD, 'h-9 min-w-0 flex-1')} value={name} onChange={(e) => setName(e.target.value)} />
-            <button type="submit" data-testid="layout-name-save" disabled={!ok} className="h-9 rounded-md bg-ink px-3.5 text-[13px] font-medium text-canvas hover:bg-accent-strong disabled:opacity-40">
+            <button type="submit" data-testid="layout-name-save" disabled={!ok} className="h-9 rounded-md bg-ink px-3.5 text-[14px] font-medium text-canvas hover:bg-accent-strong disabled:opacity-40">
               {action}
             </button>
           </div>
-          {clash && <p className="text-[12px] text-ink-muted">{replaces ? `This replaces the layout named ${name.trim()}.` : 'Another layout has that name.'}</p>}
+          {clash && <p className="text-[13px] text-ink-muted">{replaces ? `This replaces the layout named ${name.trim()}.` : 'Another layout has that name.'}</p>}
         </form>
       </DialogContent>
     </Dialog>

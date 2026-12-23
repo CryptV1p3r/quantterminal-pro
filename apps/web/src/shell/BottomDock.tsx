@@ -45,7 +45,7 @@ export function BottomDock({ tab, children }: { tab: DockId; children: ReactNode
   const height = Math.min(max, Math.max(MIN_HEIGHT, heights[tab] ?? Math.round(viewport * DEFAULT_SHARE[tab])));
 
   return (
-    <section data-testid="dock" data-tab={tab} className="relative flex shrink-0 flex-col overflow-hidden rounded-xl bg-panel" style={{ height }}>
+    <section data-testid="dock" data-tab={tab} className="relative flex shrink-0 flex-col overflow-hidden border-t border-panel-edge bg-panel" style={{ height }}>
       <div
         role="separator"
         aria-orientation="horizontal"

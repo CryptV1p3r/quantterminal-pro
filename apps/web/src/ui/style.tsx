@@ -66,12 +66,12 @@ export function ColorField({ label, value, onChange, opacity, disabled = false, 
             />
           ))}
         </div>
-        <label className="mt-2.5 flex items-center gap-2 text-[12px] text-ink-muted">
+        <label className="mt-2.5 flex items-center gap-2 text-[13px] text-ink-muted">
           Hex
           <input
             aria-label={`${label}, hex`}
             data-testid="color-hex"
-            className="h-7 min-w-0 flex-1 rounded-md bg-panel-hover px-2 font-mono text-[12px] text-ink outline-none focus:bg-edge-strong"
+            className="h-7 min-w-0 flex-1 rounded-md bg-panel-hover px-2 font-mono text-[13px] text-ink outline-none focus:bg-edge-strong"
             value={text ?? value}
             maxLength={7}
             onChange={(e) => setText(e.target.value)}
@@ -82,7 +82,7 @@ export function ColorField({ label, value, onChange, opacity, disabled = false, 
           />
         </label>
         {opacity !== undefined && (
-          <label className="mt-2 flex items-center gap-2 text-[12px] text-ink-muted">
+          <label className="mt-2 flex items-center gap-2 text-[13px] text-ink-muted">
             Fill
             <input
               type="range"
@@ -144,10 +144,10 @@ export function LineField({ label, width, dash, onChange, disabled = false, test
 /** A switch with its label on the left, for settings lists. */
 export function SwitchRow({ label, on, onChange, testId, hint }: { label: string; on: boolean; onChange: (on: boolean) => void; testId?: string; hint?: string }) {
   return (
-    <button type="button" role="switch" aria-checked={on} data-testid={testId} className="group flex min-h-9 w-full items-center gap-3 rounded-md px-2 text-left text-[13px] hover:bg-panel-hover" onClick={() => onChange(!on)}>
+    <button type="button" role="switch" aria-checked={on} data-testid={testId} className="group flex min-h-9 w-full items-center gap-3 rounded-md px-2 text-left text-[14px] hover:bg-panel-hover" onClick={() => onChange(!on)}>
       <span className="min-w-0 flex-1">
         {label}
-        {hint !== undefined && <span className="block text-[12px] text-ink-faint">{hint}</span>}
+        {hint !== undefined && <span className="block text-[13px] text-ink-faint">{hint}</span>}
       </span>
       <span className="relative h-4.5 w-8 shrink-0 rounded-full bg-edge-strong transition-colors group-aria-checked:bg-ink" aria-hidden="true">
         <span className="absolute top-0.5 left-0.5 size-3.5 rounded-full bg-ink-muted transition-transform group-aria-checked:translate-x-3.5 group-aria-checked:bg-canvas" />
@@ -159,17 +159,17 @@ export function SwitchRow({ label, on, onChange, testId, hint }: { label: string
 /** A labelled row whose control sits on the right. */
 export function FieldRow({ label, children, hint }: { label: string; children: React.ReactNode; hint?: string }) {
   return (
-    <div className="flex min-h-9 items-center gap-3 px-2 text-[13px]">
+    <div className="flex min-h-9 items-center gap-3 px-2 text-[14px] phone:py-0.5">
       <span className="min-w-0 flex-1">
         {label}
-        {hint !== undefined && <span className="block text-[12px] text-ink-faint">{hint}</span>}
+        {hint !== undefined && <span className="block text-[13px] text-ink-faint">{hint}</span>}
       </span>
       {children}
     </div>
   );
 }
 
-export const FIELD = 'h-8 rounded-md bg-panel-hover px-2 text-[13px] text-ink outline-none focus-visible:bg-edge-strong';
+export const FIELD = 'h-8 rounded-md bg-panel-hover px-2 text-[14px] text-ink outline-none focus-visible:bg-edge-strong';
 
 interface NumberFieldProps {
   label: string;

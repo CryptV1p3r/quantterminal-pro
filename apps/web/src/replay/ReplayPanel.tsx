@@ -1,10 +1,11 @@
 import type { NormalizedBar } from '@quantterminal/sdk';
-import { MousePointerClick, Pause, Play, StepBack, StepForward } from 'lucide-react';
+import { ChevronDown, ChevronUp, MousePointerClick, Pause, Play, StepBack, StepForward } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 import { localInput, zonedTime } from '../shell/zonedTime.ts';
 import { cn } from '../ui/cn.ts';
 import { formatNumber, formatTime } from '../ui/format.ts';
+import { onPhone } from '../ui/phone.ts';
 import { SPEEDS, type OrderSide, type OrderType, type RecordedTrade, type ReplayMode } from './engine.ts';
 import { randomStart, startAfterBar, startAtDate } from './start.ts';
 import type { ReplayControls } from './useReplay.ts';
@@ -28,6 +29,8 @@ interface ReplayPanelProps {
 const input = 'h-7 w-24 rounded-lg bg-panel-raised px-2';
 const select = 'h-7 rounded-lg bg-panel-raised px-2';
 const button = 'inline-flex h-7 items-center gap-1.5 rounded-lg bg-panel-raised px-2.5 hover:bg-panel-hover disabled:opacity-40';
+/** The buttons that move a replay: only their icons on a phone, each as wide as a thumb. */
+const STEP = 'phone:min-w-12 phone:justify-center';
 const primary = 'inline-flex h-7 items-center gap-1.5 rounded-lg bg-ink px-3 font-medium text-canvas hover:bg-accent-strong disabled:opacity-40';
 
 const pnlTone = (value: number) => (value > 0 ? 'text-up' : value < 0 ? 'text-down' : undefined);
@@ -47,6 +50,8 @@ export function ReplayPanel({ replay, target, timeZone, loadTrades }: ReplayPane
   const [stopLoss, setStopLoss] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  /** A phone shows what moves the replay, and the rest when asked, so that the chart keeps its room. */
+  const [all, setAll] = useState(!onPhone());
 
   useEffect(() => {
     setStartBar((s) => Math.min(Math.max(1, s), Math.max(1, bars.length - 1)));
@@ -111,17 +116,17 @@ export function ReplayPanel({ replay, target, timeZone, loadTrades }: ReplayPane
     const [first, last] = [bars[0]?.ts_open, bars.at(-1)?.ts_open];
     if (target === null || first === undefined || last === undefined || bars.length < 2) {
       return (
-        <div data-testid="replay-panel" className="p-3 text-[12px] text-ink-muted">
+        <div data-testid="replay-panel" className="p-3 text-[13px] text-ink-muted">
           Load bars into the active chart to replay them.
         </div>
       );
     }
     return (
-      <div data-testid="replay-panel" className="flex flex-col gap-3 p-3 text-[12px]">
+      <div data-testid="replay-panel" className="flex flex-col gap-3 p-3 text-[13px]">
         <div className="flex flex-wrap items-center gap-2">
           <button type="button" data-testid="replay-pick" aria-pressed={replay.picking} className={cn(button, replay.picking && 'bg-edge-strong')} disabled={starting} onClick={() => setPicking(!replay.picking)}>
             <MousePointerClick className="size-3.5" />
-            {replay.picking ? 'Click a bar on the chart' : 'Pick a bar on the chart'}
+            {!replay.picking ? 'Pick a bar on the chart' : onPhone() ? 'Tap a bar on the chart' : 'Click a bar on the chart'}
           </button>
           <button type="button" data-testid="replay-first" className={button} disabled={starting} onClick={() => void start(1)}>
             First bar
@@ -154,9 +159,9 @@ export function ReplayPanel({ replay, target, timeZone, loadTrades }: ReplayPane
             max={bars.length - 1}
             value={startBar}
             onChange={(e) => setStartBar(Number(e.target.value))}
-            className="w-64"
+            className="w-64 phone:w-full"
           />
-          <span className="tnum text-ink-muted">
+          <span className="tnum text-ink-muted phone:mr-auto">
             Bar {formatNumber(startBar + 1, 0)} of {formatNumber(bars.length, 0)}
           </span>
           <button type="button" data-testid="replay-start" className={primary} disabled={starting} onClick={() => void start(startBar)}>
@@ -188,19 +193,19 @@ export function ReplayPanel({ replay, target, timeZone, loadTrades }: ReplayPane
   const { account } = snapshot;
   const working = snapshot.orders.filter((o) => o.state === 'working');
   return (
-    <div data-testid="replay-panel" className="flex flex-col gap-2 p-3 text-[12px]">
-      <div className="flex flex-wrap items-center gap-2">
-        <button type="button" data-testid="replay-back" title="One step back (Shift+←)" className={button} disabled={snapshot.position === 0} onClick={replay.stepBack}>
-          <StepBack className="size-3.5" />
-          Back
+    <div data-testid="replay-panel" className="flex flex-col gap-2 p-3 text-[13px]">
+      <div className="flex flex-wrap items-center gap-2 phone:pr-11">
+        <button type="button" data-testid="replay-back" title="One step back (Shift+←)" className={cn(button, STEP)} disabled={snapshot.position === 0} onClick={replay.stepBack}>
+          <StepBack className="size-3.5 phone:size-5" />
+          <span className="phone:sr-only">Back</span>
         </button>
-        <button type="button" data-testid="replay-play" title="Play or pause (Shift+↓)" className={button} disabled={snapshot.done} onClick={replay.togglePlay}>
-          {replay.playing ? <Pause className="size-3.5" /> : <Play className="size-3.5" />}
-          {replay.playing ? 'Pause' : 'Play'}
+        <button type="button" data-testid="replay-play" title="Play or pause (Shift+↓)" className={cn(button, STEP)} disabled={snapshot.done} onClick={replay.togglePlay}>
+          {replay.playing ? <Pause className="size-3.5 phone:size-5" /> : <Play className="size-3.5 phone:size-5" />}
+          <span className="phone:sr-only">{replay.playing ? 'Pause' : 'Play'}</span>
         </button>
-        <button type="button" data-testid="replay-forward" title="One step forward (Shift+→)" className={button} disabled={snapshot.done} onClick={replay.stepForward}>
-          <StepForward className="size-3.5" />
-          Forward
+        <button type="button" data-testid="replay-forward" title="One step forward (Shift+→)" className={cn(button, STEP)} disabled={snapshot.done} onClick={replay.stepForward}>
+          <StepForward className="size-3.5 phone:size-5" />
+          <span className="phone:sr-only">Forward</span>
         </button>
         <select
           data-testid="replay-speed"
@@ -218,21 +223,25 @@ export function ReplayPanel({ replay, target, timeZone, loadTrades }: ReplayPane
         <select
           data-testid="replay-mode"
           aria-label="Step size"
-          className={select}
+          className={cn(select, 'phone:order-1', !all && 'hidden')}
           value={replay.mode}
           onChange={(e) => replay.setMode(e.target.value as ReplayMode)}
         >
           <option value="bar">Bar by bar</option>
           <option value="tick">Tick by tick</option>
         </select>
-        <span data-testid="replay-position" className="tabular-nums text-ink-muted">
+        <button type="button" data-testid="replay-more" aria-expanded={all} className={cn(button, 'hidden phone:inline-flex')} onClick={() => setAll(!all)}>
+          Trade
+          {all ? <ChevronDown className="size-4" /> : <ChevronUp className="size-4" />}
+        </button>
+        <span data-testid="replay-position" className={cn('tabular-nums text-ink-muted phone:order-1', !all && 'hidden')}>
           {formatTime(snapshot.time)}, bar {snapshot.barsRevealed} of {session.engine.bars.length - session.engine.start}, tick {snapshot.position} of {snapshot.total}, last{' '}
           {formatNumber(snapshot.price)}
         </span>
         <button
           type="button"
           data-testid="replay-elsewhere"
-          className={`${button} ml-auto`}
+          className={cn(button, 'ml-auto phone:order-1 phone:ml-0', !all && 'hidden')}
           onClick={() => {
             replay.stop();
             setPicking(true);
@@ -240,11 +249,11 @@ export function ReplayPanel({ replay, target, timeZone, loadTrades }: ReplayPane
         >
           Start elsewhere
         </button>
-        <button type="button" data-testid="replay-stop" className={button} onClick={replay.stop}>
+        <button type="button" data-testid="replay-stop" className={cn(button, 'phone:hidden')} onClick={replay.stop}>
           Exit replay
         </button>
       </div>
-      <div className="flex flex-wrap items-center gap-2">
+      <div className={cn('flex flex-wrap items-center gap-2', !all && 'hidden')}>
         <label className="flex items-center gap-1">
           Qty
           <input data-testid="replay-qty" className={input} value={qty} onChange={(e) => setQty(e.target.value)} />
@@ -278,10 +287,10 @@ export function ReplayPanel({ replay, target, timeZone, loadTrades }: ReplayPane
           Stop loss
           <input data-testid="replay-sl" className={input} value={stopLoss} onChange={(e) => setStopLoss(e.target.value)} />
         </label>
-        <button type="button" data-testid="replay-buy" className="h-7 rounded-lg bg-up px-3 font-medium text-canvas hover:bg-up/85" onClick={() => submit('BUY')}>
+        <button type="button" data-testid="replay-buy" className="h-7 rounded-lg bg-up px-3 font-medium text-canvas hover:bg-up/85 phone:min-w-24" onClick={() => submit('BUY')}>
           Buy
         </button>
-        <button type="button" data-testid="replay-sell" className="h-7 rounded-lg bg-down px-3 font-medium text-canvas hover:bg-down/85" onClick={() => submit('SELL')}>
+        <button type="button" data-testid="replay-sell" className="h-7 rounded-lg bg-down px-3 font-medium text-canvas hover:bg-down/85 phone:min-w-24" onClick={() => submit('SELL')}>
           Sell
         </button>
         {error !== null && (
@@ -290,7 +299,7 @@ export function ReplayPanel({ replay, target, timeZone, loadTrades }: ReplayPane
           </span>
         )}
       </div>
-      <div className="flex flex-wrap gap-x-5 gap-y-1 tabular-nums">
+      <div className={cn('flex flex-wrap gap-x-5 gap-y-1 tabular-nums', !all && 'hidden')}>
         <span>
           Position <b data-testid="replay-net">{formatNumber(account.netQty, 4)}</b>
         </span>
@@ -306,8 +315,8 @@ export function ReplayPanel({ replay, target, timeZone, loadTrades }: ReplayPane
           Equity <b data-testid="replay-equity">{formatNumber(account.equity)}</b>
         </span>
       </div>
-      {snapshot.orders.length > 0 && (
-      <div className="grid grid-cols-2 gap-6">
+      {all && snapshot.orders.length > 0 && (
+      <div className="grid grid-cols-2 gap-6 phone:grid-cols-1 phone:gap-3 phone:overflow-x-auto phone:whitespace-nowrap phone:[&_:is(td,th)]:pr-3">
         <table className="w-full self-start text-left tabular-nums">
           <thead className="text-ink-muted">
             <tr>
@@ -376,7 +385,7 @@ export function ReplayPanel({ replay, target, timeZone, loadTrades }: ReplayPane
         </table>
       </div>
       )}
-      {working.length > 0 && <span className="text-ink-muted">{working.length === 1 ? 'The working order is a line on the chart.' : `${working.length} working orders are lines on the chart.`}</span>}
+      {all && working.length > 0 && <span className="text-ink-muted">{working.length === 1 ? 'The working order is a line on the chart.' : `${working.length} working orders are lines on the chart.`}</span>}
     </div>
   );
 }

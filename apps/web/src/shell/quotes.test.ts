@@ -46,15 +46,31 @@ describe('quotes', () => {
       barsOf: () => hourly,
       summaryOf: () => summarizeBars(hourly),
       marketOf: (i) => (i === 'BTCUSDT@binance' ? market : null),
+      listedAt: () => 48 * HOUR,
     };
     const q = quoteOf(source, 'BTCUSDT@binance');
     expect(q.price).toBe(160);
     expect(q.change).toBeCloseTo(60, 9);
     expect(q.changePct).toBeCloseTo(60, 9);
-    const lakeOnly: QuoteSource = { tap: noTap, liveKeyOf: () => null, barsOf: () => hourly, summaryOf: () => summarizeBars(hourly), marketOf: () => null };
+    const lakeOnly: QuoteSource = { tap: noTap, liveKeyOf: () => null, barsOf: () => hourly, summaryOf: () => summarizeBars(hourly), marketOf: () => null, listedAt: () => null };
     expect(quoteOf(lakeOnly, 'X@y')).toEqual({ price: 148, change: 24, changePct: (24 / 124) * 100 });
     // The same quote while the bars are still in the lake.
     expect(quoteOf({ ...lakeOnly, barsOf: () => null }, 'X@y')).toEqual(quoteOf(lakeOnly, 'X@y'));
+  });
+
+  it('takes price and reference from the same time', () => {
+    const market = { symbol: 'SOLUSDT', venue: 'binance', price: 200, changePct: -0.35 } as LiveMarketInfo;
+    const at = (listedAt: number | null): QuoteSource => ({ tap: noTap, liveKeyOf: () => null, barsOf: () => hourly, summaryOf: () => summarizeBars(hourly), marketOf: () => market, listedAt: () => listedAt });
+    // Bars saved up to 49 h, the market list fetched two days later: the list's price with the list's change.
+    const later = quoteOf(at(97 * HOUR), 'SOLUSDT@binance');
+    expect(later.price).toBe(200);
+    expect(later.changePct).toBeCloseTo(-0.35, 9);
+    // The list is a day older than the bars: price and reference are the bars'.
+    expect(quoteOf(at(25 * HOUR), 'SOLUSDT@binance')).toEqual({ price: 148, change: 24, changePct: (24 / 124) * 100 });
+    // Read from the lake's summary it is the same.
+    expect(quoteOf({ ...at(25 * HOUR), barsOf: () => null }, 'SOLUSDT@binance').price).toBe(148);
+    // A list without a price says nothing.
+    expect(quoteOf({ ...at(97 * HOUR), marketOf: () => ({ ...market, price: null, changePct: null }) }, 'SOLUSDT@binance').price).toBe(148);
   });
 
   it('formats prices and changes for the tabs', () => {

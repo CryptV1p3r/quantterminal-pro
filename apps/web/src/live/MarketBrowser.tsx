@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { PairMark } from '../coins/PairMark.tsx';
 import { cn } from '../ui/cn.ts';
+import { onPhone } from '../ui/phone.ts';
 import { ALL_GROUPS, filterMarkets, formatPct, formatPrice, formatUsd, groupsOf, MAIN_DEX, marketTitle } from './browse.ts';
 import { VENUE_LABELS } from './markets.ts';
 import { useMarketList } from './useMarketList.ts';
@@ -64,15 +65,15 @@ export function MarketBrowser({ venue: initialVenue, current, favorites, onToggl
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 pt-16" onPointerDown={onClose}>
+    <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 pt-16 phone:pt-0" onPointerDown={onClose}>
       <div
         data-testid="market-browser"
         role="dialog"
         aria-label="Live markets"
-        className="flex max-h-[80vh] w-[56rem] max-w-[95vw] flex-col overflow-hidden rounded-xl bg-panel text-[13px] shadow-2xl ring-1 ring-edge-strong"
+        className="touch flex max-h-[80vh] w-[56rem] max-w-[95vw] flex-col overflow-hidden rounded-xl bg-panel text-[14px] shadow-2xl ring-1 ring-edge-strong phone:h-(--phone-height) phone:max-h-none phone:max-w-none phone:rounded-none phone:pt-[env(safe-area-inset-top)] phone:ring-0"
         onPointerDown={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center gap-1.5 px-3 pt-3">
+        <div className="flex items-center gap-1.5 px-3 pt-3 phone:flex-wrap">
           {(Object.keys(VENUE_LABELS) as LiveVenue[]).map((v) => (
             <button key={v} type="button" data-testid={`market-venue-${v}`} aria-pressed={v === venue} className={tab(v === venue)} onClick={() => switchVenue(v)}>
               {VENUE_LABELS[v]}
@@ -81,9 +82,9 @@ export function MarketBrowser({ venue: initialVenue, current, favorites, onToggl
           <input
             data-testid="market-search"
             aria-label="Search markets"
-            autoFocus
+            autoFocus={!onPhone()}
             placeholder={perps ? 'Search perps (BTC, kPEPE, ES, NQ, S&P 500, Nasdaq)' : 'Search pairs (BTC, PEPEUSDT, ETH/BTC)'}
-            className="ml-1.5 h-8 min-w-0 flex-1 rounded-md bg-panel-raised px-2.5"
+            className="ml-1.5 h-8 min-w-0 flex-1 rounded-md bg-panel-raised px-2.5 phone:order-1 phone:ml-0 phone:basis-[55%] short:basis-[80%]"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
@@ -104,7 +105,7 @@ export function MarketBrowser({ venue: initialVenue, current, favorites, onToggl
             data-testid={perps ? 'market-dex' : 'market-quote'}
             aria-label={perps ? 'Perp dex' : 'Quote asset'}
             title={perps ? 'Hyperliquid perp dex: the main dex lists the crypto perps; builder dexes (xyz, …) list stocks, indices and commodities' : undefined}
-            className="h-8 rounded-md bg-panel-raised px-2"
+            className="h-8 rounded-md bg-panel-raised px-2 phone:order-1 phone:max-w-[42%]"
             value={group}
             onChange={(e) => setGroup(e.target.value)}
           >
@@ -115,8 +116,8 @@ export function MarketBrowser({ venue: initialVenue, current, favorites, onToggl
               </option>
             ))}
           </select>
-          <button type="button" aria-label="Close" className="grid size-8 place-items-center rounded-md text-ink-muted hover:bg-panel-hover hover:text-ink" onClick={onClose}>
-            <X className="size-4" />
+          <button type="button" aria-label="Close" className="grid size-8 place-items-center rounded-md text-ink-muted hover:bg-panel-hover hover:text-ink phone:ml-auto phone:size-10" onClick={onClose}>
+            <X className="size-4 phone:size-5" />
           </button>
         </div>
         <div className="flex items-center gap-3 px-3 pb-1 pt-2 text-xs text-ink-muted">
@@ -151,12 +152,12 @@ export function MarketBrowser({ venue: initialVenue, current, favorites, onToggl
                 <th className="pb-1.5 pl-2 pr-3 pt-2 text-left font-normal">{perps ? 'Perp' : 'Pair'}</th>
                 <th className={head}>{perps ? 'Mark' : 'Last'}</th>
                 <th className={head}>24h</th>
-                <th className={head}>24h volume</th>
+                <th className={cn(head, 'phone:hidden')}>24h volume</th>
                 {perps && (
                   <>
-                    <th className={head}>Funding /h</th>
-                    <th className={head}>Open interest</th>
-                    <th className={head}>Max lev.</th>
+                    <th className={cn(head, 'phone:hidden')}>Funding /h</th>
+                    <th className={cn(head, 'phone:hidden')}>Open interest</th>
+                    <th className={cn(head, 'phone:hidden')}>Max lev.</th>
                   </>
                 )}
               </tr>
@@ -178,41 +179,42 @@ export function MarketBrowser({ venue: initialVenue, current, favorites, onToggl
                     onPointerEnter={() => setHighlight(i)}
                     onClick={() => pick(m)}
                   >
-                    <td className="pl-3 text-center">
+                    <td className="pl-3 text-center phone:pl-1">
                       <button
                         type="button"
                         data-testid="market-star"
                         aria-pressed={starred}
                         title={starred ? 'Remove from watchlist' : 'Add to watchlist'}
-                        className={cn('grid size-6 place-items-center rounded hover:text-ink', starred ? 'text-ink' : 'text-ink-faint opacity-0 focus-visible:opacity-100 group-hover:opacity-100')}
+                        className={cn('grid size-6 place-items-center rounded hover:text-ink phone:size-11', starred ? 'text-ink' : 'text-ink-faint opacity-0 focus-visible:opacity-100 group-hover:opacity-100 phone:opacity-100')}
                         onClick={(e) => {
                           e.stopPropagation();
                           onToggleFavorite(key);
                         }}
                       >
-                        <Star className="size-3.5" fill={starred ? 'currentColor' : 'none'} />
+                        <Star className="size-3.5 phone:size-5" fill={starred ? 'currentColor' : 'none'} />
                       </button>
                     </td>
                     <td className="py-1.5 pl-2 pr-3">
-                      <span className="flex items-center gap-2.5">
+                      <span className="flex items-center gap-2.5 phone:flex-wrap phone:gap-y-0">
                         <PairMark instrument={key} size={24} />
-                        <span className="font-medium">{m.symbol}</span>
+                        <span className="font-medium phone:text-[15px]">{m.symbol}</span>
                         {perps && m.quote !== 'USDC' && <span className="text-xs text-ink-muted">Settles in {m.quote}</span>}
                         {title !== null && (
                           <span data-testid="market-title" title={title.note} className="truncate text-xs text-ink-muted">
                             {title.title}
                           </span>
                         )}
+                        <span className="hidden basis-full pl-[34px] text-[13px] text-ink-muted phone:block">Volume {formatUsd(m.volumeUsd)}</span>
                       </span>
                     </td>
                     <td className={cell}>{formatPrice(m.price)}</td>
                     <td className={cn(cell, change === null || change === 0 ? 'text-ink-muted' : change > 0 ? 'text-up' : 'text-down')}>{formatPct(change)}</td>
-                    <td className={cell}>{formatUsd(m.volumeUsd)}</td>
+                    <td className={cn(cell, 'phone:hidden')}>{formatUsd(m.volumeUsd)}</td>
                     {perps && (
                       <>
-                        <td className={cn(cell, 'text-ink-muted')}>{m.funding === null ? '—' : formatPct(m.funding * 100, 4)}</td>
-                        <td className={cell}>{formatUsd(m.openInterestUsd)}</td>
-                        <td className={cn(cell, 'text-ink-muted')}>{m.maxLeverage === null ? '—' : `${m.maxLeverage}×`}</td>
+                        <td className={cn(cell, 'text-ink-muted phone:hidden')}>{m.funding === null ? '—' : formatPct(m.funding * 100, 4)}</td>
+                        <td className={cn(cell, 'phone:hidden')}>{formatUsd(m.openInterestUsd)}</td>
+                        <td className={cn(cell, 'text-ink-muted phone:hidden')}>{m.maxLeverage === null ? '—' : `${m.maxLeverage}×`}</td>
                       </>
                     )}
                   </tr>

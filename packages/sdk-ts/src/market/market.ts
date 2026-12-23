@@ -434,44 +434,84 @@ export function csvFields(line: string): string[] {
   return fields;
 }
 
+/** One holding of an iShares fund. */
+export interface FundHolding {
+  /** The ticker as iShares writes it (`BRK B`). */
+  symbol: string;
+  name: string;
+  sector: string;
+  /** Share of the fund as the file rounds it (0.0694 = 6.94 %). */
+  weight: number;
+  /** US dollars the fund holds of it: the weight without the rounding, which is zero for the smallest. */
+  value: number | null;
+  /** Closing price on the day of the file. */
+  price: number | null;
+}
+
+export interface FundHoldings {
+  /** The fund's name, from the first line. */
+  fund: string;
+  /** Epoch milliseconds of the holdings date, UTC midnight. */
+  asOf: number | null;
+  /** Shares only (no cash, futures or money market lines), in the file's order. */
+  holdings: FundHolding[];
+}
+
+/** The weight column has had two names; the S&P 500 fund's file calls it `Market Weight` since late 2026. */
+const WEIGHT_COLUMNS = ['Weight (%)', 'Market Weight'];
+
 /**
- * Equity holdings of an iShares fund CSV (for IVV, the S&P 500 with sectors and weights), as the
- * Python SDK's `parse_ishares_holdings` reads them: the fund details before the `Ticker,` header
- * and the disclaimers after the table are skipped.
+ * The equity holdings of an iShares fund CSV: the fund details before the `Ticker,` header and the
+ * disclaimers after the table are skipped, as are holdings without a ticker or a weight (rights and
+ * other leftovers of corporate actions).
  */
-export function parseISharesHoldings(text: string, asOf?: number, universe = 'sp500'): SnapshotRow[] {
+export function parseISharesFund(text: string): FundHoldings {
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
-  const snapshotTime = asOf ?? isharesHoldingsDate(text);
   const start = lines.findIndex((l) => l.startsWith('Ticker,'));
   if (start < 0) throw new MarketDataError('holdings', "not an iShares holdings file: no 'Ticker,' header");
-  if (snapshotTime === null) throw new MarketDataError('holdings', "no 'Fund Holdings as of' date; pass the snapshot time");
   const header = csvFields(lines[start] ?? '');
-  const at = (name: string) => header.indexOf(name);
-  const rows: SnapshotRow[] = [];
+  const column = (name: string) => header.indexOf(name);
+  const weightAt = WEIGHT_COLUMNS.map(column).find((i) => i >= 0) ?? -1;
+  const [tickerAt, nameAt, sectorAt, classAt, valueAt, priceAt] = ['Ticker', 'Name', 'Sector', 'Asset Class', 'Market Value', 'Price'].map(column) as [number, number, number, number, number, number];
+  const holdings: FundHolding[] = [];
   for (const line of lines.slice(start + 1)) {
-    const fields = csvFields(line);
-    const get = (name: string) => {
-      const i = at(name);
-      return i < 0 ? undefined : fields[i];
-    };
-    const ticker = get('Ticker')?.trim();
-    const weight = number(get('Weight (%)'));
-    if (get('Asset Class') !== 'Equity' || !ticker || weight === null) continue;
-    rows.push({
-      universe,
-      symbol: ticker,
-      name: (get('Name') ?? ticker).trim(),
-      sector: (get('Sector') ?? 'Other').trim() || 'Other',
-      industry: null,
-      weight: weight / 100,
-      price: number(get('Price')),
-      change_pct: null,
-      volume: null,
-      as_of: snapshotTime,
-      source: 'ishares',
+    const f = csvFields(line);
+    const symbol = f[tickerAt]?.trim() ?? '';
+    const percent = number(f[weightAt]);
+    if (f[classAt] !== 'Equity' || symbol === '' || symbol === '-' || percent === null) continue;
+    holdings.push({
+      symbol,
+      name: (f[nameAt] ?? symbol).trim(),
+      sector: (f[sectorAt] ?? '').trim() || 'Other',
+      weight: percent / 100,
+      value: number(f[valueAt]),
+      price: number(f[priceAt]),
     });
   }
-  return rows;
+  return { fund: csvFields(lines[0] ?? '')[0]?.trim() ?? '', asOf: isharesHoldingsDate(text), holdings };
+}
+
+/**
+ * Equity holdings of an iShares fund CSV (for IVV, the S&P 500 with sectors and weights) as
+ * snapshot rows, as the Python SDK's `parse_ishares_holdings` reads them.
+ */
+export function parseISharesHoldings(text: string, asOf?: number, universe = 'sp500'): SnapshotRow[] {
+  const { asOf: dated, holdings } = parseISharesFund(text);
+  const snapshotTime = asOf ?? dated;
+  if (snapshotTime === null) throw new MarketDataError('holdings', "no 'Fund Holdings as of' date; pass the snapshot time");
+  return holdings.map((h) => ({
+    universe,
+    symbol: h.symbol,
+    name: h.name,
+    sector: h.sector,
+    industry: null,
+    weight: h.weight,
+    price: h.price,
+    change_pct: null,
+    volume: null,
+    as_of: snapshotTime,
+    source: 'ishares',
+  }));
 }
 
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
@@ -497,7 +537,8 @@ export interface CoinGeckoMarket {
 /** `/coins/markets` rows as the crypto universe, sized by market cap (mirrors the Python SDK). */
 export function parseCoinGeckoMarkets(payload: unknown): SnapshotRow[] {
   if (!Array.isArray(payload)) throw new MarketDataError('coingecko', 'expected an array of markets');
-  const rows: SnapshotRow[] = [];
+  const rows = new Map<string, SnapshotRow>();
+  let newest = Number.NEGATIVE_INFINITY;
   for (const raw of payload as unknown[]) {
     if (typeof raw !== 'object' || raw === null) continue;
     const coin = raw as Partial<CoinGeckoMarket>;
@@ -506,11 +547,15 @@ export function parseCoinGeckoMarkets(payload: unknown): SnapshotRow[] {
     if (typeof cap !== 'number' || cap <= 0 || typeof updated !== 'string' || typeof coin.symbol !== 'string') continue;
     const asOf = Date.parse(updated);
     if (!Number.isFinite(asOf)) continue;
+    newest = Math.max(newest, asOf);
+    const symbol = coin.symbol.toUpperCase();
+    // Two coins can share a ticker, and a snapshot holds one row for each: the larger coin.
+    if ((rows.get(symbol)?.weight ?? 0) >= cap) continue;
     const change = coin.price_change_percentage_24h;
-    rows.push({
+    rows.set(symbol, {
       universe: 'crypto',
-      symbol: coin.symbol.toUpperCase(),
-      name: typeof coin.name === 'string' ? coin.name : coin.symbol.toUpperCase(),
+      symbol,
+      name: typeof coin.name === 'string' ? coin.name : symbol,
       sector: 'Crypto',
       industry: null,
       weight: cap,
@@ -521,7 +566,8 @@ export function parseCoinGeckoMarkets(payload: unknown): SnapshotRow[] {
       source: 'coingecko',
     });
   }
-  return rows;
+  // The coins were priced seconds apart, but they are one snapshot, and a snapshot has one time.
+  return [...rows.values()].map((row) => ({ ...row, as_of: newest }));
 }
 
 /** CoinGecko's public `/coins/markets` endpoint for the top `count` coins by market cap. */

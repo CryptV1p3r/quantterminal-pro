@@ -33,7 +33,7 @@ const time = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace('T'
 const price = (x: number | null) => (x === null ? '—' : formatPrice(x));
 
 const CARD = 'flex min-w-0 flex-col gap-2.5 rounded-md bg-panel-raised p-3';
-const HEADING = 'text-[12px] font-semibold text-ink';
+const HEADING = 'text-[13px] font-semibold text-ink';
 const LABEL = 'flex min-w-0 flex-col gap-1 text-ink-muted';
 const FIELD = 'h-7 w-full rounded-md bg-panel-raised px-1.5 text-ink';
 
@@ -112,7 +112,7 @@ export function SessionsPanel({ setup, onSetup, active, activeLabel, fired, onCl
                   />
                   <span className="flex min-w-0 flex-1 flex-col">
                     <span className="text-ink">{t.name}</span>
-                    <span className="text-[11px] text-ink-muted">{describe(t)}</span>
+                    <span className="text-[13px] text-ink-muted">{describe(t)}</span>
                   </span>
                   {!BUILT_IN.has(t.id) && (
                     <button type="button" data-testid={`session-remove-${t.id}`} className="text-ink-muted hover:text-down" onClick={() => removeSession(t.id)}>

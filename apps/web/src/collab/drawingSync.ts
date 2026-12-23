@@ -149,16 +149,19 @@ export class MapSync<T extends { id: string }, S> {
     if (change.upsert.length > 0 || change.remove.length > 0) this.codec.apply(change);
   }
 
+  /** Takes `items` as what the document holds, without writing: a list that applied its changes calls this, so that a record gone from its next `push` counts as deleted. */
+  note(items: readonly T[]): void {
+    this.last = new Map([...this.storedOf(items)].map(([id, s]) => [id, JSON.stringify(s)]));
+  }
+
+  private storedOf(items: readonly T[]): Map<string, S> {
+    return new Map(items.filter((item) => this.codec.select(item)).map((item) => [item.id, this.codec.store(item)]));
+  }
+
   /** Writes what changed locally since the previous call (an effect calls it on every change). */
   push(items: readonly T[]): void {
-    const current = new Map<string, string>();
-    const stored = new Map<string, S>();
-    for (const item of items) {
-      if (!this.codec.select(item)) continue;
-      const s = this.codec.store(item);
-      current.set(item.id, JSON.stringify(s));
-      stored.set(item.id, s);
-    }
+    const stored = this.storedOf(items);
+    const current = new Map([...stored].map(([id, s]) => [id, JSON.stringify(s)]));
     const previous = this.last;
     this.last = current;
     if (!this.codec.writable()) return;

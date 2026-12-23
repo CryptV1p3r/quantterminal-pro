@@ -56,75 +56,77 @@ export function TradeList({ trades, bars, name, onShow }: TradeListProps) {
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-center gap-2 text-ink-muted">
-        <span className="mr-auto">Click a trade to see it on the chart.</span>
+        <span className="mr-auto">Pick a trade to see it on the chart.</span>
         <button
           type="button"
           data-testid="tester-trades-csv"
-          className="flex h-7 items-center gap-1.5 rounded-lg bg-panel-raised px-2.5 text-[12px] text-ink hover:bg-panel-hover"
+          className="flex h-7 items-center gap-1.5 rounded-lg bg-panel-raised px-2.5 text-[13px] text-ink hover:bg-panel-hover"
           onClick={() => downloadFile(new TextEncoder().encode(tradesCsv(rows)), `${name}_trades.csv`, 'text/csv')}
         >
           <Download className="size-3.5" />
           CSV
         </button>
       </div>
-      <table className="w-full text-right">
-        <thead className="sticky top-0 bg-panel text-ink-muted">
-          <tr>
-            {COLUMNS.map((c, i) => (
-              <th key={c.id} aria-sort={sort.by === c.id ? (sort.down ? 'descending' : 'ascending') : 'none'} className={cn('py-1 pr-2 font-normal', i === 0 && 'text-left')}>
-                <button
-                  type="button"
-                  data-testid={`tester-sort-${c.id}`}
-                  title={c.title}
-                  className="inline-flex items-center gap-1 hover:text-ink"
-                  onClick={() => setSort((s) => (s.by === c.id ? { by: c.id, down: !s.down } : { by: c.id, down: true }))}
-                >
-                  {c.label}
-                  {sort.by === c.id && (sort.down ? <ArrowDown className="size-3" /> : <ArrowUp className="size-3" />)}
-                </button>
-              </th>
-            ))}
-            <th className="py-1 font-normal">Closed by</th>
-          </tr>
-        </thead>
-        <tbody>
-          {sorted.slice(0, count).map(({ number, trade: t, best, worst, total }) => (
-            <tr
-              key={number}
-              data-testid="tester-trade"
-              data-number={number}
-              className={cn('cursor-pointer hover:bg-panel-raised', shown === number && 'bg-panel-raised')}
-              onClick={() => {
-                setShown(number);
-                onShow(t);
-              }}
-            >
-              <td className="py-1 pr-2 text-left whitespace-nowrap">
-                <button type="button" className="tnum" aria-label={`Show trade ${number} on the chart`}>
-                  {number} <span className={t.side === 'LONG' ? 'text-up' : 'text-down'}>{t.side === 'LONG' ? 'Long' : 'Short'}</span>
-                </button>
-              </td>
-              <td className="py-1 pr-2 whitespace-nowrap">
-                {formatNumber(t.entry_price)}
-                <span className="block text-[11px] text-ink-faint">{formatTime(t.entry_ts)}</span>
-              </td>
-              <td className="py-1 pr-2 whitespace-nowrap">
-                {formatNumber(t.exit_price)}
-                <span className="block text-[11px] text-ink-faint">{formatTime(t.exit_ts)}</span>
-              </td>
-              <td className={cn('py-1 pr-2', t.pnl >= 0 ? 'text-up' : 'text-down')}>{formatNumber(t.pnl)}</td>
-              <td className={cn('py-1 pr-2', t.pnl >= 0 ? 'text-up' : 'text-down')}>{formatPercent(t.return_on_equity, 2, true)}</td>
-              <td className="py-1 pr-2">{formatNumber(t.r_multiple)}</td>
-              <td className="py-1 pr-2 text-ink-muted">{formatPercent(best, 2, true)}</td>
-              <td className="py-1 pr-2 text-ink-muted">{formatPercent(worst)}</td>
-              <td className="py-1 pr-2">{formatNumber(total)}</td>
-              <td className="py-1 whitespace-nowrap text-ink-muted">{EXIT_WORDS[t.exit_reason]}</td>
+      <div className="phone:-mx-3 phone:overflow-x-auto phone:px-3">
+        <table className="w-full text-right phone:[&_:is(td,th)]:pr-4">
+          <thead className="sticky top-0 bg-panel text-ink-muted phone:static">
+            <tr>
+              {COLUMNS.map((c, i) => (
+                <th key={c.id} aria-sort={sort.by === c.id ? (sort.down ? 'descending' : 'ascending') : 'none'} className={cn('py-1 pr-2 font-normal', i === 0 && 'text-left')}>
+                  <button
+                    type="button"
+                    data-testid={`tester-sort-${c.id}`}
+                    title={c.title}
+                    className="inline-flex items-center gap-1 hover:text-ink"
+                    onClick={() => setSort((s) => (s.by === c.id ? { by: c.id, down: !s.down } : { by: c.id, down: true }))}
+                  >
+                    {c.label}
+                    {sort.by === c.id && (sort.down ? <ArrowDown className="size-3" /> : <ArrowUp className="size-3" />)}
+                  </button>
+                </th>
+              ))}
+              <th className="py-1 font-normal">Closed by</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {sorted.slice(0, count).map(({ number, trade: t, best, worst, total }) => (
+              <tr
+                key={number}
+                data-testid="tester-trade"
+                data-number={number}
+                className={cn('cursor-pointer hover:bg-panel-raised', shown === number && 'bg-panel-raised')}
+                onClick={() => {
+                  setShown(number);
+                  onShow(t);
+                }}
+              >
+                <td className="py-1 pr-2 text-left whitespace-nowrap">
+                  <button type="button" className="tnum" aria-label={`Show trade ${number} on the chart`}>
+                    {number} <span className={t.side === 'LONG' ? 'text-up' : 'text-down'}>{t.side === 'LONG' ? 'Long' : 'Short'}</span>
+                  </button>
+                </td>
+                <td className="py-1 pr-2 whitespace-nowrap">
+                  {formatNumber(t.entry_price)}
+                  <span className="block text-[13px] text-ink-faint">{formatTime(t.entry_ts)}</span>
+                </td>
+                <td className="py-1 pr-2 whitespace-nowrap">
+                  {formatNumber(t.exit_price)}
+                  <span className="block text-[13px] text-ink-faint">{formatTime(t.exit_ts)}</span>
+                </td>
+                <td className={cn('py-1 pr-2', t.pnl >= 0 ? 'text-up' : 'text-down')}>{formatNumber(t.pnl)}</td>
+                <td className={cn('py-1 pr-2', t.pnl >= 0 ? 'text-up' : 'text-down')}>{formatPercent(t.return_on_equity, 2, true)}</td>
+                <td className="py-1 pr-2">{formatNumber(t.r_multiple)}</td>
+                <td className="py-1 pr-2 text-ink-muted">{formatPercent(best, 2, true)}</td>
+                <td className="py-1 pr-2 text-ink-muted">{formatPercent(worst)}</td>
+                <td className="py-1 pr-2">{formatNumber(total)}</td>
+                <td className="py-1 whitespace-nowrap text-ink-muted">{EXIT_WORDS[t.exit_reason]}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
       {sorted.length > count && (
-        <button type="button" className="h-7 self-center rounded-lg bg-panel-raised px-3 text-[12px] hover:bg-panel-hover" onClick={() => setCount(count + PAGE)}>
+        <button type="button" className="h-7 self-center rounded-lg bg-panel-raised px-3 text-[13px] hover:bg-panel-hover" onClick={() => setCount(count + PAGE)}>
           Show {Math.min(PAGE, sorted.length - count)} more of {formatNumber(sorted.length, 0)}
         </button>
       )}

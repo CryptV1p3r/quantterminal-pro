@@ -5,7 +5,7 @@
  * lake reported about it. Nothing here fetches.
  */
 
-import type { BarSeriesSummary, NormalizedBar } from '@quantterminal/sdk';
+import { timeframeDurationMs, type BarSeriesSummary, type NormalizedBar } from '@quantterminal/sdk';
 import type { LiveMarketInfo } from '@quantterminal/sdk/live';
 import { createContext, useContext, useEffect, useState } from 'react';
 
@@ -33,10 +33,12 @@ export interface QuoteSource {
   summaryOf(instrument: string): BarSeriesSummary | null;
   /** The venue's 24 h market row of a live market. */
   marketOf(instrument: string): LiveMarketInfo | null;
+  /** When the market list of a venue was fetched, epoch ms. */
+  listedAt(venue: string): number | null;
 }
 
 const EMPTY_TAP: LiveTap = { latest: () => null, subscribe: () => () => undefined };
-export const QuoteContext = createContext<QuoteSource>({ tap: EMPTY_TAP, liveKeyOf: () => null, barsOf: () => null, summaryOf: () => null, marketOf: () => null });
+export const QuoteContext = createContext<QuoteSource>({ tap: EMPTY_TAP, liveKeyOf: () => null, barsOf: () => null, summaryOf: () => null, marketOf: () => null, listedAt: () => null });
 
 /** Index of the last bar opening at or before `time` (bars sorted by `ts_open`), or -1. */
 function lastAtOrBefore(bars: readonly NormalizedBar[], time: number): number {
@@ -120,23 +122,33 @@ export function performance(bars: readonly NormalizedBar[], price: number | null
   return out;
 }
 
-/** The quote of `instrument` from the newest tick, the market list and the lake. */
+/** A market list this much older than a price no longer says what the price was a day before. */
+const LIST_STALE_MS = 30 * 60_000;
+
+const closesAt = (openMs: number, timeframe: string): number => openMs + (timeframeDurationMs(timeframe) ?? 0);
+
+/**
+ * The quote of `instrument`: a live tick, or the newer of the venue's market list and the stored
+ * bars. Price and 24 h reference come from the same time, so an old bar is never compared with
+ * today's market.
+ */
 export function quoteOf(source: QuoteSource, instrument: string): Quote {
   const key = source.liveKeyOf(instrument);
   const tick = key === null ? null : source.tap.latest(key);
   const market = source.marketOf(instrument);
   const bars = source.barsOf(instrument);
   const summary = bars === null ? source.summaryOf(instrument) : null;
-  const price = tick?.close ?? bars?.at(-1)?.close ?? summary?.lastClose ?? market?.price ?? null;
-  // The 24 h reference: the market list's when the venue gave one, else the lake's close a day back.
-  let reference: number | null = null;
-  if (market !== null && market.price !== null && market.changePct !== null && market.changePct > -100) {
-    reference = market.price / (1 + market.changePct / 100);
-  } else if (bars !== null) {
-    reference = referenceClose(bars, tick !== null && (bars.at(-1)?.ts_open ?? 0) <= tick.ts_open ? tick : (bars.at(-1) ?? null));
-  } else {
-    reference = summary?.day.referenceClose ?? null;
-  }
+  const newest = bars?.at(-1) ?? null;
+  const storedAt = newest !== null ? closesAt(newest.ts_open, newest.timeframe) : summary !== null ? closesAt(summary.lastMs, summary.timeframe) : null;
+  const listedAt = market === null || market.price === null ? null : source.listedAt(market.venue);
+  const listed = tick === null && listedAt !== null && (storedAt === null || listedAt >= storedAt);
+  const price = tick?.close ?? (listed ? market?.price : null) ?? newest?.close ?? summary?.lastClose ?? market?.price ?? null;
+  const at = tick !== null ? tick.ts_open : listed ? listedAt : storedAt;
+  // The close a day back: the market list's when it is of the same time, else the lake's.
+  const fromList = market !== null && market.price !== null && market.changePct !== null && market.changePct > -100 ? market.price / (1 + market.changePct / 100) : null;
+  const fromBars = bars === null ? (summary?.day.referenceClose ?? null) : referenceClose(bars, tick !== null && (newest?.ts_open ?? 0) <= tick.ts_open ? tick : newest);
+  const sameTime = listed || at === null || (listedAt !== null && at - listedAt < LIST_STALE_MS);
+  const reference = sameTime ? (fromList ?? fromBars) : (fromBars ?? fromList);
   if (price === null || reference === null || reference === 0) return { price, change: null, changePct: null };
   return { price, change: price - reference, changePct: ((price - reference) / Math.abs(reference)) * 100 };
 }

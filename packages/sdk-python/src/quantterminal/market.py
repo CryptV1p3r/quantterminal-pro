@@ -363,6 +363,10 @@ def ishares_holdings_date(text: str) -> datetime | None:
     return datetime(int(match.group(3)), month, int(match.group(2)), tzinfo=UTC)
 
 
+#: Names of the weight column; the S&P 500 fund's file says "Market Weight" since late 2026.
+_WEIGHT_COLUMNS = ("Weight (%)", "Market Weight")
+
+
 def parse_ishares_holdings(
     text: str, *, universe: str = "sp500", as_of: datetime | None = None
 ) -> list[Row]:
@@ -378,17 +382,20 @@ def parse_ishares_holdings(
         if as_of is None:
             raise ValueError("no 'Fund Holdings as of' date in the file; pass as_of")
     reader = csv.DictReader(io.StringIO("\n".join(lines[start:])))
+    names = reader.fieldnames or ()
+    weight_column = next((name for name in _WEIGHT_COLUMNS if name in names), "")
     rows: list[Row] = []
     for record in reader:
-        if record.get("Asset Class") != "Equity" or not record.get("Ticker"):
+        ticker = (record.get("Ticker") or "").strip()
+        if record.get("Asset Class") != "Equity" or ticker in ("", "-"):
             continue
-        weight = _number(record.get("Weight (%)") or "")
+        weight = _number(record.get(weight_column) or "")
         if weight is None:
             continue
         rows.append(
             {
                 "universe": universe,
-                "symbol": record["Ticker"].strip(),
+                "symbol": ticker,
                 "name": record["Name"].strip(),
                 "sector": (record.get("Sector") or "Other").strip(),
                 "industry": None,
@@ -404,30 +411,36 @@ def parse_ishares_holdings(
 
 
 def parse_coingecko_markets(payload: Sequence[Mapping[str, Any]]) -> list[Row]:
-    """``/coins/markets`` rows as the crypto universe, sized by market cap."""
-    rows: list[Row] = []
+    """``/coins/markets`` rows as the crypto universe, sized by market cap.
+
+    The coins were priced seconds apart, but they are one snapshot, which has one time: the newest.
+    Of two coins that share a ticker the larger one stays.
+    """
+    rows: dict[str, Row] = {}
+    times: list[datetime] = []
     for coin in payload:
         cap = coin.get("market_cap")
         updated = coin.get("last_updated")
         if not cap or not updated:
             continue
+        times.append(datetime.fromisoformat(str(updated).replace("Z", "+00:00")))
+        symbol = str(coin["symbol"]).upper()
+        if symbol in rows and rows[symbol]["weight"] >= float(cap):
+            continue
         change = coin.get("price_change_percentage_24h")
-        rows.append(
-            {
-                "universe": "crypto",
-                "symbol": str(coin["symbol"]).upper(),
-                "name": str(coin["name"]),
-                "sector": "Crypto",
-                "industry": None,
-                "weight": float(cap),
-                "price": coin.get("current_price"),
-                "change_pct": None if change is None else float(change) / 100,
-                "volume": coin.get("total_volume"),
-                "as_of": datetime.fromisoformat(str(updated).replace("Z", "+00:00")),
-                "source": "coingecko",
-            }
-        )
-    return rows
+        rows[symbol] = {
+            "universe": "crypto",
+            "symbol": symbol,
+            "name": str(coin["name"]),
+            "sector": "Crypto",
+            "industry": None,
+            "weight": float(cap),
+            "price": coin.get("current_price"),
+            "change_pct": None if change is None else float(change) / 100,
+            "volume": coin.get("total_volume"),
+            "source": "coingecko",
+        }
+    return [{**row, "as_of": max(times)} for row in rows.values()]
 
 
 # -- fetching --------------------------------------------------------------------------------------

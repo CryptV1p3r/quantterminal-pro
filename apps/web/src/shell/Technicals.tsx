@@ -28,9 +28,9 @@ export function Technicals({ bars, timeframe }: TechnicalsProps) {
   let from = -1;
   return (
     <div data-testid="inspector-technicals" data-rating={word} className="mt-3" title="26 common indicators vote buy, sell or neutral on the newest bar. A summary of indicators, not advice.">
-      <div className="mb-1.5 flex items-baseline justify-between text-[11px] text-ink-faint">
+      <div className="mb-1.5 flex items-baseline justify-between text-[12px] text-ink-faint">
         <span>Technicals on {timeframe}</span>
-        <span className={cn('text-[12.5px] font-medium', toneOf(ratings.overall))}>{word}</span>
+        <span className={cn('text-[13.5px] font-medium', toneOf(ratings.overall))}>{word}</span>
       </div>
       <div className="relative flex gap-0.5">
         {BANDS.map(({ until, className }) => {
@@ -43,7 +43,7 @@ export function Technicals({ bars, timeframe }: TechnicalsProps) {
           style={{ left: `${String(((ratings.overall + 1) / 2) * 100)}%` }}
         />
       </div>
-      <div className="mt-2 grid grid-cols-2 gap-x-4 text-[12px]">
+      <div className="mt-2 grid grid-cols-2 gap-x-4 text-[13px]">
         <Half label="Averages" value={ratings.averages} />
         <Half label="Oscillators" value={ratings.oscillators} />
       </div>

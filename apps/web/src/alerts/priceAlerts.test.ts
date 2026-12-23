@@ -1,15 +1,20 @@
 import { describe, expect, it } from 'vitest';
 
-import { alertIdOf, alertText, dragged, fired, fires, isComplete, isExpired, levelsOf, readAlerts, resumed, type PriceAlert, type Seen } from './priceAlerts.ts';
+import { alertIdOf, alertText, barsFor, dragged, fired, fires, isComplete, isExpired, levelsOf, needsBars, readAlerts, resumed, type Clause, type DrawingRef, type IndicatorRef, type PriceAlert, type Seen } from './priceAlerts.ts';
 
 const seen = (price: number, more: Partial<Seen> = {}): Seen => ({ series: 'X@v 1m', ts: 0, price, high: price, low: price, ...more });
 const alert = (condition: PriceAlert['condition'], price = 100, more: Partial<PriceAlert> = {}): PriceAlert => ({
   id: 'a',
   instrument: 'BTCUSDT@binance',
+  source: null,
   condition,
+  against: null,
   price,
   price2: null,
   percent: null,
+  more: [],
+  timeframe: null,
+  atClose: false,
   message: '',
   once: true,
   sound: false,
@@ -135,11 +140,76 @@ describe('price alerts', () => {
     const list = [alert('crossing'), { ...alert('below'), id: 'b', once: false, fires: 3, firedAt: 9, firedPrice: 98, sound: true, expiresAt: 77 }, { ...channel('entering'), id: 'c' }, { ...move('moving'), id: 'd' }];
     expect(readAlerts(JSON.stringify(list))).toEqual(list);
     // Alerts saved before there were channels, sounds and ends.
-    const { price2, percent, sound, expiresAt, firedPrice, ...old } = alert('crossing');
+    const { price2, percent, sound, expiresAt, firedPrice, source, against, more, timeframe, atClose, ...old } = alert('crossing');
     expect(readAlerts(JSON.stringify([old]))).toEqual([alert('crossing')]);
     expect(readAlerts(JSON.stringify([{ ...channel('entering'), price2: 'x' }, { ...move('rising'), percent: null }]))).toEqual([]);
     expect(readAlerts(null)).toEqual([]);
     expect(readAlerts('{')).toEqual([]);
     expect(readAlerts(JSON.stringify([{ ...alert('crossing'), price: 'high' }, { ...alert('crossing'), instrument: 'BTC' }, { ...alert('crossing'), condition: 'moon' }, 5]))).toEqual([]);
+  });
+
+  const rsi: IndicatorRef = { kind: 'indicator', id: 'rsi', params: { length: 14 }, output: 'value', name: 'RSI 14' };
+  const ema: IndicatorRef = { kind: 'indicator', id: 'ema', params: {}, output: 'value', name: 'EMA 50' };
+  const line: DrawingRef = { kind: 'drawing', drawing: 'd1', line: 'line', line2: null, log: true, name: 'the trend line' };
+  const box: DrawingRef = { ...line, line: 'bottom', line2: 'top', name: 'the rectangle' };
+  const also = (change: Partial<Clause>): Clause => ({ source: null, condition: 'above', against: null, price: 5, price2: null, percent: null, ...change });
+
+  it('follow a line that moves without taking it for the price', () => {
+    // The line falls past where the price was, and the price falls with it: nothing crossed.
+    expect(fires(alert('crossing', 98), seen(99), seen(97, { ts: 1 }), { price: 100, price2: null })).toBe(false);
+    // The price stays and the line falls below it.
+    expect(fires(alert('crossing_up', 98), seen(99), seen(99, { ts: 1 }), { price: 100, price2: null })).toBe(true);
+    // An area that moves away from a price that does not follow.
+    const area = alert('leaving', 120, { price2: 110 });
+    expect(fires(area, seen(105), seen(105, { ts: 1 }), { price: 110, price2: 100 })).toBe(true);
+    expect(fires(area, seen(105), seen(115, { ts: 1, low: 111, high: 116 }), { price: 110, price2: 100 })).toBe(false);
+  });
+
+  it('are looked at on bars only when they need them', () => {
+    const wants = (a: PriceAlert) => [needsBars(a), barsFor(a)];
+    expect(wants(alert('crossing', 100, { timeframe: '1h' }))).toEqual([false, null]);
+    expect(wants(alert('crossing', 100, { timeframe: '1h', against: line }))).toEqual([false, '1h']);
+    expect(wants(alert('crossing', 100, { timeframe: '1h', atClose: true }))).toEqual([true, '1h']);
+    expect(wants(alert('crossing', 100, { timeframe: '1h', source: rsi }))).toEqual([true, '1h']);
+    expect(wants(alert('crossing', 100, { timeframe: '1h', against: ema }))).toEqual([true, '1h']);
+    expect(wants(alert('crossing', 100, { timeframe: '1h', more: [also({})] }))).toEqual([true, '1h']);
+  });
+
+  it('compare only what can be compared', () => {
+    expect(isComplete(also({ against: line, price: Number.NaN }))).toBe(true);
+    expect(isComplete(also({ condition: 'entering', against: line }))).toBe(false);
+    expect(isComplete(also({ condition: 'entering', against: box }))).toBe(true);
+    expect(isComplete(also({ condition: 'entering', against: ema }))).toBe(false);
+    expect(isComplete(also({ condition: 'rising', percent: 2, source: rsi }))).toBe(false);
+  });
+
+  it('name indicators, drawings and every condition', () => {
+    const format = (p: number) => p.toFixed(2);
+    expect(alertText(alert('crossing', 100, { against: line }), format)).toBe('BTCUSDT crosses the trend line');
+    expect(alertText(alert('entering', 100, { against: box }), format)).toBe('BTCUSDT enters the rectangle');
+    expect(alertText(alert('crossing_up', 70, { source: rsi }), format)).toBe('BTCUSDT RSI 14 crosses up through 70');
+    expect(alertText(alert('above', 100, { more: [also({ against: ema }), also({ source: rsi, condition: 'below', price: 30 })] }), format)).toBe('BTCUSDT is above 100.00 and the price is above EMA 50 and RSI 14 is below 30');
+  });
+
+  it('draw lines for the prices of every condition, and move the right one', () => {
+    const many = alert('crossing', 100, { more: [also({ source: rsi }), also({ condition: 'leaving', price: 90, price2: 80 }), also({ against: line })] });
+    expect(levelsOf(many)).toEqual([{ id: 'a', price: 100 }, { id: 'a/c2', price: 90 }, { id: 'a/c2/2', price: 80 }]);
+    expect(alertIdOf('a/c2/2')).toBe('a');
+    expect(dragged(many, 'a/c2/2', 70)?.more?.map((c) => c.price2)).toEqual([null, 70, null]);
+    expect(dragged(many, 'a/c2', 95)?.more?.map((c) => c.price)).toEqual([5, 95, 5]);
+    expect(dragged(many, 'a/c9', 95)).toBeNull();
+  });
+
+  it('keep their indicators and drawings in storage, and drop what cannot be read', () => {
+    const full = alert('crossing', 100, { timeframe: '1h', atClose: true, source: rsi, against: ema, more: [also({ against: line }), also({ condition: 'entering', against: box })] });
+    expect(readAlerts(JSON.stringify([full]))).toEqual([full]);
+    const broken = [
+      { ...full, timeframe: null },
+      { ...full, source: { ...rsi, id: 'rm -rf' } },
+      { ...full, against: { kind: 'drawing', name: 'x' } },
+      { ...full, more: [also({ condition: 'entering', against: line })] },
+      { ...full, source: line },
+    ];
+    expect(readAlerts(JSON.stringify(broken))).toEqual([]);
   });
 });

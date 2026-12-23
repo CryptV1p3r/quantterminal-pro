@@ -7,9 +7,14 @@ import {
   MARKET_DATA_DDL,
   MarketDataError,
   MarketStore,
+  assetQuotesUrl,
+  coinQuotesUrl,
   detectMarketTable,
   isharesHoldingsDate,
+  parseAssetQuotes,
   parseCoinGeckoMarkets,
+  parseCoinQuotes,
+  parseISharesFund,
   parseISharesHoldings,
   type LakeEngine,
   type SnapshotRow,
@@ -165,6 +170,68 @@ describe('public source parsers', () => {
     expect(() => parseISharesHoldings('Ticker,Name')).toThrow(/as of/);
   });
 
+  it('reads the holdings layout of late 2026 like the Python SDK', () => {
+    const text = readFileSync(join(ROOT, 'packages', 'sdk-python', 'tests', 'market_payloads', 'IVV_latest_holdings_sample.csv'), 'utf8');
+    const fund = parseISharesFund(text);
+    expect(fund.fund).toBe('iShares Core S&P 500 ETF');
+    expect(fund.asOf).toBe(Date.UTC(2026, 11, 18));
+    // Rights without a weight, an escrow line without a ticker, cash and futures are left out.
+    expect(fund.holdings.map((h) => [h.symbol, h.sector, h.weight, h.value, h.price])).toEqual([
+      ['NVDA', 'Information Technology', 0.071, 45e9, 180],
+      ['BRK B', 'Financials', 0.0158, 10e9, 500],
+      ['BF B', 'Consumer Staples', 0, 15e6, 30],
+    ]);
+    expect(parseISharesHoldings(text).map((r) => r.symbol)).toEqual(['NVDA', 'BRK B', 'BF B']);
+  });
+
+  it('reads quotes of coins and tokenized shares', () => {
+    const [btc, bare] = parseCoinQuotes([
+      {
+        id: 'bitcoin',
+        symbol: 'btc',
+        name: 'Bitcoin',
+        image: 'https://coin-images.coingecko.com/coins/images/1/large/bitcoin.png?1',
+        current_price: 45444,
+        market_cap: 9.1e11,
+        fully_diluted_valuation: 9.5e11,
+        total_volume: 2.3e10,
+        high_24h: 45853,
+        low_24h: 44547,
+        last_updated: '2026-12-22T15:15:55.000Z',
+        price_change_percentage_24h: 0.6,
+        price_change_percentage_1h_in_currency: -0.75,
+        price_change_percentage_24h_in_currency: 0.5,
+        price_change_percentage_1y_in_currency: -49.5,
+      },
+      // An image elsewhere is not loaded; a missing figure is null, not zero.
+      { id: 'x', symbol: 'x', name: '', image: 'https://example.test/x.png', price_change_percentage_24h: 2 },
+      { symbol: 'no id' },
+      'junk',
+    ]);
+    expect(btc).toMatchObject({ symbol: 'BTC', price: 45444, marketCap: 9.1e11, dilutedCap: 9.5e11, volume: 2.3e10, updatedMs: Date.UTC(2026, 11, 22, 15, 15, 55) });
+    expect(btc?.change).toEqual({ '1h': -0.0075, '24h': 0.005, '7d': null, '30d': null, '1y': -0.495 });
+    expect(bare).toMatchObject({ symbol: 'X', name: 'X', image: null, price: null, updatedMs: null });
+    expect(bare?.change['24h']).toBe(0.02);
+
+    const [brk] = parseAssetQuotes([
+      { id: 'berkshire', symbol: 'brk.b', name: 'Berkshire Hathaway', asset_type: 'stock', image: null, tokenized_market_data: { current_price: 577, market_cap: 4e6, last_updated: '2026-12-22T15:11:10Z', price_change_percentage_7d_in_currency: 1.5 } },
+      { id: 'no-market', symbol: 'nm', name: 'No market', tokenized_market_data: null },
+    ]);
+    expect(brk).toMatchObject({ symbol: 'BRK.B', name: 'Berkshire Hathaway', price: 577 });
+    expect(brk?.change['7d']).toBe(0.015);
+    expect(() => parseAssetQuotes({ status: { error_code: 429 } })).toThrow(/array/);
+    // A share without a logo of its own comes with the mark of the company that tokenized it.
+    const image = (file: string) => parseAssetQuotes([{ id: 'x', symbol: 'x', image: `https://coin-images.coingecko.com/coins/images/1/large/${file}?1`, tokenized_market_data: {} }])[0]?.image;
+    expect(image('dinari-logo-green-with-margin.png')).toBeNull();
+    expect(image('tjx.png')).toMatch(/tjx\.png/);
+  });
+
+  it('asks for every window at once', () => {
+    expect(coinQuotesUrl(2)).toBe('https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=250&page=2&price_change_percentage=1h%2C24h%2C7d%2C30d%2C1y');
+    expect(new URL(assetQuotesUrl('stock', { symbols: ['NVDA', 'BRK.B'] })).searchParams.get('symbols')).toBe('nvda,brk.b');
+    expect(new URL(assetQuotesUrl('etf', { page: 1 })).searchParams.get('page')).toBe('1');
+  });
+
   it('reads CoinGecko markets', () => {
     const rows = parseCoinGeckoMarkets([
       {
@@ -178,9 +245,12 @@ describe('public source parsers', () => {
         last_updated: '2026-12-08T10:00:00.000Z',
       },
       { id: 'x', symbol: 'x', name: 'No cap', market_cap: null, last_updated: '2026-12-08T10:00:00.000Z' },
+      { id: 'other-bitcoin', symbol: 'BTC', name: 'Same ticker', market_cap: 5, last_updated: '2026-12-08T09:59:00.000Z' },
+      { id: 'ether', symbol: 'eth', name: 'Ether', market_cap: 4e11, last_updated: '2026-12-08T09:59:30.000Z' },
       'junk',
     ]);
-    expect(rows).toHaveLength(1);
+    // One snapshot has one time, whatever each coin's last trade was.
+    expect(rows.map((r) => [r.symbol, r.as_of])).toEqual([['BTC', Date.UTC(2026, 11, 8, 10)], ['ETH', Date.UTC(2026, 11, 8, 10)]]);
     expect(rows[0]).toMatchObject({ symbol: 'BTC', weight: 1.9e12, as_of: Date.UTC(2026, 11, 8, 10) });
     expect(rows[0]?.change_pct).toBeCloseTo(-0.0125, 12);
     expect(() => parseCoinGeckoMarkets({})).toThrow(/array/);
