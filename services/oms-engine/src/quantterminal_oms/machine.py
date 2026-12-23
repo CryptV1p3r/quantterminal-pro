@@ -153,6 +153,11 @@ class ManagedBracket(BaseModel):
         return self.order.state_machine_status
 
     @property
+    def open_qty(self) -> float:
+        """The part of the position that can be closed, in whole lots."""
+        return _open_qty(self)
+
+    @property
     def terminal(self) -> bool:
         return self.state in ("CLOSED", "REJECTED") and not self.working_orders()
 
@@ -687,6 +692,11 @@ def _on_move_entry(b: ManagedBracket, event: EntryMoveRequested) -> None:
     trail = stop.trailing_config
     if trail is not None and trail.activation_price is not None:
         activation = to_step(trail.activation_price + shift, tick)
+        if sign * (activation - price) < 0:
+            raise InvalidRequestError(
+                f"the entry must stay on the risk side of {activation}, "
+                "where the stop starts to trail"
+            )
         trail = trail.model_copy(update={"activation_price": activation})
     stop_price = to_step(stop.stop_price + shift, tick)
     legs = [

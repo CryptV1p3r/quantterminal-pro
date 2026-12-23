@@ -8,6 +8,7 @@ import {
   CalendarSearch,
   Camera,
   ClipboardPaste,
+  Check,
   Copy,
   Eye,
   EyeOff,
@@ -16,8 +17,10 @@ import {
   Lock,
   LockOpen,
   MoveHorizontal,
+  Palette,
   PencilLine,
   RotateCcw,
+  Save,
   Settings2,
   SkipForward,
   Trash2,
@@ -26,18 +29,21 @@ import {
 import { linesOfDrawing } from '../drawings/levels.ts';
 import { DRAWING_LABELS, NEEDS_TEXT, type Drawing } from '../drawings/model.ts';
 import { entryTypeAt, type Side } from '../trade/orders.ts';
-import { MenuCheckboxItem, MenuItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuShortcut, PointerMenu } from '../ui/primitives.tsx';
+import { cn } from '../ui/cn.ts';
+import { MenuCheckboxItem, MenuItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuShortcut, MenuSub, MenuSubContent, MenuSubTrigger, PointerMenu } from '../ui/primitives.tsx';
+import { templateOf, type ChartTemplate } from '../workspace/templateBook.ts';
 import type { PaneMenu } from './handle.ts';
 import type { ChartSettings } from './settings.ts';
 import { SCALE_LABELS, SCALE_MODES, type PriceScale, type ScaleMode } from './types.ts';
 
 /** What a chart's menus can do. */
 export type ChartCommand =
-  | { type: 'reset-view' | 'newest' | 'go-to' | 'snapshot' | 'chart-settings' | 'objects' | 'paste' | 'remove-drawings' | 'remove-indicators' }
+  | { type: 'reset-view' | 'newest' | 'go-to' | 'snapshot' | 'chart-settings' | 'save-template' | 'default-look' | 'objects' | 'paste' | 'remove-drawings' | 'remove-indicators' }
   | { type: 'copy-price' | 'alert' | 'line' | 'buy' | 'sell'; price: number }
   | { type: 'auto-scale'; on: boolean }
   | { type: 'scale'; change: Partial<PriceScale> }
   | { type: 'settings'; change: Partial<ChartSettings> }
+  | { type: 'template'; id: string }
   | { type: 'drawing'; id: string; do: 'settings' | 'text' | 'clone' | 'copy' | 'lock' | 'hide' | 'alert' | 'delete' }
   | { type: 'indicator'; key: string; do: 'settings' | 'source' | 'alert' | 'hide' | 'duplicate' | 'up' | 'down' | 'remove' }
   | { type: 'price-alert'; id: string; do: 'edit' | 'pause' | 'remove' };
@@ -55,6 +61,7 @@ interface ChartMenuProps {
   comparing: boolean;
   autoScale: boolean;
   settings: ChartSettings;
+  templates: readonly ChartTemplate[];
   /** The drawing under the pointer. */
   drawing: Drawing | null;
   /** Whether the user may change it (a viewer of a chart room may not). */
@@ -116,6 +123,7 @@ export function ChartMenu(p: ChartMenuProps) {
             Remove {p.indicators} indicator{p.indicators === 1 ? '' : 's'}
           </MenuItem>
           <MenuSeparator />
+          <Templates p={p} />
           <SettingsItem run={run} />
         </>
       )}
@@ -138,6 +146,9 @@ export function ChartMenu(p: ChartMenuProps) {
           <MenuSeparator />
           <MenuLabel>Labels and lines</MenuLabel>
           <Setting p={p} name="priceLine" label="Line at the newest price" />
+          <Setting p={p} name="nameLabel" label="Name of the market" />
+          <Setting p={p} name="percentLabel" label="Change over the day" />
+          <Setting p={p} name="bidAsk" label="Bid and ask" />
           <Setting p={p} name="countdown" label="Time to the bar's close" />
           <Setting p={p} name="highLow" label="High and low on screen" />
           <Setting p={p} name="indicatorLabels" label="Newest indicator values" />
@@ -163,6 +174,8 @@ export function ChartMenu(p: ChartMenuProps) {
             Reset chart view
             <MenuShortcut>Alt+R</MenuShortcut>
           </MenuItem>
+          <MenuSeparator />
+          <Setting p={p} name="dayBreaks" label="Lines between days" />
           <MenuSeparator />
           <SettingsItem run={run} />
         </>
@@ -192,6 +205,36 @@ export function ChartMenu(p: ChartMenuProps) {
 }
 
 type Run = (command: ChartCommand) => void;
+
+/** The saved looks, one click away. */
+function Templates({ p: { templates, settings, onCommand: run } }: { p: ChartMenuProps }) {
+  const current = templateOf(templates, settings);
+  return (
+    <MenuSub>
+      <MenuSubTrigger data-testid="menu-templates">
+        <Palette />
+        Chart template
+      </MenuSubTrigger>
+      <MenuSubContent className="max-h-80 max-w-64 min-w-52 overflow-y-auto">
+        {templates.map((t) => (
+          <MenuItem key={t.id} data-testid="menu-template" data-name={t.name} onSelect={() => run({ type: 'template', id: t.id })}>
+            <Check className={cn(current?.id !== t.id && 'invisible')} />
+            <span className="truncate">{t.name}</span>
+          </MenuItem>
+        ))}
+        {templates.length > 0 && <MenuSeparator />}
+        <MenuItem data-testid="menu-template-save" onSelect={() => run({ type: 'save-template' })}>
+          <Save />
+          Save as a template
+        </MenuItem>
+        <MenuItem data-testid="menu-template-default" onSelect={() => run({ type: 'default-look' })}>
+          <RotateCcw />
+          Default look
+        </MenuItem>
+      </MenuSubContent>
+    </MenuSub>
+  );
+}
 
 function SettingsItem({ run }: { run: Run }) {
   return (
@@ -228,7 +271,7 @@ function AtPrice({ price, text, symbol, last, run }: { price: number; text: stri
   );
 }
 
-function Setting({ p, name, label }: { p: ChartMenuProps; name: 'priceLine' | 'countdown' | 'highLow' | 'indicatorLabels' | 'plusButton'; label: string }) {
+function Setting({ p, name, label }: { p: ChartMenuProps; name: 'priceLine' | 'nameLabel' | 'percentLabel' | 'bidAsk' | 'countdown' | 'highLow' | 'indicatorLabels' | 'plusButton' | 'dayBreaks'; label: string }) {
   return (
     <MenuCheckboxItem data-testid={`menu-setting-${name}`} checked={p.settings[name]} onSelect={(e) => e.preventDefault()} onCheckedChange={(on) => p.onCommand({ type: 'settings', change: { [name]: on === true } })}>
       {label}

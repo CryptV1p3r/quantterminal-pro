@@ -9,14 +9,14 @@ research OS, built to surpass TradingView. Full product spec: `docs/SPEC.md`.
    `pass`, `unimplemented!()`, stubbed or mock math. If something is out of scope for the current
    phase, leave it out entirely and say so in the phase notes below.
 2. **Falsifiable verification gates.** Nothing is "done" until `bash scripts/verify.sh` passes:
-   rustfmt, `cargo clippy -D warnings`, `cargo check --release`, `cargo test`, wasm32 check,
+   the check for secrets, rustfmt, `cargo clippy -D warnings`, `cargo check --release`, `cargo test`, wasm32 check,
    ruff, `mypy --strict`, `pytest`, `tsc --noEmit`, vitest, vite build, Playwright E2E.
    When a gate fails, re-run only the failing gate while fixing, then the full script once.
 3. **Security.** Never store or log master wallet private keys. DEX execution uses delegated
    keys only: Hyperliquid agent keys approved by an EIP-712 signature; on dYdX v4 (no EIP-712
    trading) permissioned trading keys, i.e. an authenticator limited to placing and cancelling
    orders on one subaccount. Secrets come from env vars or mode-600 files, never config files.
-   Never commit `.env`, keys, or account data.
+   Never commit `.env`, keys, or account data. `scripts/check_secrets.py` refuses what looks like one.
 4. **Phase order is strict:** 1 Monorepo, primitives, DuckDB/Parquet, Rust/WASM core, Export/SDK →
    2 Server-side OCO/OTO OMS and connectors → 3 1–16 chart parity and 6 quant checks →
    4 Order flow/footprint, custom sessions, NL screener → 5 Agentic chart-to-backtest and risk
@@ -156,6 +156,7 @@ fail in every language until all of them agree.
 
 ```bash
 bash scripts/verify.sh                       # all gates (QT_SKIP_E2E=1 to skip Playwright)
+uv run --no-project scripts/check_secrets.py # keys, tokens, passwords in any file (--history: every version)
 cargo test -p quant-core                     # Rust
 cargo check -p quant-core --target wasm32-unknown-unknown --no-default-features --features wasm
 bash scripts/build-wasm.sh                   # release-wasm build + wasm-bindgen → packages/quant-wasm/pkg
@@ -208,6 +209,10 @@ y-indexeddb 9.0, pycrdt 0.14 (server), vite-plugin-pwa 2.0 + workbox 7.4, CodeMi
 
 ## Gotchas learned
 
+* The check for secrets (`scripts/check_secrets.py`) prints the place and the kind, never the value, because CI logs are public with the
+  repository. Made-up values in tests say `test`, `example` or `0123456789`; a published example key goes into its `PUBLIC` list by hash.
+  Its own tests put their keys together when they run: written out, GitHub's push protection would refuse them. `.gitignore` and
+  `SECRET_FILES` name the same files (tested), so give a new kind of key file to both.
 * DuckDB 2.0 Python: use `con.sql(q, params=...).to_arrow_table()` (`fetch_arrow_table` is gone
   on connections), and drain results with `fetchall()`; a half-fetched result blocks the
   connection (`ResourceInUseException`).
@@ -533,6 +538,17 @@ y-indexeddb 9.0, pycrdt 0.14 (server), vite-plugin-pwa 2.0 + workbox 7.4, CodeMi
   the pane that leads and drops the others' reports.
 * Charts: the legend of a small pane (grids of nine or sixteen) shows the market and its change only; everything else in it
   carries the `roomy:` variant (`src/index.css`, a container query on the pane).
+* Chart settings (`src/chart/settings.ts`, `ChartSettingsDialog.tsx`): one object for the whole workspace. A new one needs a
+  default, a line in `readChartSettings` and a control; `settings.test.ts` fails when a key is not read back. A template is a
+  *look* (`lookOf`): everything but the keys of trading and alerts, so choosing one never hides an order. Templates are the
+  `templates` map of the workspace document (`KeptList`); `templateOf` compares looks key by key, since the order of
+  keys changes on the way through storage. Volumes and "messages stay" belong to the device (`src/alerts/notices.ts`, `qt.notices`), not to the workspace.
+* Chart colours on a light background: `neutralsOn(background)` gives the greys, `inksOf(settings)` turns the lines and texts
+  nobody has changed dark, and `ChartPane` sets `data-light`, which swaps the tokens under it (`[data-light]` in `index.css`,
+  tested equal to `LIGHT` in `palette.ts`). Text over the chart must use tokens or `neutralsOn`, never `PALETTE.ink`.
+* Charts: `logicalToCoordinate` answers 0 for an index that is not whole. A line between two bars (`dayBreaks.ts`) is the middle of
+  the coordinates of both.
+* Dialogs lie on `z-[60]`; popovers, menus and submenus on `z-[65]`, or a colour picker opens behind the dialog that holds it.
 * Drawings: `placeDrawing` turns a drawing into shapes; the painter and `hitTest` use the same shapes. A new tool needs a
   kind, label, point count and rail icon plus a case in `Builder.build`; `shapes.test.ts` draws and clicks every kind.
 * Drawings: a style or option the user picks for one kind becomes the default of the next one of that kind
@@ -557,6 +573,10 @@ y-indexeddb 9.0, pycrdt 0.14 (server), vite-plugin-pwa 2.0 + workbox 7.4, CodeMi
   `OrderLayer` the lines and tags, placed on every paint outside React. While a line is dragged or its request is under way the
   tag shows the asked price (`data-busy`), then what the OMS answered. Chart symbols become execution symbols in
   `executionSymbol` (`BTCUSDT@binance` → `BTC-USDT`, `BTC@hyperliquid` → `BTC-PERP`). Orders on a venue that is not simulated ask first.
+* OMS: `POST /v1/brackets/{id}/reverse` (`reverse.py`) flattens first and opens the other way only once the old bracket has ended; 409
+  means it is still closing and nothing else was sent. `position` of a bracket is its size and never negative: the side is
+  `order.side`. `GET /v1/accounts/{id}/fills` reads the fills the arrows and the fill sound come from; the page asks for them
+  again from 15 minutes back, because a venue may report one late, and rings only for ids it has not seen.
 * OMS: a paper venue with `live = true` (what `start.sh --paper-live` gives) fills at live Binance and Hyperliquid prices;
   it connects only for markets with an order or a position. Without it nothing fills until someone posts a book. Its state
   file is `<database directory>/<venue>.state.json` unless `state` says otherwise.
@@ -570,6 +590,8 @@ y-indexeddb 9.0, pycrdt 0.14 (server), vite-plugin-pwa 2.0 + workbox 7.4, CodeMi
 * Replay: opening the panel lets the next click on the chart pick the start (`useReplay().picking`, `onReplayPick` on
   `ChartPane`); the clicked bar stays as the last one shown. A drag still scrolls, so a click is a press without a move.
   E2E specs that click a chart with the replay panel open must press Escape or start the replay first.
+* E2E: an init script (`page.addInitScript`) runs before `document.documentElement` exists; an error there skips the rest of it
+  silently. Keep what it records on `window`.
 * E2E: Playwright reuses whatever answers on port 4173, also a server of another checkout: compare two versions only after
   checking the bundle name each one serves. Vite refuses a second `preview` of the same project on any port, which stops
   `start.sh --self-test` while one runs.

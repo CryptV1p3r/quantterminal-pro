@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { inkOn, PALETTE } from '../ui/palette.ts';
-import { countdownText, widened } from './scaleLabels.ts';
+import { countdownText, labelBelow, widened } from './scaleLabels.ts';
 
 describe('labels on the price scale', () => {
   it('counts down to the close of the bar', () => {
@@ -21,6 +21,12 @@ describe('labels on the price scale', () => {
     expect(widened('1:04:09', '1.23', measure)).toBe('1:04:09');
     // No canvas to measure with.
     expect(widened('0:43', '27,436.00', () => 0)).toBe('0:43');
+  });
+
+  it('puts the countdown right under the price in every type size', () => {
+    expect(labelBelow(12)).toBe(19);
+    expect(labelBelow(20)).toBeGreaterThan(labelBelow(12));
+    expect(labelBelow(9)).toBeLessThan(labelBelow(12));
   });
 
   it('writes on a colour in what reads better', () => {

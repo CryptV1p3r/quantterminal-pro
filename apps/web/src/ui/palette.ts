@@ -38,6 +38,24 @@ export function inkOn(hex: string): string {
   return 0.199 * ((n >> 16) & 255) + 0.687 * ((n >> 8) & 255) + 0.114 * (n & 255) > 160 ? '#000000' : '#ffffff';
 }
 
+/** The neutral colours of a chart with a light background; the coloured ones stay as they are. */
+export const LIGHT = {
+  canvas: '#ffffff',
+  panel: '#ffffff',
+  raised: '#ececec',
+  hover: '#dedede',
+  line: '#dcdcdc',
+  edge: '#c8c8c8',
+  ink: '#1a1a1a',
+  muted: '#5c5c5c',
+  faint: '#808080',
+} as const;
+
+export const isLight = (background: string): boolean => inkOn(background) === '#000000';
+
+/** The neutral colours that can be read on `background`. */
+export const neutralsOn = (background: string): Record<keyof typeof LIGHT, string> => (isLight(background) ? LIGHT : PALETTE);
+
 /** Type for canvas text, the same families as the interface. */
 export const CANVAS_SANS = '"IBM Plex Sans", ui-sans-serif, system-ui, sans-serif';
 export const CANVAS_MONO = '"IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace';

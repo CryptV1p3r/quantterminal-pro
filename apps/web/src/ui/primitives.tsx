@@ -57,7 +57,7 @@ export function PopoverContent({ className, align = 'start', sideOffset = 6, ...
         align={align}
         sideOffset={sideOffset}
         collisionPadding={8}
-        className={cn(SURFACE, 'z-50 p-1 outline-none data-[state=open]:animate-pop-in data-[state=closed]:hidden', className)}
+        className={cn(SURFACE, 'z-[65] p-1 outline-none data-[state=open]:animate-pop-in data-[state=closed]:hidden', className)}
         {...props}
       />
     </PopoverPrimitive.Portal>
@@ -146,7 +146,7 @@ export function MenuContent({ className, sideOffset = 6, align = 'start', ...pro
         collisionPadding={8}
         className={cn(
           SURFACE,
-          'z-50 max-h-(--radix-dropdown-menu-content-available-height) min-w-40 overflow-y-auto p-1 data-[state=open]:animate-pop-in',
+          'z-[65] max-h-(--radix-dropdown-menu-content-available-height) min-w-40 overflow-y-auto p-1 data-[state=open]:animate-pop-in',
           className,
         )}
         {...props}
@@ -204,7 +204,7 @@ export function MenuSubTrigger({ className, children, ...props }: ComponentProps
 export function MenuSubContent({ className, ...props }: ComponentProps<typeof MenuPrimitive.SubContent>) {
   return (
     <MenuPrimitive.Portal>
-      <MenuPrimitive.SubContent className={cn(SURFACE, 'z-50 min-w-40 p-1 data-[state=open]:animate-pop-in', className)} {...props} />
+      <MenuPrimitive.SubContent className={cn(SURFACE, 'z-[65] min-w-40 p-1 data-[state=open]:animate-pop-in', className)} {...props} />
     </MenuPrimitive.Portal>
   );
 }

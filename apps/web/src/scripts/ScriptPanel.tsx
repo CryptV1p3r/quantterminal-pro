@@ -3,6 +3,7 @@ import type { NormalizedBar } from '@quantterminal/sdk';
 import { ChevronDown, CircleAlert, CircleCheck, Copy, Download, Ellipsis, FileUp, LoaderCircle, Plus, SquareCode, Trash2, TriangleAlert, Undo2 } from 'lucide-react';
 import { Suspense, lazy, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
+import type { DateStyle } from '../chart/dateStyle.ts';
 import { axisTimeLabel } from '../chart/timeFormat.ts';
 import { downloadFile } from '../data/download.ts';
 import type { ChartIndicator } from '../indicators/instance.ts';
@@ -26,6 +27,7 @@ interface ScriptPanelProps {
   /** Bars of the active chart, none while it is empty. */
   bars: readonly NormalizedBar[];
   timeZone: string;
+  dates: DateStyle;
   onAdd: (id: string) => void;
   /** Deletes a script and takes it off every chart. */
   onDelete: (id: string) => void;
@@ -115,7 +117,7 @@ function ScriptList({ book, onOpen, onFile }: ScriptPanelProps & { onFile: () =>
 
 const ICON_BUTTON = 'grid size-8 shrink-0 place-items-center rounded-lg text-ink-muted hover:bg-panel-hover hover:text-ink data-[state=open]:bg-panel-hover';
 
-function OpenScript({ book, script, onOpen, onChart, bars, timeZone, onAdd, onDelete, notice, onFile }: ScriptPanelProps & { script: UserScript; onFile: () => void }) {
+function OpenScript({ book, script, onOpen, onChart, bars, timeZone, dates, onAdd, onDelete, notice, onFile }: ScriptPanelProps & { script: UserScript; onFile: () => void }) {
   const [text, setText] = useState(() => book.draft(script.id) ?? script.source);
   const [deleting, setDeleting] = useState(false);
   const [jump, setJump] = useState<Jump | null>(null);
@@ -256,7 +258,7 @@ function OpenScript({ book, script, onOpen, onChart, bars, timeZone, onAdd, onDe
           <ScriptEditor value={text} onChange={change} onApply={apply} jump={jump} />
         </Suspense>
       </div>
-      <Findings text={calm} diagnostics={info.diagnostics} chart={edited ? null : chart} bars={bars} timeZone={timeZone} onJump={(line, column) => setJump((j) => ({ seq: (j?.seq ?? 0) + 1, at: placeOf(calm, line, column) }))} />
+      <Findings text={calm} diagnostics={info.diagnostics} chart={edited ? null : chart} bars={bars} timeZone={timeZone} dates={dates} onJump={(line, column) => setJump((j) => ({ seq: (j?.seq ?? 0) + 1, at: placeOf(calm, line, column) }))} />
       {deleting && (
         <Dialog open onOpenChange={setDeleting}>
           <DialogContent title={`Delete ${script.name}?`} data-testid="script-delete-dialog" className="w-[min(400px,calc(100vw-2rem))]">
@@ -311,11 +313,12 @@ interface FindingsProps {
   chart: ChartIndicator | null;
   bars: readonly NormalizedBar[];
   timeZone: string;
+  dates: DateStyle;
   onJump: (line: number, column: number) => void;
 }
 
 /** The line under the code: what is wrong with it, and how its run on the chart went. */
-function Findings({ diagnostics, chart, bars, timeZone, onJump }: FindingsProps) {
+function Findings({ diagnostics, chart, bars, timeZone, dates, onJump }: FindingsProps) {
   const [open, setOpen] = useState<'problems' | 'messages' | null>(null);
   const script = chart?.script;
   const run = script?.result?.run ?? null;
@@ -345,7 +348,7 @@ function Findings({ diagnostics, chart, bars, timeZone, onJump }: FindingsProps)
         <ul className="max-h-44 overflow-y-auto py-1 font-mono text-[12.5px]">
           {messages.slice(-MOST_MESSAGES).toReversed().map((m, i) => (
             <li key={i} data-testid="script-message" data-level={m.level} className="flex items-baseline gap-3 px-3 py-0.5">
-              <span className="tnum shrink-0 text-ink-faint">{timeOf(bars[(script?.shift ?? 0) + m.bar], timeZone)}</span>
+              <span className="tnum shrink-0 text-ink-faint">{timeOf(bars[(script?.shift ?? 0) + m.bar], timeZone, dates)}</span>
               <span className={cn('min-w-0 flex-1 break-words whitespace-pre-wrap', m.level === 'error' ? 'text-down' : m.level === 'warning' ? 'text-warn' : 'text-ink-muted')}>{m.text}</span>
             </li>
           ))}
@@ -381,4 +384,4 @@ function Findings({ diagnostics, chart, bars, timeZone, onJump }: FindingsProps)
   );
 }
 
-const timeOf = (bar: NormalizedBar | undefined, timeZone: string): string => (bar === undefined ? '' : axisTimeLabel(bar.ts_open, timeZone));
+const timeOf = (bar: NormalizedBar | undefined, timeZone: string, dates: DateStyle): string => (bar === undefined ? '' : axisTimeLabel(bar.ts_open, timeZone, dates));

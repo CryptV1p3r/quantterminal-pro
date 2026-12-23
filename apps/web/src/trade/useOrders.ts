@@ -2,14 +2,14 @@
  * The brackets and positions of one OMS account, shared by the trade ticket and the charts: the
  * OMS sends every change over its stream, and the lists are read again now and then in case one
  * was missed. Moving or closing a line shows at once and goes back if the OMS refuses; anything
- * that reaches a real account, and closing a position, is asked about first.
+ * that reaches a real account, and closing a position or turning it around, is asked about first.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { OmsSession } from '../oms/session.tsx';
 import { OmsError, omsBase, omsRequest } from '../screener/omsAlerts.ts';
-import { linesOf, moveProblem, moveRequest, newsOf, qtyText, withBracket, type BracketRow, type OrderLine } from './orders.ts';
+import { linesOf, moveProblem, moveRequest, newsOf, placedText, qtyText, withBracket, withFills, type BracketRow, type FillRow, type OrderLine } from './orders.ts';
 
 /** `PortfolioPosition` as the OMS returns it. */
 export interface PositionRow {
@@ -39,6 +39,8 @@ export interface Orders {
   ready: boolean;
   brackets: readonly BracketRow[];
   positions: readonly PositionRow[];
+  /** What the account traded, newest first. */
+  fills: readonly FillRow[];
   /** Every line of the brackets, where the user just put it when that is still under way. */
   lines: readonly OrderLine[];
   /** Lines whose change the OMS has not answered yet. */
@@ -49,6 +51,8 @@ export interface Orders {
   move: (line: OrderLine, price: number, last: number | null) => void;
   /** Takes a waiting entry back, or closes the position. */
   close: (line: OrderLine) => void;
+  /** Closes the position and opens the same quantity the other way. */
+  reverse: (line: OrderLine) => void;
   question: OrderQuestion | null;
   answer: (yes: boolean) => void;
 }
@@ -59,6 +63,9 @@ const POLL_MS = { open: 15_000, closed: 3_000 };
 /** Prices of the market arrive many times a second: the page takes them in groups. */
 const GATHER_MS = 200;
 const RETRY_MS = { first: 1_000, most: 30_000 };
+const MOST_FILLS = 1_000;
+/** A venue may report a fill this long after it happened. */
+const LATE_FILL_MS = 15 * 60_000;
 const NONE: ReadonlySet<string> = new Set();
 
 const storedAccount = (): string => {
@@ -71,11 +78,13 @@ const storedAccount = (): string => {
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 const isBracket = (value: unknown): value is BracketRow => typeof value === 'object' && value !== null && typeof (value as BracketRow).order?.order_id === 'string' && Array.isArray((value as BracketRow).order.take_profit_legs);
 
-export function useOrders(session: OmsSession, notice: (text: string) => void): Orders {
+/** `onFill` hears that something was bought or sold since the last look. */
+export function useOrders(session: OmsSession, notice: (text: string) => void, onFill: () => void): Orders {
   const { connection: oms, status, venues } = session;
   const [account, setAccountState] = useState(storedAccount);
   const [brackets, setBrackets] = useState<readonly BracketRow[]>([]);
   const [positions, setPositions] = useState<readonly PositionRow[]>([]);
+  const [fills, setFills] = useState<readonly FillRow[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [streaming, setStreaming] = useState(false);
   /** Where lines were dragged to, until the OMS has answered. */
@@ -85,7 +94,11 @@ export function useOrders(session: OmsSession, notice: (text: string) => void): 
   const ready = oms.token !== '' && status !== 'signed-out';
   const say = useRef(notice);
   say.current = notice;
+  const filled = useRef(onFill);
+  filled.current = onFill;
   const known = useRef<readonly BracketRow[]>([]);
+  /** The fills read so far, `null` before the first answer; a new object for each account. */
+  const traded = useRef<{ fills: readonly FillRow[] | null }>({ fills: null });
 
   const setAccount = useCallback((next: string) => {
     setAccountState(next);
@@ -112,10 +125,24 @@ export function useOrders(session: OmsSession, notice: (text: string) => void): 
     [show],
   );
 
+  const readFills = useCallback(async () => {
+    const mine = traded.current;
+    const since = mine.fills?.[0] === undefined ? '' : `&since=${mine.fills[0].ts - LATE_FILL_MS}`;
+    // An OMS from before there was such a list has none: the chart goes without arrows.
+    const sent = await omsRequest<FillRow[]>(oms, 'GET', `/v1/accounts/${encodeURIComponent(account)}/fills?limit=${MOST_FILLS}${since}`).catch(() => null);
+    if (sent === null || traded.current !== mine) return;
+    const [before, after] = [mine.fills, withFills(mine.fills ?? [], sent)];
+    mine.fills = after;
+    if (after === before) return;
+    setFills(after);
+    if (before !== null) filled.current();
+  }, [oms, account]);
+
   const reading = useRef(0);
   const refresh = useCallback(async () => {
     if (!ready) return;
     const id = ++reading.current;
+    void readFills();
     try {
       const own = encodeURIComponent(account);
       const [rows, held] = await Promise.all([
@@ -138,12 +165,14 @@ export function useOrders(session: OmsSession, notice: (text: string) => void): 
     } catch (e) {
       if (id === reading.current) setError(message(e));
     }
-  }, [oms, account, ready, take, show]);
+  }, [oms, account, ready, take, show, readFills]);
 
   // Another account or OMS starts empty, and without news of brackets it had before.
   useEffect(() => {
     show([]);
     setPositions([]);
+    traded.current = { fills: null };
+    setFills([]);
     setError(null);
     setMoved(new Map());
     setClosing(NONE);
@@ -261,30 +290,56 @@ export function useOrders(session: OmsSession, notice: (text: string) => void): 
     });
   };
 
+  /** Sends something about a line, which is marked as busy until the answer is there. */
+  const send = async (line: OrderLine, work: () => Promise<void>) => {
+    setClosing((old) => new Set(old).add(line.id));
+    try {
+      await work();
+    } catch (e) {
+      say.current(message(e));
+    }
+    setClosing((old) => {
+      const next = new Set(old);
+      next.delete(line.id);
+      return next;
+    });
+  };
+  const pathOf = (line: OrderLine, what: string) => `/v1/brackets/${encodeURIComponent(line.bracket)}/${what}`;
+
   const close = (line: OrderLine) => {
     const what = line.closes;
     if (what === null) return;
-    const run = async () => {
-      setClosing((old) => new Set(old).add(line.id));
-      try {
-        take(await omsRequest<BracketRow>(oms, 'POST', `/v1/brackets/${encodeURIComponent(line.bracket)}/${what}`));
-      } catch (e) {
-        say.current(e instanceof OmsError ? e.message : message(e));
-      }
-      setClosing((old) => {
-        const next = new Set(old);
-        next.delete(line.id);
-        return next;
-      });
-    };
+    const run = () => void send(line, async () => take(await omsRequest<BracketRow>(oms, 'POST', pathOf(line, what))));
     const where = real(line) ? `, on ${line.venue}, a real account` : '';
-    if (what === 'cancel' && where === '') return void run();
+    if (what === 'cancel' && where === '') return run();
     setAsked({
       question:
         what === 'cancel'
           ? { title: 'Cancel the order?', text: `${line.name} ${qtyText(line.qty)} ${line.symbol} is taken back${where}.`, action: 'Cancel the order', ends: true }
           : { title: 'Close the position?', text: `${line.name} ${qtyText(line.qty)} ${line.symbol} is ${line.side === 'BUY' ? 'sold' : 'bought back'} at the market${where}. Its stop and targets go with it.`, action: 'Close position', ends: true },
-      run: () => void run(),
+      run,
+      drop: () => undefined,
+    });
+  };
+
+  const reverse = (line: OrderLine) => {
+    if (line.part !== 'position') return;
+    const long = line.side === 'BUY';
+    const run = () =>
+      void send(line, async () => {
+        const { closed, opened } = await omsRequest<{ closed: BracketRow; opened: BracketRow }>(oms, 'POST', pathOf(line, 'reverse'));
+        take(closed);
+        take(opened);
+        say.current(placedText(opened));
+      });
+    setAsked({
+      question: {
+        title: 'Turn the position around?',
+        text: `${line.name} ${qtyText(line.qty)} ${line.symbol} is closed at the market${real(line) ? ` on ${line.venue}, a real account,` : ''} and a ${long ? 'short' : 'long'} of the same size opened. The new position gets a stop and targets at the same distances.`,
+        action: 'Turn it around',
+        ends: true,
+      },
+      run,
       drop: () => undefined,
     });
   };
@@ -296,5 +351,5 @@ export function useOrders(session: OmsSession, notice: (text: string) => void): 
     else asked.drop();
   };
 
-  return { account, setAccount, ready, brackets, positions, lines, busy, error, refresh, move, close, question: asked?.question ?? null, answer };
+  return { account, setAccount, ready, brackets, positions, fills, lines, busy, error, refresh, move, close, reverse, question: asked?.question ?? null, answer };
 }

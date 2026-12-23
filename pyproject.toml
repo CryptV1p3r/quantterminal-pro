@@ -19,7 +19,11 @@ target-version = "py312"
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PT", "N"]
 
+[tool.pytest.ini_options]
+pythonpath = ["scripts"]
+
 [tool.mypy]
+mypy_path = ["scripts"]
 strict = true
 python_version = "3.12"
 plugins = ["pydantic.mypy"]
@@ -28,6 +32,8 @@ files = [
     "packages/sdk-python/tests",
     "services/oms-engine/src",
     "services/oms-engine/tests",
+    "scripts/check_secrets.py",
+    "scripts/tests",
 ]
 
 [[tool.mypy.overrides]]

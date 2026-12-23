@@ -33,9 +33,27 @@ __pycache__/
 # Chart-to-backtest run directories (data snapshots, scripts, certificates)
 quantterminal-runs/
 
-# Secrets and editor state
+# Keys, tokens and account state (scripts/check_secrets.py refuses the same names)
 .env
 .env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.token
+id_rsa
+id_dsa
+id_ecdsa
+id_ed25519
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.sqlite3-*
+*.state.json
+
+# Editor state
 .claude/settings.local.json
 .DS_Store
 .idea/

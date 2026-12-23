@@ -1,6 +1,7 @@
 /** Pickers for colours, line widths and line styles, shared by the drawing, indicator and chart settings. */
 
-import { useState } from 'react';
+import { Check } from 'lucide-react';
+import { useId, useState } from 'react';
 
 import { cn } from './cn.ts';
 import { SWATCHES } from './palette.ts';
@@ -31,13 +32,15 @@ interface ColorFieldProps {
   value: string;
   onChange: (color: string) => void;
   /** Opacity of the area, 0 to 1, when there is one to set. */
-  opacity?: { value: number; max: number; onChange: (value: number) => void } | undefined;
+  opacity?: { value: number; max: number; onChange: (value: number) => void; label?: string } | undefined;
+  /** What the colour follows as long as none is chosen. */
+  auto?: { label: string; on: boolean; onPick: () => void } | undefined;
   disabled?: boolean;
   testId?: string;
 }
 
 /** A colour as a square that opens the swatches, a hex field and, for filled things, the opacity. */
-export function ColorField({ label, value, onChange, opacity, disabled = false, testId }: ColorFieldProps) {
+export function ColorField({ label, value, onChange, opacity, auto, disabled = false, testId }: ColorFieldProps) {
   const [text, setText] = useState<string | null>(null);
   const commit = (raw: string) => {
     if (HEX.test(raw)) onChange((raw.startsWith('#') ? raw : `#${raw}`).toLowerCase());
@@ -66,6 +69,12 @@ export function ColorField({ label, value, onChange, opacity, disabled = false, 
             />
           ))}
         </div>
+        {auto !== undefined && (
+          <button type="button" data-testid="color-auto" aria-pressed={auto.on} className="mt-2 flex h-7 w-full items-center justify-between rounded-md bg-panel-hover px-2 text-[13px] text-ink-muted hover:text-ink aria-pressed:text-ink" onClick={auto.onPick}>
+            {auto.label}
+            {auto.on && <Check className="size-3.5" />}
+          </button>
+        )}
         <label className="mt-2.5 flex items-center gap-2 text-[13px] text-ink-muted">
           Hex
           <input
@@ -83,10 +92,10 @@ export function ColorField({ label, value, onChange, opacity, disabled = false, 
         </label>
         {opacity !== undefined && (
           <label className="mt-2 flex items-center gap-2 text-[13px] text-ink-muted">
-            Fill
+            {opacity.label ?? 'Fill'}
             <input
               type="range"
-              aria-label={`${label}, fill opacity`}
+              aria-label={`${label}, ${opacity.label === undefined ? 'fill opacity' : 'opacity'}`}
               min={0}
               max={opacity.max}
               step={0.02}
@@ -104,7 +113,8 @@ export function ColorField({ label, value, onChange, opacity, disabled = false, 
 
 interface LineFieldProps {
   label: string;
-  width: LineWidth;
+  /** Left out where only the style can be chosen. */
+  width?: LineWidth;
   dash: LineDash;
   onChange: (change: { width?: LineWidth; dash?: LineDash }) => void;
   disabled?: boolean;
@@ -118,17 +128,19 @@ export function LineField({ label, width, dash, onChange, disabled = false, test
     <Popover>
       <PopoverTrigger asChild>
         <button type="button" data-testid={testId} data-width={width} data-dash={dash} aria-label={label} title={label} disabled={disabled} className={cn(TRIGGER, 'w-9 text-ink disabled:opacity-40')}>
-          <LineSample width={width} dash={dash} />
+          <LineSample width={width ?? 1} dash={dash} />
         </button>
       </PopoverTrigger>
-      <PopoverContent className="grid w-[176px] grid-cols-2 gap-x-2 gap-y-1 p-2" onPointerDown={(e) => e.stopPropagation()}>
-        <div className="grid content-start gap-1">
-          {WIDTHS.map((w) => (
-            <button key={w} type="button" data-testid={`line-width-${w}`} aria-label={`${w} px`} aria-pressed={w === width} className={option} onClick={() => onChange({ width: w })}>
-              <LineSample width={w} dash="solid" />
-            </button>
-          ))}
-        </div>
+      <PopoverContent className={cn('grid gap-x-2 gap-y-1 p-2', width === undefined ? 'w-[96px]' : 'w-[176px] grid-cols-2')} onPointerDown={(e) => e.stopPropagation()}>
+        {width !== undefined && (
+          <div className="grid content-start gap-1">
+            {WIDTHS.map((w) => (
+              <button key={w} type="button" data-testid={`line-width-${w}`} aria-label={`${w} px`} aria-pressed={w === width} className={option} onClick={() => onChange({ width: w })}>
+                <LineSample width={w} dash="solid" />
+              </button>
+            ))}
+          </div>
+        )}
         <div className="grid content-start gap-1">
           {DASHES.map((d) => (
             <button key={d} type="button" data-testid={`line-dash-${d}`} aria-label={DASH_LABELS[d]} aria-pressed={d === dash} className={option} onClick={() => onChange({ dash: d })}>
@@ -144,15 +156,52 @@ export function LineField({ label, width, dash, onChange, disabled = false, test
 /** A switch with its label on the left, for settings lists. */
 export function SwitchRow({ label, on, onChange, testId, hint }: { label: string; on: boolean; onChange: (on: boolean) => void; testId?: string; hint?: string }) {
   return (
-    <button type="button" role="switch" aria-checked={on} data-testid={testId} className="group flex min-h-9 w-full items-center gap-3 rounded-md px-2 text-left text-[14px] hover:bg-panel-hover" onClick={() => onChange(!on)}>
+    <button type="button" role="switch" aria-checked={on} data-testid={testId} className="group flex min-h-9 w-full items-center gap-3 rounded-md px-2 py-1 text-left text-[14px] hover:bg-panel-hover" onClick={() => onChange(!on)}>
       <span className="min-w-0 flex-1">
         {label}
         {hint !== undefined && <span className="block text-[13px] text-ink-faint">{hint}</span>}
       </span>
-      <span className="relative h-4.5 w-8 shrink-0 rounded-full bg-edge-strong transition-colors group-aria-checked:bg-ink" aria-hidden="true">
-        <span className="absolute top-0.5 left-0.5 size-3.5 rounded-full bg-ink-muted transition-transform group-aria-checked:translate-x-3.5 group-aria-checked:bg-canvas" />
-      </span>
+      <Knob />
     </button>
+  );
+}
+
+const Knob = () => (
+  <span className="relative h-4.5 w-8 shrink-0 rounded-full bg-edge-strong transition-colors group-aria-checked:bg-ink" aria-hidden="true">
+    <span className="absolute top-0.5 left-0.5 size-3.5 rounded-full bg-ink-muted transition-transform group-aria-checked:translate-x-3.5 group-aria-checked:bg-canvas" />
+  </span>
+);
+
+/** A switch with the colours or lines of what it shows beside it. */
+export function SwitchField({ label, on, onChange, testId, hint, children }: { label: string; on: boolean; onChange: (on: boolean) => void; testId?: string; hint?: string; children: React.ReactNode }) {
+  const id = useId();
+  return (
+    <div className="flex min-h-9 items-center gap-1.5 rounded-md px-2 text-[14px] hover:bg-panel-hover phone:py-0.5">
+      <label htmlFor={id} className="min-w-0 flex-1 cursor-pointer py-1.5">
+        {label}
+        {hint !== undefined && <span className="block text-[13px] text-ink-faint">{hint}</span>}
+      </label>
+      {children}
+      <button id={id} type="button" role="switch" aria-checked={on} data-testid={testId} className="group grid h-7 shrink-0 place-items-center pl-1.5" onClick={() => onChange(!on)}>
+        <Knob />
+      </button>
+    </div>
+  );
+}
+
+/** A row with a choice from a short list. */
+export function SelectRow<T extends string>({ label, value, options, onChange, testId, hint, children }: { label: string; value: T; options: readonly (readonly [T, string])[]; onChange: (value: T) => void; testId?: string; hint?: string; children?: React.ReactNode }) {
+  return (
+    <FieldRow label={label} {...(hint === undefined ? {} : { hint })}>
+      {children}
+      <select aria-label={label} data-testid={testId} className={cn(FIELD, 'min-w-36')} value={value} onChange={(e) => onChange(e.target.value as T)}>
+        {options.map(([id, text]) => (
+          <option key={id} value={id}>
+            {text}
+          </option>
+        ))}
+      </select>
+    </FieldRow>
   );
 }
 

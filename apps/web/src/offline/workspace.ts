@@ -6,6 +6,7 @@
  *   pane and instrument), so drawings survive reloads and merge across devices;
  * * `alerts`: the browser's screener alerts (definitions only), merged the same way;
  * * `layouts`: named chart layouts;
+ * * `templates`: looks of the charts saved under a name;
  * * `scripts`: the user's own indicators (their code);
  * * `orders`: paper brackets queued while offline (id → `POST /v1/brackets` body plus
  *   `queued_at`), and `results`, written by the OMS once it has placed (or refused, or expired)
@@ -92,6 +93,7 @@ export class OfflineWorkspace {
   readonly drawings: Y.Map<unknown>;
   readonly alerts: Y.Map<unknown>;
   readonly layouts: Y.Map<unknown>;
+  readonly templates: Y.Map<unknown>;
   readonly scripts: Y.Map<unknown>;
   private readonly orderMap: Y.Map<unknown>;
   private readonly resultMap: Y.Map<unknown>;
@@ -109,6 +111,7 @@ export class OfflineWorkspace {
     this.drawings = this.doc.getMap('drawings');
     this.alerts = this.doc.getMap('alerts');
     this.layouts = this.doc.getMap('layouts');
+    this.templates = this.doc.getMap('templates');
     this.scripts = this.doc.getMap('scripts');
     this.orderMap = this.doc.getMap('orders');
     this.resultMap = this.doc.getMap('results');

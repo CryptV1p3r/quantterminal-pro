@@ -46,12 +46,14 @@ import type { DrawingPrefs } from '../workspace/state.ts';
 import { ChartLegend, type LegendAction, type LegendHandle, type LegendInfo, type LegendRow } from './ChartLegend.tsx';
 import { DrawingQuickBar } from './DrawingQuickBar.tsx';
 import type { ChartHandle, PaneMenu } from './handle.ts';
-import { DisplaySeries, barStyle, candleColors, usesCandles } from './mainSeries.ts';
+import type { DateStyle } from './dateStyle.ts';
+import { DayBreakLayer, DayStarts, DAY_MS } from './dayBreaks.ts';
+import { DisplaySeries, SERIES_KEYS, barStyle, candleColors, candlePaint, usesCandles } from './mainSeries.ts';
 import { OrderLayer, type OrderLayerHandle } from './OrderLayer.tsx';
 import { offsetAfterResize } from './resize.ts';
-import { SCALE_FONT_PX, ScaleLabels, countdownText } from './scaleLabels.ts';
+import { ScaleLabels, countdownText } from './scaleLabels.ts';
 import { TouchAim, type AimTarget, type Aimed } from './TouchAim.tsx';
-import { DEFAULT_CHART_SETTINGS, type ChartSettings } from './settings.ts';
+import { DEFAULT_CHART_SETTINGS, inksOf, type ChartSettings } from './settings.ts';
 import { axisTimeLabel, zonedFormatters } from './timeFormat.ts';
 import { NORMAL_SCALE, isPriceDriven, type ChartType, type PriceScale, type ScaleMode } from './types.ts';
 import { CollabLayer, EMPTY_COLLAB_SCENE, type CollabScene } from '../collab/primitive.ts';
@@ -67,16 +69,16 @@ import { SessionLayer } from '../sessions/primitive.ts';
 import type { LiveTap } from '../live/store.ts';
 import type { OrderLine } from '../trade/orders.ts';
 import { indexAtOrBefore, type SyncHub } from '../workspace/sync.ts';
-import { priceDecimals, toCandles, toChartTime, toVolume } from './adapters.ts';
+import { hasRisen, priceDecimals, toCandles, toChartTime, toVolume } from './adapters.ts';
 import { groupedPriceFormat, priceFormatter } from './priceFormat.ts';
 import { cn } from '../ui/cn.ts';
-import { alpha, CANVAS_SANS, PALETTE, SERIES_COLORS } from '../ui/palette.ts';
+import { formatPercent } from '../ui/format.ts';
+import { alpha, CANVAS_SANS, isLight, neutralsOn, PALETTE, SERIES_COLORS } from '../ui/palette.ts';
+import type { LineDash } from '../ui/style.tsx';
 
 const COLORS = {
   text: PALETTE.muted,
-  grid: PALETTE.grid,
   edge: PALETTE.line,
-  crosshair: PALETTE.faint,
   crosshairLabel: PALETTE.edge,
   live: PALETTE.ink,
 } as const;
@@ -87,6 +89,8 @@ const SCALE_MODES: Record<ScaleMode, PriceScaleMode> = {
   percent: PriceScaleMode.Percentage,
   indexed: PriceScaleMode.IndexedTo100,
 };
+
+const DASH_STYLES: Record<LineDash, LineStyle> = { solid: LineStyle.Solid, dashed: LineStyle.Dashed, dotted: LineStyle.Dotted };
 
 const NO_PREFS: DrawingPrefs = { keep: false, magnet: false, locked: false, hidden: false };
 
@@ -103,6 +107,8 @@ export interface RangeRequest {
   toMs: number | null;
 }
 
+/** How often the lines at the bid and the ask follow the book. */
+const QUOTE_MS = 250;
 /** How long the live price line stays green or red after a trade moves it. */
 const FLASH_MS = 300;
 /** Scrolling to within this many bars of the first one asks for older bars. */
@@ -158,11 +164,16 @@ interface ChartPaneProps {
   orders?: readonly OrderLine[];
   /** Lines of `orders` with a change under way. */
   ordersBusy?: ReadonlySet<string>;
+  /** The best bid and ask of the market while it streams, for the lines at both. */
+  best?: (() => { bid: number | null; ask: number | null }) | null;
+  /** The price a day ago, which the change beside the newest price is counted from. */
+  dayReference?: number | null;
   /** The market's newest price, which a chart of Heikin Ashi bars or bricks does not show. */
   marketPrice?: number | null;
   /** An order was dragged to `price` with the market at `last`. */
   onOrderMove?: (line: OrderLine, price: number, last: number | null) => void;
   onOrderClose?: (line: OrderLine) => void;
+  onOrderReverse?: (line: OrderLine) => void;
   drawings?: readonly Drawing[];
   /** Session shading, session profiles and initial balance ranges. */
   sessionScene?: SessionScene;
@@ -237,6 +248,7 @@ interface ChartHandles {
   collab: CollabLayer;
   indicators: IndicatorLayer;
   labels: ScaleLabels;
+  dayBreaks: DayBreakLayer;
   watermark: ITextWatermarkPluginApi<Time>;
 }
 
@@ -328,7 +340,13 @@ function drawLine(line: ISeriesApi<'Line'>, drawn: DrawnLine | undefined, series
   return { series, times };
 }
 
-const volumeColors = ({ upColor, downColor }: ChartSettings) => ({ up: alpha(upColor, 0.22), down: alpha(downColor, 0.22) });
+const volumeColors = ({ upColor, downColor, colorBy }: ChartSettings) => ({ up: alpha(upColor, 0.22), down: alpha(downColor, 0.22), by: colorBy });
+
+/** What the colours of single bars depend on: once it changes, all of them are drawn again. */
+const paintOf = (look: ChartSettings, type: ChartType): string => JSON.stringify([look.colorBy === 'previous' && usesCandles(type) ? SERIES_KEYS.map((key) => look[key]) : null, volumeColors(look)]);
+
+/** Candles take their colours from the bar before only as long as they are drawn: unseen ones stay unseen. */
+const candlePainter = (look: ChartSettings, type: ChartType) => (look.colorBy === 'previous' && usesCandles(type) ? (bar: NormalizedBar, before: NormalizedBar | undefined) => candlePaint(look, hasRisen(bar, before, 'previous')) : null);
 
 /** The Rust core's volume profile of `bars`, for the fixed range drawing. */
 const profileOf: ShapeWorld['profile'] = (bars, rows, area) =>
@@ -359,9 +377,12 @@ export function ChartPane({
   onAlertMove,
   orders = NO_ORDERS,
   ordersBusy = NONE_BUSY,
+  best = null,
+  dayReference = null,
   marketPrice = null,
   onOrderMove,
   onOrderClose,
+  onOrderReverse,
   drawings = NO_DRAWINGS,
   sessionScene = EMPTY_SCENE,
   overlayLines = NO_LINES,
@@ -421,6 +442,10 @@ export function ChartPane({
   /** `ts_open` of the newest candle the series holds (React data or live ticks). */
   const lastTimeRef = useRef<number | null>(null);
   const livePriceRef = useRef<IPriceLine | null>(null);
+  /** The colours the candles and the volume on the chart were given. */
+  const paintedRef = useRef('');
+  const dayStartsRef = useRef<DayStarts>(null);
+  dayStartsRef.current ??= new DayStarts();
   const plusRef = useRef<HTMLButtonElement>(null);
   /** The replay start under the pointer: its layer, the pointer's x, and where the button went down. */
   const cutRef = useRef<HTMLDivElement>(null);
@@ -454,14 +479,15 @@ export function ChartPane({
   const decimals = settings.decimals ?? ownDecimals;
   /** Formats of every indicator value, in the order the legend shows them. */
   const formats = useMemo(() => indicators.map((i) => valueFormatter(i, decimals)), [indicators, decimals]);
+  const dateStyle = useMemo((): DateStyle => ({ dateFormat: settings.dateFormat, weekday: settings.weekday, hours12: settings.hours12 }), [settings.dateFormat, settings.weekday, settings.hours12]);
   const phone = onToolCancel !== undefined;
   const liveOn = liveTap !== null && liveKey !== null && liveKey === dataKey;
 
   // Everything the event handlers read, kept current without re-subscribing them.
-  const now = { bars, times, index, instrument, paneId, hub, drawings, selectedDrawing, tool, decimals, pickMode, picksReplay: onReplayPick !== null, chartType, drawingPrefs, alerts, indicators, formats, liveOn, liveTap, liveKey, stepMs, settings, scale, timeZone, phone };
+  const now = { bars, times, index, instrument, paneId, hub, drawings, selectedDrawing, tool, decimals, pickMode, picksReplay: onReplayPick !== null, chartType, drawingPrefs, alerts, indicators, formats, liveOn, liveTap, liveKey, stepMs, settings, scale, timeZone, dateStyle, dayReference, phone };
   const live = useRef(now);
   live.current = now;
-  const handlers = { onActivate, onAlertMove, onOrderMove, onOrderClose, onDrawingCreate, onDrawingChange, onDrawingSelect, onDrawingOpen, onPick, onReplayPick, onPinSelect, onNeedOlder, onToolDone, onMenu, onAutoScale, onHover, onIndicator };
+  const handlers = { onActivate, onAlertMove, onOrderMove, onOrderClose, onOrderReverse, onDrawingCreate, onDrawingChange, onDrawingSelect, onDrawingOpen, onPick, onReplayPick, onPinSelect, onNeedOlder, onToolDone, onMenu, onAutoScale, onHover, onIndicator };
   const callbacks = useRef(handlers);
   callbacks.current = handlers;
 
@@ -469,7 +495,7 @@ export function ChartPane({
   const paintDrawings = () => {
     const handles = handlesRef.current;
     if (handles === null) return;
-    const { drawings: list, selectedDrawing: selected, index: idx, bars: shown, times: barTimes, decimals: d, drawingPrefs: prefs, timeZone: zone } = live.current;
+    const { drawings: list, selectedDrawing: selected, index: idx, bars: shown, times: barTimes, decimals: d, drawingPrefs: prefs, timeZone: zone, dateStyle: dates } = live.current;
     const dragging = draggingRef.current;
     const placing = placingRef.current;
     const hidden = prefs.hidden;
@@ -484,7 +510,7 @@ export function ChartPane({
       bars: shown,
       barTimes,
       priceDecimals: d,
-      formatTime: (time) => axisTimeLabel(time, zone),
+      formatTime: (time) => axisTimeLabel(time, zone, dates),
       profile: profileOf,
       measure: measuringRef.current?.measure ?? null,
     });
@@ -496,6 +522,28 @@ export function ChartPane({
     const last = list.at(-1) ?? null;
     const tick = on && tap !== null && key !== null ? tap.latest(key) : null;
     return tick !== null && (last === null || tick.ts_open >= last.ts_open) ? tick : last;
+  };
+
+  /** The bar ahead of `bar`, which may be newer than the ones React knows. */
+  const barBefore = (bar: NormalizedBar): NormalizedBar | undefined => {
+    const { bars: list } = live.current;
+    const last = list.at(-1);
+    return last !== undefined && last.ts_open < bar.ts_open ? last : list.at(-2);
+  };
+
+  /** The colour of the newest bar, for what stands beside its price. */
+  const newestColor = (bar: NormalizedBar): string => {
+    const { upColor, downColor, colorBy } = live.current.settings;
+    return hasRisen(bar, barBefore(bar), colorBy) ? upColor : downColor;
+  };
+
+  /** What stands before the newest price on the scale: the market's name and its change over the day. */
+  const priceTitle = (price: number | undefined): string => {
+    const { settings: look, dayReference: day, instrument: market } = live.current;
+    const parts: string[] = [];
+    if (look.nameLabel && market !== null) parts.push(market.split('@')[0] ?? market);
+    if (look.percentLabel && day !== null && day !== 0 && price !== undefined) parts.push(formatPercent((price - day) / Math.abs(day), 2, true).replace('-', '−'));
+    return parts.join('  ');
   };
 
   /** Writes the legend for the bar under the crosshair, or the newest bar. */
@@ -544,8 +592,10 @@ export function ChartPane({
     const handles = handlesRef.current;
     if (handles === null) return;
     const { chartType: type, liveOn: on, settings: look } = live.current;
-    const labels = { priceLineVisible: !on && look.priceLine, lastValueVisible: !on };
-    if (usesCandles(type)) handles.candles.applyOptions({ ...candleColors(look, type), ...labels });
+    const newest = on ? null : newestBar();
+    const labels = { priceLineVisible: !on && look.priceLine, lastValueVisible: !on, title: newest === null ? '' : priceTitle(newest.close) };
+    // A candle without a body has no colour to give its label.
+    if (usesCandles(type)) handles.candles.applyOptions({ ...candleColors(look, type), ...labels, priceLineColor: newest === null ? '' : newestColor(newest) });
     else {
       handles.candles.applyOptions({
         upColor: TRANSPARENT,
@@ -554,6 +604,7 @@ export function ChartPane({
         borderVisible: false,
         priceLineVisible: false,
         lastValueVisible: false,
+        title: '',
       });
     }
     handles.display?.api.applyOptions(labels);
@@ -563,10 +614,10 @@ export function ChartPane({
   const paintCountdown = () => {
     const handles = handlesRef.current;
     if (handles === null) return;
-    const { settings: look, stepMs: step, chartType: type } = live.current;
+    const { settings: look, stepMs: step, chartType: type, liveOn: on } = live.current;
     const bar = look.countdown && !isPriceDriven(type) ? newestBar() : null;
     const text = bar === null ? null : countdownText(bar.ts_open + step, Date.now());
-    const color = bar === null || bar.close >= bar.open ? look.upColor : look.downColor;
+    const color = bar === null ? look.upColor : ((on ? null : handles.display?.labelColor(bar.close)) ?? newestColor(bar));
     handles.labels.setScene({ countdown: bar === null || text === null ? null : { price: bar.close, text, color } });
   };
 
@@ -599,6 +650,32 @@ export function ChartPane({
     callbacks.current.onAutoScale?.(on);
   };
 
+  /** Puts every bar on the chart again, live ticks included. */
+  const drawBars = () => {
+    const handles = handlesRef.current;
+    if (handles === null) return;
+    const { bars: list, settings: look, chartType: type } = live.current;
+    handles.candles.setData(toCandles(list, candlePainter(look, type)));
+    handles.volume.setData(toVolume(list, volumeColors(look)));
+    handles.display?.setData(list);
+    paintedRef.current = paintOf(look, type);
+    lastTimeRef.current = list.at(-1)?.ts_open ?? null;
+    drawTick();
+  };
+
+  /** Draws the newest bar over what React has of it. */
+  const drawTick = () => {
+    const handles = handlesRef.current;
+    const { bars: list, settings: look, chartType: type } = live.current;
+    const newest = newestBar();
+    if (handles === null || newest === null || newest === list.at(-1) || lastTimeRef.current === null || newest.ts_open < lastTimeRef.current) return;
+    const before = barBefore(newest);
+    for (const candle of toCandles([newest], candlePainter(look, type), before)) handles.candles.update(candle);
+    for (const point of toVolume([newest], volumeColors(look), before)) handles.volume.update(point);
+    handles.display?.update(newest);
+    lastTimeRef.current = newest.ts_open;
+  };
+
   /** The newest bars at a readable width; a short series is spread out, up to a limit. */
   const showNewest = () => {
     const handles = handlesRef.current;
@@ -628,17 +705,12 @@ export function ChartPane({
         background: { type: ColorType.Solid, color: PALETTE.panel },
         textColor: COLORS.text,
         fontFamily: CANVAS_SANS,
-        fontSize: SCALE_FONT_PX,
+        fontSize: DEFAULT_CHART_SETTINGS.scaleSize,
         // The Lightweight Charts attribution is shown in the workstation's About menu instead.
         attributionLogo: false,
         panes: { separatorColor: COLORS.edge, separatorHoverColor: alpha(PALETTE.ink, 0.12), enableResize: true },
       },
-      grid: { vertLines: { color: COLORS.grid }, horzLines: { color: COLORS.grid } },
-      crosshair: {
-        mode: CrosshairMode.Normal,
-        vertLine: { color: COLORS.crosshair, width: 1, style: LineStyle.Dashed, labelBackgroundColor: COLORS.crosshairLabel },
-        horzLine: { color: COLORS.crosshair, width: 1, style: LineStyle.Dashed, labelBackgroundColor: COLORS.crosshairLabel },
-      },
+      crosshair: { mode: CrosshairMode.Normal, vertLine: { labelBackgroundColor: COLORS.crosshairLabel }, horzLine: { labelBackgroundColor: COLORS.crosshairLabel } },
       rightPriceScale: { borderColor: COLORS.edge, scaleMargins: { top: 0.14, bottom: 0.08 } },
       timeScale: { borderColor: COLORS.edge, timeVisible: true, secondsVisible: false, rightOffset: DEFAULT_CHART_SETTINGS.marginRight, minBarSpacing: 0.05 },
     });
@@ -659,6 +731,8 @@ export function ChartPane({
     };
     const labels = new ScaleLabels();
     candles.attachPrimitive(labels);
+    const dayBreaks = new DayBreakLayer();
+    candles.attachPrimitive(dayBreaks);
     // Free space right of the newest bar is kept in bars, so in a chart made narrower it would push the bars off
     // screen. It shrinks and grows with the chart instead.
     let width = chart.timeScale().width();
@@ -681,6 +755,7 @@ export function ChartPane({
       collab: collabLayer,
       indicators: new IndicatorLayer(chart, candles),
       labels,
+      dayBreaks,
       watermark: createTextWatermark(main, { visible: false }),
     };
     setCanvas({ chart, candles });
@@ -844,31 +919,22 @@ export function ChartPane({
     // Live ticks may already have drawn a newer candle: `update` cannot go back in time.
     if (grewByAtMostOne && (lastTimeRef.current === null || firstChanged >= lastTimeRef.current)) {
       // Replay steps and live bars: update the forming bar and append the next one without a full reload.
-      for (const point of toCandles(changed)) handles.candles.update(point);
-      for (const point of toVolume(changed, volumeColors(settings))) handles.volume.update(point);
+      const before = bars[prev.length - 2];
+      for (const point of toCandles(changed, candlePainter(settings, chartType), before)) handles.candles.update(point);
+      for (const point of toVolume(changed, volumeColors(settings), before)) handles.volume.update(point);
       for (const bar of changed) handles.display?.update(bar);
+      lastTimeRef.current = bars.at(-1)?.ts_open ?? null;
+      drawTick();
     } else {
-      handles.candles.setData(toCandles(bars));
-      handles.volume.setData(toVolume(bars, volumeColors(settings)));
-      handles.display?.setData(bars);
+      drawBars();
       if (!sameData) showNewest();
     }
-    lastTimeRef.current = bars.at(-1)?.ts_open ?? null;
     shownRef.current = { key: dataKey, bars };
-    // A tick newer than this render's data is drawn again on top of it.
-    const newest = liveTap !== null && liveKey !== null && liveKey === dataKey ? liveTap.latest(liveKey) : null;
-    if (newest !== null && lastTimeRef.current !== null && newest.ts_open >= lastTimeRef.current && newest !== bars.at(-1)) {
-      const [candle] = toCandles([newest]);
-      const [vol] = toVolume([newest], volumeColors(settings));
-      if (candle !== undefined) handles.candles.update(candle);
-      if (vol !== undefined) handles.volume.update(vol);
-      handles.display?.update(newest);
-      lastTimeRef.current = newest.ts_open;
-    }
     const format = groupedPriceFormat(decimals);
     handles.candles.applyOptions({ priceFormat: format });
     handles.display?.api.applyOptions({ priceFormat: format });
     if (hoverRef.current !== null && hoverRef.current >= bars.length) hoverRef.current = null;
+    if (!liveOn) styleSeries();
     paintLegend();
     paintVisible();
     paintCountdown();
@@ -880,46 +946,60 @@ export function ChartPane({
     if (handles === null) return;
     handles.display?.remove();
     handles.display = null;
-    const { bars: list, decimals: d } = live.current;
     if (!usesCandles(chartType)) {
-      const display = new DisplaySeries(handles.chart, chartType, settings, boxSize);
-      handles.display = display;
-      display.setData(list);
-      display.api.applyOptions({ priceFormat: groupedPriceFormat(d) });
+      handles.display = new DisplaySeries(handles.chart, chartType, settings, boxSize);
+      handles.display.api.applyOptions({ priceFormat: groupedPriceFormat(live.current.decimals) });
+    }
+    if (paintedRef.current !== paintOf(settings, chartType)) drawBars();
+    else {
+      const { bars: list } = live.current;
       const newest = newestBar();
-      if (newest !== null && newest !== list.at(-1)) display.update(newest);
+      handles.display?.setData(list);
+      if (newest !== null && newest !== list.at(-1)) handles.display?.update(newest);
     }
     styleSeries();
     paintVisible();
     paintCountdown();
     if (wrapperRef.current !== null) wrapperRef.current.dataset.chartType = chartType;
-  }, [chartType, boxSize, settings.upColor, settings.downColor, settings.wicks, settings.borders]);
+  }, [chartType, boxSize, ...SERIES_KEYS.map((key) => settings[key])]);
 
   // Everything else the chart settings and the price scale decide.
+  const inks = inksOf(settings);
   useEffect(() => {
     const handles = handlesRef.current;
     if (handles === null) return;
-    const { chart, volume, watermark } = handles;
-    const grid = (on: boolean) => ({ color: COLORS.grid, visible: on });
+    const { chart, volume, watermark, labels } = handles;
+    const grid = (on: boolean) => ({ color: alpha(inks.gridColor, settings.gridOpacity), style: DASH_STYLES[settings.gridDash], visible: on });
+    const neutral = neutralsOn(settings.background);
+    const crosshair = { color: inks.crosshairColor, width: settings.crosshairWidth, style: DASH_STYLES[settings.crosshairDash] };
     chart.applyOptions({
-      layout: { background: { type: ColorType.Solid, color: settings.background } },
+      layout: {
+        background:
+          settings.backgroundTo === null ? { type: ColorType.Solid, color: settings.background } : { type: ColorType.VerticalGradient, topColor: settings.background, bottomColor: settings.backgroundTo },
+        textColor: inks.scaleColor,
+        fontSize: settings.scaleSize,
+        panes: { separatorColor: neutral.line, separatorHoverColor: alpha(neutral.ink, 0.12) },
+      },
       grid: { vertLines: grid(settings.grid === 'both' || settings.grid === 'vertical'), horzLines: grid(settings.grid === 'both' || settings.grid === 'horizontal') },
-      timeScale: { rightOffset: settings.marginRight },
+      crosshair: { vertLine: crosshair, horzLine: crosshair },
+      timeScale: { rightOffset: settings.marginRight, borderColor: neutral.line },
     });
     chart.priceScale('right').applyOptions({
       // Instruments of different prices only compare as changes from the same bar.
       mode: compare.length > 0 && scale.mode !== 'indexed' ? PriceScaleMode.Percentage : SCALE_MODES[scale.mode],
       invertScale: scale.inverted,
+      borderColor: neutral.line,
       scaleMargins: { top: settings.marginTop / 100, bottom: settings.marginBottom / 100 },
     });
+    labels.setScene({ size: settings.scaleSize });
     volume.applyOptions({ visible: settings.volume });
-    volume.setData(toVolume(live.current.bars, volumeColors(settings)));
+    livePriceRef.current?.applyOptions({ lineVisible: settings.priceLine, title: priceTitle(newestBar()?.close) });
     const [symbol = ''] = (live.current.instrument ?? '').split('@');
     watermark.applyOptions({
       visible: settings.watermark,
       horzAlign: 'center',
       vertAlign: 'center',
-      lines: [{ text: symbol, color: alpha(PALETTE.ink, 0.07), fontSize: 56, fontFamily: CANVAS_SANS, fontStyle: '600' }],
+      lines: [{ text: symbol, color: alpha(neutral.ink, 0.07), fontSize: 56, fontFamily: CANVAS_SANS, fontStyle: '600' }],
     });
     styleSeries();
     paintVisible();
@@ -932,6 +1012,50 @@ export function ChartPane({
   }, [settings, scale, compare.length, instrument]);
 
   useEffect(() => {
+    if (!live.current.liveOn) styleSeries();
+  }, [dayReference]);
+
+  // Lines between days, on intervals shorter than one.
+  useEffect(() => {
+    const handles = handlesRef.current;
+    if (handles === null) return;
+    const starts = settings.dayBreaks && stepMs < DAY_MS ? (dayStartsRef.current?.of(times, timeZone) ?? []) : [];
+    handles.dayBreaks.setScene({ starts, color: inks.dayBreakColor, dash: settings.dayBreakDash });
+    if (wrapperRef.current !== null) wrapperRef.current.dataset.dayBreaks = String(starts.length);
+  }, [times, stepMs, timeZone, settings.dayBreaks, inks.dayBreakColor, settings.dayBreakDash]);
+
+  // Lines at the best bid and ask, which move without the page being drawn again.
+  const quotes = settings.bidAsk ? best : null;
+  useEffect(() => {
+    const handles = handlesRef.current;
+    if (handles === null || quotes === null) return undefined;
+    const { candles } = handles;
+    const lines: { bid: IPriceLine | null; ask: IPriceLine | null } = { bid: null, ask: null };
+    const read = () => {
+      if (handlesRef.current === null) return;
+      const now = quotes();
+      for (const side of ['bid', 'ask'] as const) {
+        const price = now[side];
+        const line = lines[side];
+        if (price === null) {
+          if (line !== null) candles.removePriceLine(line);
+          lines[side] = null;
+        } else if (line === null) {
+          lines[side] = candles.createPriceLine({ price, color: side === 'bid' ? settings.bidColor : settings.askColor, title: side === 'bid' ? 'Bid' : 'Ask', lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: true });
+        } else if (line.options().price !== price) line.applyOptions({ price });
+      }
+      if (wrapperRef.current !== null) wrapperRef.current.dataset.bidAsk = `${now.bid ?? ''} ${now.ask ?? ''}`;
+    };
+    read();
+    const timer = window.setInterval(read, QUOTE_MS);
+    return () => {
+      window.clearInterval(timer);
+      delete wrapperRef.current?.dataset.bidAsk;
+      if (handlesRef.current !== null) for (const line of [lines.bid, lines.ask]) if (line !== null) candles.removePriceLine(line);
+    };
+  }, [quotes, settings.bidColor, settings.askColor]);
+
+  useEffect(() => {
     paintCountdown();
     if (!settings.countdown) return undefined;
     const timer = window.setInterval(paintCountdown, 1000);
@@ -942,10 +1066,10 @@ export function ChartPane({
   useEffect(() => {
     const chart = handlesRef.current?.chart;
     if (chart === undefined) return;
-    const { timeFormatter, tickMarkFormatter } = zonedFormatters(timeZone);
+    const { timeFormatter, tickMarkFormatter } = zonedFormatters(timeZone, dateStyle);
     chart.applyOptions({ localization: { timeFormatter }, timeScale: { tickMarkFormatter } });
     if (wrapperRef.current !== null) wrapperRef.current.dataset.timeZone = timeZone;
-  }, [timeZone]);
+  }, [timeZone, dateStyle]);
 
   // Live ticks: the newest bar, applied once per animation frame however fast trades arrive,
   // with a price line that flashes green or red when a trade moves the close.
@@ -957,9 +1081,9 @@ export function ChartPane({
     // The LIVE line carries the price label: the series' own last-value line and label step aside.
     styleSeries();
     // The line and its axis label take the forming candle's colour, as the last-value label does.
-    const restColor = (bar: NormalizedBar | null) => (bar === null ? COLORS.live : bar.close >= bar.open ? live.current.settings.upColor : live.current.settings.downColor);
+    const restColor = (bar: NormalizedBar | null) => (bar === null ? COLORS.live : newestColor(bar));
     const first = liveTap.latest(liveKey);
-    const line = candles.createPriceLine({ price: first?.close ?? 0, color: restColor(first), lineWidth: 1, lineStyle: LineStyle.Dotted, lineVisible: live.current.settings.priceLine, axisLabelVisible: true, title: '' });
+    const line = candles.createPriceLine({ price: first?.close ?? 0, color: restColor(first), lineWidth: 1, lineStyle: LineStyle.Dotted, lineVisible: live.current.settings.priceLine, axisLabelVisible: true, title: priceTitle(first?.close) });
     livePriceRef.current = line;
     let previous = liveTap.latest(liveKey)?.close ?? null;
     let frame = 0;
@@ -970,9 +1094,10 @@ export function ChartPane({
       const bar = liveTap.latest(liveKey);
       if (bar === null || handlesRef.current === null) return;
       if (lastTimeRef.current !== null && bar.ts_open < lastTimeRef.current) return;
-      const [candle] = toCandles([bar]);
-      const look = live.current.settings;
-      const [vol] = toVolume([bar], volumeColors(look));
+      const { settings: look, chartType: type } = live.current;
+      const before = barBefore(bar);
+      const [candle] = toCandles([bar], candlePainter(look, type), before);
+      const [vol] = toVolume([bar], volumeColors(look), before);
       if (candle !== undefined) candles.update(candle);
       if (vol !== undefined) volume.update(vol);
       handles.display?.update(bar);
@@ -980,7 +1105,7 @@ export function ChartPane({
       updates += 1;
       const moved = previous !== null && bar.close !== previous;
       const up = previous !== null && bar.close > previous;
-      line.applyOptions({ price: bar.close, lineVisible: look.priceLine, ...(moved ? { color: up ? look.upColor : look.downColor, lineWidth: 2 } : flash === 0 ? { color: restColor(bar) } : {}) });
+      line.applyOptions({ price: bar.close, lineVisible: look.priceLine, title: priceTitle(bar.close), ...(moved ? { color: up ? look.upColor : look.downColor, lineWidth: 2 } : flash === 0 ? { color: restColor(bar) } : {}) });
       if (moved) {
         window.clearTimeout(flash);
         flash = window.setTimeout(() => {
@@ -993,6 +1118,7 @@ export function ChartPane({
       if (hoverRef.current === null) paintLegend();
       if (wrapper !== null) {
         wrapper.dataset.liveClose = String(bar.close);
+        wrapper.dataset.liveTitle = priceTitle(bar.close);
         wrapper.dataset.liveOpen = String(bar.ts_open);
         wrapper.dataset.liveUpdates = String(updates);
         if (moved) wrapper.dataset.liveFlash = up ? 'up' : 'down';
@@ -1181,7 +1307,7 @@ export function ChartPane({
     if (wrapperRef.current !== null) wrapperRef.current.dataset.alerts = String(alerts.length);
   }, [alerts]);
 
-  useEffect(paintDrawings, [drawings, selectedDrawing, index, times, decimals, drawingPrefs.hidden, timeZone]);
+  useEffect(paintDrawings, [drawings, selectedDrawing, index, times, decimals, drawingPrefs.hidden, timeZone, dateStyle]);
 
   useEffect(() => {
     handlesRef.current?.collab.setScene(collab, index);
@@ -1385,7 +1511,7 @@ export function ChartPane({
     cut.style.bottom = `${scale.height()}px`;
     const label = cut.lastElementChild;
     if (label !== null) {
-      label.textContent = `Start after ${axisTimeLabel(bar.ts_open, live.current.timeZone)}`;
+      label.textContent = `Start after ${axisTimeLabel(bar.ts_open, live.current.timeZone, live.current.dateStyle)}`;
       label.classList.toggle('left-0', line <= width / 2);
       label.classList.toggle('right-full', line > width / 2);
     }
@@ -1886,6 +2012,7 @@ export function ChartPane({
       data-indicator-lines={indicators.reduce((n, i) => n + i.series.length, 0)}
       data-drawings={drawings.length}
       data-orders={orders.length}
+      data-light={isLight(settings.background) ? '' : undefined}
       className="@container relative h-full w-full"
     >
       <div
@@ -1920,8 +2047,10 @@ export function ChartPane({
           tap={liveOn ? liveTap : null}
           tapKey={liveOn ? liveKey : null}
           phone={phone}
+          profit={{ position: settings.positionProfit, exits: settings.exitProfit }}
           onMove={(line, price, last) => callbacks.current.onOrderMove?.(line, price, last)}
           onClose={(line) => callbacks.current.onOrderClose?.(line)}
+          onReverse={settings.reverseButton ? (line) => callbacks.current.onOrderReverse?.(line) : undefined}
           onActivate={() => callbacks.current.onActivate?.()}
         />
       )}

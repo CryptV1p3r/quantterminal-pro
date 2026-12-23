@@ -1,7 +1,7 @@
 import { TickMarkType, type UTCTimestamp } from 'lightweight-charts';
 import { describe, expect, it } from 'vitest';
 
-import { zonedFormatters } from './timeFormat.ts';
+import { axisTimeLabel, zonedFormatters } from './timeFormat.ts';
 
 const at = (iso: string) => (Date.parse(iso) / 1000) as UTCTimestamp;
 
@@ -29,5 +29,16 @@ describe('zonedFormatters', () => {
     expect(f.tickMarkFormatter(t, TickMarkType.Month, 'en')).toBe('Jul');
     expect(f.tickMarkFormatter(t, TickMarkType.Time, 'en')).toBe('09:30');
     expect(f.tickMarkFormatter(t, TickMarkType.TimeWithSeconds, 'en')).toBe('09:30:15');
+  });
+
+  it('writes dates and hours the way the settings ask for', () => {
+    const style = { dateFormat: 'yyyy-MM-dd', weekday: false, hours12: true } as const;
+    const ny = zonedFormatters('America/New_York', style);
+    expect(ny.timeFormatter(at('2026-12-19T19:35:00Z'))).toBe('2026-12-19  2:35 PM');
+    expect(ny.tickMarkFormatter(at('2026-12-19T19:35:00Z'), TickMarkType.Time, 'en')).toBe('2:35 PM');
+    expect(ny.tickMarkFormatter(at('2026-12-19T19:35:10Z'), TickMarkType.TimeWithSeconds, 'en')).toBe('2:35:10 PM');
+    expect(axisTimeLabel(Date.parse('2026-12-19T19:35:00Z'), 'UTC', { ...style, weekday: true, hours12: false })).toBe('Sat 2026-12-19  19:35');
+    // The same zone in the default style is another set of formatters.
+    expect(zonedFormatters('America/New_York').timeFormatter(at('2026-12-19T19:35:00Z'))).toBe("Sat 19 Dec '26  14:35");
   });
 });

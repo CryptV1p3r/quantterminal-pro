@@ -20,7 +20,7 @@ from typing import Any
 
 from pydantic import TypeAdapter
 
-from .domain import Command, Event, OrderFilled
+from .domain import Command, Event, OrderFilled, OrderRole, Side
 from .machine import ManagedBracket
 
 SCHEMA_VERSION = 1
@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS fills (
     ts INTEGER NOT NULL,
     PRIMARY KEY (venue, trade_id)
 );
+CREATE INDEX IF NOT EXISTS fills_bracket ON fills (order_id, ts);
 CREATE TABLE IF NOT EXISTS journal (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     order_id TEXT NOT NULL REFERENCES brackets (order_id),
@@ -97,6 +98,46 @@ class JournalEntry:
     event: Event | None
     """``None`` for the creation entry."""
     commands: list[Command]
+
+
+@dataclass(frozen=True)
+class Fill:
+    """One execution of a bracket's order. ``side`` is what was traded: an exit of a long sells."""
+
+    order_id: str
+    trade_id: str
+    role: OrderRole
+    venue: str
+    symbol: str
+    side: Side
+    qty: float
+    price: float
+    fee: float
+    ts: int
+
+
+_ROLES: dict[str, OrderRole] = {"ENTRY": "ENTRY", "STOP": "STOP", "FLATTEN": "FLATTEN"}
+
+
+def _fill(row: tuple[Any, ...]) -> Fill:
+    order_id, trade_id, client_id, venue, symbol, side, qty, price, fee, ts = row
+    # `<order id>.<slot>.<version>`, see VenueOrder.client_id; target slots are `TP:<leg>`.
+    slot = str(client_id)[len(order_id) + 1 :].rpartition(".")[0]
+    role = _ROLES.get(slot, "TAKE_PROFIT")
+    entry: Side = "BUY" if side == "BUY" else "SELL"
+    exit_side: Side = "SELL" if entry == "BUY" else "BUY"
+    return Fill(
+        order_id=str(order_id),
+        trade_id=str(trade_id),
+        role=role,
+        venue=str(venue),
+        symbol=str(symbol),
+        side=entry if role == "ENTRY" else exit_side,
+        qty=float(qty),
+        price=float(price),
+        fee=float(fee),
+        ts=int(ts),
+    )
 
 
 class Store:
@@ -287,6 +328,42 @@ class Store:
         return bool(
             self._read("SELECT 1 FROM fills WHERE venue = ? AND trade_id = ?", (venue, trade_id))
         )
+
+    def fills(
+        self,
+        *,
+        account_id: str | None = None,
+        order_id: str | None = None,
+        venue: str | None = None,
+        symbol: str | None = None,
+        since: int | None = None,
+        limit: int | None = 1000,
+    ) -> list[Fill]:
+        """Executions, newest first; ``since`` (epoch ms) is inclusive."""
+        clauses: list[str] = []
+        params: list[str | int] = []
+        wanted: tuple[tuple[str, str | int | None], ...] = (
+            ("b.account_id = ?", account_id),
+            ("f.order_id = ?", order_id),
+            ("f.venue = ?", venue),
+            ("b.symbol = ?", symbol),
+            ("f.ts >= ?", since),
+        )
+        for clause, value in wanted:
+            if value is not None:
+                clauses.append(clause)
+                params.append(value)
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = (
+            "SELECT f.order_id, f.trade_id, f.client_id, f.venue, b.symbol,"
+            " json_extract(b.doc, '$.order.side'), f.qty, f.price, f.fee, f.ts"
+            f" FROM fills f JOIN brackets b ON b.order_id = f.order_id{where}"
+            " ORDER BY f.ts DESC, f.rowid DESC"
+        )
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(limit)
+        return [_fill(row) for row in self._read(sql, params)]
 
     def first_fill(self, order_id: str, slot: str) -> int | None:
         """Venue time (epoch ms) of the first fill of a bracket slot, ``None`` before one."""
