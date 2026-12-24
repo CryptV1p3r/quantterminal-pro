@@ -617,6 +617,9 @@ y-indexeddb 9.0, pycrdt 0.14 (server), vite-plugin-pwa 2.0 + workbox 7.4, CodeMi
 * E2E: Playwright reuses whatever answers on port 4173, also a server of another checkout: compare two versions only after
   checking the bundle name each one serves. Vite refuses a second `preview` of the same project on any port, which stops
   `start.sh --self-test` while one runs.
+* App icon: `apps/desktop/scripts/icons.py` draws the white `BrandMark` on a black tile at every size for the PWA and the desktop
+  bundle. Chrome (144 and newer) takes a new icon for an installed app only when the icon's address in the manifest changes, so give
+  the files in `public/icons` other names when the picture changes; `appIcon.test.ts` fails when a name has no file.
 * `?` or `Ctrl+/` lists the shortcuts: `shortcutOf` and `SHORTCUTS` in `QuickDialogs.tsx` hold the same keys, change both.
 * TradingView is a reference for behaviour only: never copy its code, icons, logo or texts.
 * Repo code is hand-formatted at about 180 columns, not prettier-formatted: never run prettier over existing files
