@@ -34,8 +34,8 @@ and `services/oms-engine/daemon/README.md` for the design as built.
   Hyperliquid agent keys approved by the wallet's EIP-712 signature (vault in `keys.py` refuses
   the master's address); dYdX v4 permissioned trading keys (authenticators limited to place and
   cancel on one subaccount) generated and kept encrypted by the daemon. Both have a revoke path.
-- Redact API keys and signatures from logs and error messages. Secrets come from the OS keychain
-  or environment, never from the repo.
+- Redact API keys and signatures from logs and error messages. Secrets come from environment
+  variables or mode-600 files, never from config files or the repo.
 
 ## Done means
 

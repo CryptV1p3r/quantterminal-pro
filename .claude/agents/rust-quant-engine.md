@@ -31,7 +31,7 @@ into all three surfaces (`wasm.rs`, `quant-py`, `quant-node`) with the same sign
 
 - Wilder smoothing (RSI, ATR, ADX) uses alpha = 1/n seeded with the simple mean of the first n.
 - EMA uses alpha = 2/(n+1) seeded with the SMA of the first n values.
-- Chart indicators follow CLAUDE.md "Indicator library": the TA-Lib family reproduces TA-Lib
+- Chart indicators follow `.claude/rules/indicators.md`: the TA-Lib family reproduces TA-Lib
   0.8.4 exactly, quirks included (population variance in STDDEV/BBANDS, MACD's aligned fast EMA,
   ADOSC's first-value seed), every catalog id needs a case in `fixtures/indicators/`, and the
   fixtures are regenerated, never hand-edited.

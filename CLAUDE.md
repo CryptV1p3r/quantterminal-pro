@@ -6,8 +6,8 @@ research OS, built to surpass TradingView. Full product spec: `docs/SPEC.md`.
 ## Non-negotiables
 
 1. **Zero placeholders** in core computation, data lake and OMS state-machine paths: no `// TODO`,
-   `pass`, `unimplemented!()`, stubbed or mock math. If something is out of scope for the current
-   phase, leave it out entirely and say so under "Left out on purpose or still open" below.
+   `pass`, `unimplemented!()`, stubbed or mock math. If something is out of scope,
+   leave it out entirely and say so under "Left out on purpose or still open" below.
 2. **Falsifiable verification gates.** Nothing is "done" until `bash scripts/verify.sh` passes:
    the check for secrets, rustfmt, `cargo clippy -D warnings`, `cargo check --release`, `cargo test`, wasm32 check,
    ruff, `mypy --strict`, `pytest`, `tsc --noEmit`, vitest, vite build, Playwright E2E.
@@ -17,13 +17,10 @@ research OS, built to surpass TradingView. Full product spec: `docs/SPEC.md`.
    trading) permissioned trading keys, i.e. an authenticator limited to placing and cancelling
    orders on one subaccount. Secrets come from env vars or mode-600 files, never config files.
    Never commit `.env`, keys, or account data. `scripts/check_secrets.py` refuses what looks like one.
-4. **Phase order is strict:** 1 Monorepo, primitives, DuckDB/Parquet, Rust/WASM core, Export/SDK →
-   2 Server-side OCO/OTO OMS and connectors → 3 1–16 chart parity and 6 quant checks →
-   4 Order flow/footprint, custom sessions, NL screener → 5 Agentic chart-to-backtest and risk
-   cockpit → 6 Multiplayer, social ledger, marketplace, Tauri/PWA offline shell → 7 Live keyless
-   crypto market data (Binance spot, Hyperliquid perps).
 
 ## Repository layout
+
+The status names the build phase a part came from. All seven phases are finished.
 
 | Path | What | Status |
 | --- | --- | --- |
@@ -55,6 +52,7 @@ research OS, built to surpass TradingView. Full product spec: `docs/SPEC.md`.
 | `services/oms-engine` (`quantterminal_oms`) | Server-side OCO/OTO bracket OMS: pure state machine, SQLite WAL store (commit before send), engine with recovery and audit, FastAPI API and `quantterminal-oms` server (TOML config), account-linked export; venues: paper fill engine, Hyperliquid (agent keys), CCXT Pro, IBKR, Tradovate, and the dYdX daemon. Phase 3 adds the graduation lock (`graduation.py`) and opt-in CORS for the web workstation; Phase 4 adds screener alerts (`alerts.py`: English compiled server-side, background scans of an `[alerts]` lake, signed webhooks); Phase 5 adds smart alerts (`smart_alerts.py`: English rule trees compiled server-side, armed Alert → Bracket hooks with one bracket per bar, webhooks), Web Push (`notify.py`, RFC 8291/8292 with a VAPID key) and the `quantterminal-oms-mcp` MCP server (paper venues only unless `--allow-live`, which `--http` refuses); Phase 6 adds users with hashed tokens (`identity.py`, `auth.py`), Yjs rooms, comment threads and WebRTC signaling (`collab.py`, pycrdt), the attestation key (`attest.py`), the hash-chained signal ledger (`ledger.py`), the marketplace with audit badges, pricing, entitlements, disputes and the paper → validated → live stages (`marketplace.py`), the copy router (`copytrade.py`), read-only track records (`track_records.py`) and the offline order reconciler (`workspace.py`); Phase 7 adds the `[live]` feeder (`livefeed.py`: closed live bars into the alerts lake, smart alerts evaluated as their bar lands, `GET /v1/live`) and lake turns (`lakelock.py`); live keyless prices for paper venues (`paperfeed.py`) and moving a waiting entry (`PATCH /v1/brackets/{id}/entry`) | Phase 2 ✓, lock Phase 3 ✓, alerts Phase 4 ✓, smart alerts Phase 5 ✓, Phase 6 ✓, Phase 7 ✓ |
 | `services/oms-engine/daemon` (`@quantterminal/oms-daemon`) | TypeScript dYdX v4 execution daemon (JSON-RPC over loopback WebSocket) with permissioned trading keys | Phase 2 ✓ |
 | `.claude/agents/` | Subagents: `rust-quant-engine`, `charting-ui`, `execution-oms`, `qa-verifier` | ✓ |
+| `.claude/rules/` | What was learned about each part of the code, loaded by folder (see "Rules by folder") | ✓ |
 | `.claude/commands/` | `/verify`, `/change-primitive`, `/chart-to-backtest` | ✓ |
 | `scripts/start.sh` | One-command local launcher: the OMS, the built web workstation and both MCP servers over HTTP, all on 127.0.0.1, state in `$QT_HOME` (mode 700; token and config mode 600); `--self-test` checks them and stops | Phase 6 ✓ |
 | `.mcp.json` | Registers `quantterminal-mcp` (lake `QT_LAKE`, runs `QT_RUNS`) and `quantterminal-oms-mcp` (`QT_OMS_URL`; token from `QT_OMS_TOKEN` or a mode-600 `QT_OMS_TOKEN_FILE`) for Claude Code | Phase 5 ✓ |
@@ -99,62 +97,6 @@ fail in every language until all of them agree.
   `scripts/fetch-duckdb-extensions.sh` (run by `pnpm build`/`dev`; not committed). After
   upgrading `@duckdb/duckdb-wasm`, run it with `--update`. The E2E test "works offline" blocks
   every other host to prove nothing is fetched from extensions.duckdb.org.
-
-## Indicator library (`crates/quant-core/src/indicators`)
-
-* 133 chart indicators behind one catalog (`indicators::registry::catalog()`, ids like `rsi`,
-  `bbands`, `ichimoku`) with typed parameters; `compute(id, params_json, bars)` is what the UI,
-  screener and WASM (`computeIndicator`, `indicatorCatalog`) call. Two-series statistics
-  (`beta`, `correl`), `volume_profile` and CVD are plain functions.
-* Output length always equals input length; `NaN` marks warm-up. Inputs must be finite
-  (`NonFiniteInput` otherwise). Bad parameters are errors, short series are all-`NaN`.
-* The 73 TA-Lib-family indicators (11 of them candlestick patterns, `cdl_*`, returning `+100`/`-100`/`0`, pinned on `candles.json`) reproduce **TA-Lib 0.8.4** exactly, quirks included: EMA and
-  Wilder averages seed with the SMA of the first `n` values; MACD seeds its fast EMA on the slow
-  EMA's first bar (APO/PPO do not); ADOSC seeds both EMAs with the first A/D value; ATR/RSI/ADX
-  start one bar later than Pine (first true range needs a previous close). `tests/indicators_talib.rs` compares each with
-  the `ta-lib` crate itself (a dev-dependency, by TA-Lib's maintainer) at periods 2 to 40 and on random, micro-priced and flat series.
-* Never compare averages of prices with `==`, `<` or `>`: two sums of the same prices differ in the last bit, which made MFI and
-  Klinger count a still price as a move on 5 to 7 % of 1m candles. `kernels::same` is TA-Lib's band (`1e-14` of the values). Without
-  any movement RSI and IMI are the neutral 50, in the screener's SQL and in `ta.rsi` too.
-* The 60 TradingView built-ins TA-Lib lacks follow the formulas in their doc comments and are
-  pinned by `definitional.json` (plain Python loops whose building blocks are first asserted
-  equal to TA-Lib). Ichimoku spans/lagging and Alligator lines are returned **unshifted** with an
-  `offset` per output for the chart to apply.
-* Every indicator is causal, because the backtester, screener and alerts address the same catalog: a swing point
-  (`williams_fractals`, `pivots_high_low`, `zigzag`) stands on the bar that confirms it, with a negative `offset` or
-  an `..._age` output that says how far back it belongs. The web app moves it to its own bar for drawing only.
-* `technical_ratings` counts 15 averages and 11 oscillators by the rules TradingView publishes; `ratingWord` in the web
-  app names its bands. `relative_volume` is the same figure as in alerts and the screener (mean of the bars before).
-* **Adding an indicator:** implement it in the right module with a doc comment stating the
-  formula and warm-up, add a catalog entry and a `compute` arm, add a reference case to
-  `scripts/reference/indicator_fixtures.py` (TA-Lib call, or a naive formula in the
-  definitional section), regenerate with `uv run scripts/reference/indicator_fixtures.py`, then
-  `cargo test -p quant-core --test indicators`. The tests fail if a catalog id has no reference
-  case, and `verify.sh` fails if the committed fixtures differ from a fresh regeneration. A TA-Lib-family id also needs its
-  TA-Lib call in `tests/indicators_talib.rs`, which fails without one. Then give it a look in
-  `apps/web/src/indicators/looks.ts` (short name, colours, levels); without one it is a plain line per output.
-
-## Chart scripts (`crates/quant-core/src/script`, `apps/web/src/scripts`)
-
-* An engine of our own for the Pine language: `lexer` → `parse` → `compile` (names, types, one copy of a function per written call)
-  → `vm` (the program once per bar) → `output`. The rules are in `script/mod.rs`. Never copy TradingView's scripts, docs or icons, nor
-  PineTS (AGPL), and never call ours "Pine Script" (a trademark): "the Pine language" says what it reads.
-* `library.rs` is the one list of functions, variables and constants: signatures, help texts and the editor's suggestions all come
-  from it (`reference()`), so a name the engine lacks is never suggested. What is known but missing goes in `MISSING` with a reason in
-  plain words. `ta.*` is held to the catalog's indicators in `tests/script.rs`.
-* Nothing a script does may panic or hang: every statement burns fuel (`fuel` for the run, `bar_fuel` for one bar), nesting is
-  capped in the parser, collections and drawings in the heap. Places in findings are code points, not UTF-16 units (`unitsOf`).
-* Web: a script on a chart is an indicator with the id `script_<id>`, its inputs in `params`, its look in `styles` by output name.
-  Charts run the saved `source` from the workspace document (`scripts` map); the editor holds a draft in local storage.
-  `ScriptRunner` runs each script, series and inputs once, in at most three workers, on the newest 20,000 bars, and rests between
-  runs three times as long as one takes. The last picture stays until the next one is there.
-* Drawing: `scene.ts` turns a run and the user's styles into plots, `paintPlots.ts`/`paintDrawings.ts` paint them through
-  `ScriptPrimitive`. What lies behind the candles (the language's default) hangs on an unseen series with `setSeriesOrder(0)`
-  (`IndicatorLayer.floor`): a primitive with `zOrder: 'bottom'` would lie under the grid. The lowest series also formats the price
-  scale, so the floor takes the main series' `priceFormat`.
-* Alerts of scripts ring only for bars newer than the last look (`alerts.ts`), never for the past, and never in a replay.
-* A list kept in the workspace document goes through `KeptList` (`src/collab/keptList.ts`): it knows what the document held when the
-  page opened, so an item deleted right after a reload stays deleted.
 
 ## Commands
 
@@ -211,457 +153,51 @@ Lightweight Charts 5.3.0 exactly. Phase 6: wasmi 2 (no `wat` feature), Tauri 2.1
 `tauri-driver` 2.2.0 for the smoke test), yjs 13.6, y-websocket 3.1, y-webrtc 10.3,
 y-indexeddb 9.0, pycrdt 0.14 (server), vite-plugin-pwa 2.0 + workbox 7.4, CodeMirror 6.
 
-## Gotchas learned
+## Rules by folder
+
+What was learned about one part of the code is in `.claude/rules/`. A file loads by itself when a file
+it covers is opened with Read, Edit or Write. It does not load after a shell edit, and a subagent may
+not get it: if the rules of a folder are not in your context, read them before you change it.
+
+| File | Covers |
+| --- | --- |
+| `quant-core.md` | `crates`, the WASM and Node bindings, reference scripts |
+| `indicators.md` | the indicator library, how to add an indicator |
+| `chart-scripts.md` | the engine and editor for the Pine language |
+| `lake-and-sdks.md` | both SDKs, `schemas`, DuckDB, certificates, MCP servers |
+| `oms.md` | `services/oms-engine`, `scripts/start.sh`, orders |
+| `collab-offline.md` | chart rooms, the offline workspace |
+| `live-data.md` | live feeds, order book, order flow panels |
+| `web-app.md` | all of `apps/web`: shell, design, panels, phone |
+| `web-charts.md` | charts, drawings, alerts, replay, tester |
+| `web-heatmap.md` | heatmaps, company names, coin icons |
+| `web-e2e.md` | `apps/web/e2e` |
+| `desktop.md` | `apps/desktop`, the app icon |
+
+A new lesson goes into the file of its folder. Only what holds for the whole repository goes below.
+
+## Gotchas for the whole repository
 
 * The check for secrets (`scripts/check_secrets.py`) prints the place and the kind, never the value, because CI logs are public with the
   repository. Made-up values in tests say `test`, `example` or `0123456789`; a published example key goes into its `PUBLIC` list by hash.
   Its own tests put their keys together when they run: written out, GitHub's push protection would refuse them. `.gitignore` and
   `SECRET_FILES` name the same files (tested), so give a new kind of key file to both.
-* DuckDB 2.0 Python: use `con.sql(q, params=...).to_arrow_table()` (`fetch_arrow_table` is gone
-  on connections), and drain results with `fetchall()`; a half-fetched result blocks the
-  connection (`ResourceInUseException`).
-* DuckDB marks nested struct/list children nullable, so the Python Arrow schema declares nested
-  members nullable; presence is enforced by the models. Rust's decoder ignores child nullability.
-* The Rust columnar decoder only performs meaning-preserving conversions (string encodings,
-  numeric widening, timestamp units, UTC zones). Never loosen it to parse strings as numbers.
 * `uv sync` must run after creating a new package dir or the editable install misses it.
 * `wasm-bindgen` CLI must equal the `wasm-bindgen` crate version in `Cargo.lock`
   (`cargo install wasm-bindgen-cli --version <v> --locked`); `build-wasm.sh` checks it. Run
   `bash scripts/build-wasm.sh` before `pnpm -r typecheck` on a fresh clone: `apps/web` and
   `packages/quant-wasm` import the generated `pkg/`.
-* DuckDB 2.0 casts JSON to STRUCT strictly: a missing key is an error, so the TS lake sends
-  every column and nested member, `null` when absent.
-* `@duckdb/duckdb-wasm`'s npm `latest` tag (1.33.1-dev57) does not persist to OPFS; use dev64 or
-  newer. Its published worker points at a missing `.map` (harmless Vite dev warning).
-* Anything the web shell imports from `packages/sdk-ts/src/lake/lake.ts` drags apache-arrow into
-  the main chunk. UI constants (formats, suffixes) live in `lake/formats.ts`.
-* The binding crates have no Rust test harness (`test = false`); pytest and vitest test them
-  against the indicator fixtures, and vitest also requires the native addon to agree with the
-  WASM build (bit-identical except a few ulps where libm rounds exp/ln/atan differently).
-* `crates/quant-node` sets `unsafe_code = "deny"` instead of the workspace `forbid`: napi-rs
-  macros wrap their generated FFI glue in `#[allow(unsafe_code)]`. Hand-written unsafe is still
-  an error.
-* PyO3 must stay on the version `arrow-pyarrow` requires (0.29 for arrow 60); bump them together.
-  `crates/quant-py/pyproject.toml` lists `tool.uv.cache-keys` (including `../quant-core/src`) so
-  `uv sync` rebuilds the extension after Rust changes; keep that list complete.
 * Node's built-in `fetch` ignores `HTTPS_PROXY`; scripts that download through a proxy use curl.
 * Playwright runs against system Chrome (`channel: 'chrome'`); set `PLAYWRIGHT_CHANNEL=chromium`
   after `pnpm exec playwright install chromium` where Chrome is absent.
-* OMS: `dydx-v4-client` (Python) cannot be installed on Python 3.13 (pins coincurve 20 and
-  httpx<0.28), hence the TypeScript daemon. Load `@dydxprotocol/v4-client-js` through its CJS
-  build (`createRequire`); its ESM build breaks in Node. Its `placeOrder` swallows errors and its
-  REST client has no timeouts, so the daemon composes and broadcasts messages itself.
-* OMS: the daemon runs `.ts` directly on Node 22 type stripping, so its `src/` must be erasable
-  syntax (no enums, no parameter properties).
-* OMS: `websockets` ≥ 15 honours proxy variables; pass `proxy=None` for loopback connections and
-  pin adapter loggers at INFO (handshake headers carrying tokens are logged at DEBUG).
-* OMS: CCXT sends Binance USD-M stops to the algo-order service (`clientAlgoId`; cancel and fetch
-  need `{"trigger": True}`); Binance amends limit orders only, hence `amend_stops`.
-* OMS: Starlette's `TestClient` wants httpx 2; API stream tests run a real uvicorn server.
-* OMS: a fill can arrive after its order's cancel, even after the bracket ended. The engine
-  re-applies fills of ended brackets for `LATE_FILL_MS` (15 min) and looks a cancelled entry or
-  target up once more after `confirm_s` (5 s); a late entry fill reopens the bracket so its stop
-  goes back on. Never drop an event because its bracket is closed.
-* OMS: refused closing orders (stop, flatten) are retried with doubling waits (1 s to 60 s,
-  `RetryDue`) until the venue takes them, with one alert; only take-profits are given up after
-  `MAX_REJECTIONS`. A position is never left without an order trying to protect or close it.
-* OMS: spot venues take a buy's fee in the coin bought (Binance unless BNB pays), so the account
-  holds less than it filled. `OrderFilled.base_fee` carries that part, `position` subtracts it and
-  exit quantities round down to the lot; what is left below the smallest order is dust.
-* OMS: the Hyperliquid SDK's websocket never reconnects, so the adapter runs its own
-  (`venues/hyperliquid_stream.py`: backoff, resubscribe, ping, silence watchdog) and opens the
-  SDK's `Info` with `skip_ws=True`.
-* OMS: a venue can push an order's fill before the answer to its placement. Adapters hold fills
-  they cannot attribute in `EarlyFills` and claim them once the order id is known.
-* Backtest rules are three-valued: a condition is unknown while its indicators warm up, and only
-  a rule that is certainly true trades. With two values `not (rsi > 70)` was true on bar 0.
-* Yjs deletions leave a document's state vector unchanged. Ask `doc.observe` what an update
-  changed; comparing `get_state()` before and after dropped every shared deletion.
-* DuckDB 2.0.1 cannot take `epoch_ms()` of a `TIMESTAMP_MS` column ("Unimplemented type for
-  cast (INT64 -> INT64)"): cast to `TIMESTAMP` first. DuckDB 2.0 Python's relation `.arrow()`
-  returns a `RecordBatchReader`; use `.to_arrow_table()`.
-* Market CSV times: text with an offset or `Z` goes through `TIMESTAMPTZ` (absolute); text
-  without one is UTC; digits are epoch ms. Never cast offset text straight to `TIMESTAMP` (DuckDB
-  drops the offset).
-* quant-core uses `libm` for every transcendental, so WASM and native reports are bit-identical
-  (tests compare them). Monte Carlo seeds must stay ≤ 2^53−1 to survive JSON in JavaScript.
-* The Strategy Tester worker is an ES module worker (`worker.format: 'es'`); Pyodide is
-  excluded from dependency optimisation and its runtime files are served/emitted by the
-  `pyodideAssets` plugin in `vite.config.ts`, so Python strategies compile offline.
-* Sucrase drops imports whose bindings are unused; strategy sources must use what they import.
-* LWC markers must be in time order; `ChartPane` snaps each marker to the bar containing it and
-  drops those outside the bars (calendar events, fills, tester trades share this path).
-* Never read every stored bar in the web app (800,000 bars took 7 s and 213 MB at startup). `LakeSeries`
-  (`apps/web/src/data/lakeSeries.ts`) lists the lake's series with summaries and reads bars only for the keys
-  passed to `want` (`wantedSeries` in `App.tsx`: panes, compared symbols, the open panel).
-  `SeriesCatalog.resolve` is `null` until they arrive: use `summary` for quotes, heatmap tiles and holdings, and
-  `stored` to tell "loading" from "no bars". A panel that needs more bars must add its series to `wantedSeries`.
-  `summarizeBars` (TypeScript) and `barSeriesSql` (DuckDB) must agree; `lake-series.test.ts` compares them.
-* The web app's market tables open after the browser lake; import buttons stay disabled until
-  then (E2E specs wait for them to be enabled).
-* The OMS token lives in React state only, never in storage. The web app has one OMS session
-  (`apps/web/src/oms/session.tsx`, `OmsProvider`/`useOms`), signed in from the top bar's account
-  menu (`src/shell/AccountMenu.tsx`); only the address is remembered (`qt.oms.url`). Panels never
-  take a URL or token: they read the session and show `ConnectOms` (opens the menu) when signed
-  out. E2E specs sign in with `signInOms` (a real OMS) or `mockOmsSignIn` + `signInOms` (routed
-  `/v1/me` and `/health`). The OMS accepts browser calls only from origins listed in
-  `server.cors_origins` (no `*`).
-* DuckDB-WASM crashes ("memory access out of bounds") on one multi-megabyte JSON parameter
-  (about 6,000 bars). `DataLake` sends wire JSON in pieces of at most `INGEST_CHUNK_CHARS`
-  inside one transaction (rolled back whole) and serializes its writes; subscribers hear once,
-  after the commit. The WASM engine caches 32 prepared statements per connection: a repeated
-  scan skips planning (screener repeats ~25 ms vs ~100 ms cold on 12,000 bars).
-* A read-only DuckDB connection can still create TEMP tables: the Python screener gives a
-  read-only lake empty TEMP market tables, so joins match nothing instead of failing. A
-  read-write connection in the same process blocks a read-only open (the OMS reports it as an
-  alert error event).
-* `packages/sdk-ts/tsconfig.json` needs the DOM lib (`BufferSource` in the quant-wasm sources).
 * The napi addon is per build: after switching branches run `bash scripts/build-node.sh`
   (a stale addon fails with "screenerCompile is not a function").
-* Lightweight Charts joins a line series across whitespace points; session VWAP and bands use
-  `breakAtGaps` (a transparent segment after each run) so sessions do not connect.
-* Screener grammar: universe words before the first or after the last `or` alternative scope
-  the whole query ("forex with A or B on the 4h chart"); in the middle they are an error.
-* Screener error spans are Unicode scalar (code point) indices: slice with `Array.from(text)`,
-  not UTF-16 string indices.
-* Playwright runs latency-gated specs (`screener.spec.ts`, < 50 ms scans) in the
-  `chrome-timed` project, after every other spec and alone: next to the agent spec's Python
-  subprocesses and the alert spec's OMS the best repeat scan measured 61 ms, alone 25–31 ms.
-* quant-node loads the quant-wasm subpath modules (`agent`, `alerts`, `orderflow`, `risk`,
-  `strategy`) as `.ts` through Node type stripping: a value import between them must name the
-  `.ts` file (`./agent.ts`); `./agent.js` only resolves under Vite and tsc.
-* mcp 2.x (`MCPServer`): a `ToolError` reaches the client as "Error executing tool NAME: …";
-  tests match the message after that prefix.
-* `alertEvaluate` takes a compiled rule (`alertCompile(...).rule`), never English: the OMS and
-  the browser compile first so a stored alert holds text, and evaluation never parses.
-* Certificates sign the payload text the Rust core writes, verbatim (the certificate carries it
-  as a string), so no JSON re-serialization can break a signature. WASM and native write
-  byte-identical payloads; `verify --reproduce` re-runs the six checks and compares
-  `report_sha256`.
-* The certificate signing key never enters a run directory, a log or a request: Python reads
-  `QT_CERTIFICATE_KEY`, a mode-600 `QT_CERTIFICATE_KEY_FILE` or
-  `$XDG_CONFIG_HOME/quantterminal/certificate-ed25519.pem` (created mode 600); the browser keeps
-  a non-extractable Ed25519 `CryptoKey` in IndexedDB (in memory when IndexedDB is unavailable).
-* Smart alerts fire only on bars newer than the last evaluated one (the first evaluation looks
-  at the latest bar only); an armed bracket's id is `alert-<alert>-<bar time>` and the fire
-  commits as `pending` before the send, so a bar never sends twice and a crash never re-sends
-  late. Live venues need `[alerts] live_actions = true`.
-* Risk: the Monte Carlo draws use the same xoshiro256** streams in Rust and the NumPy reference,
-  so the browser cockpit reproduces `fixtures/risk/risk.json` to 1e-9 (the E2E checks every VaR
-  and ES cell). Factors are orthogonalized in order (SPY, QQQ beyond SPY, BTC beyond both).
-* OpenBLAS (bundled with NumPy) and its LAPACK pick kernels, blocking and summation order by
-  CPU, so the same NumPy call differs in the last bits between machines: the risk fixture
-  regenerated on CI runners differed from one written here, first with the default kernels and
-  again with `OPENBLAS_CORETYPE=Haswell` pinned. `risk_fixtures.py` therefore calls no BLAS or
-  LAPACK: dot products, covariance, correlation, Cholesky, solves and Householder least squares
-  are plain Python on `math.fsum`, which gives the same bytes on every CPU. `quant_fixtures.py`
-  calls none either (it keeps the Haswell pin and one thread as a guard). Keep new reference
-  scripts off `@`, `np.dot`, `np.cov`, `np.corrcoef` and `np.linalg`.
-* Screener scan cost is the `g` stage's `arg_max(x, ts_open, N)` heaps (one per series; the
-  420-bar close list for RSI(14) is the largest), not the list lambdas. Window functions,
-  ordered `list()`, `list_grade_up`, struct heaps and two-pass semi-joins all measured slower.
-  One-bar series use the scalar `arg_max`, and conjuncts that need only `g` columns filter in
-  the `h` stage's `WHERE` so Wilder/EMA lambdas run on survivors only.
-* Sandbox: wasmi is built without its `wat` feature (text-format modules are not accepted, and
-  it keeps the WASM build small). `crates/creator-modules` is its own `no_std` workspace so its
-  `wasm32` release profile never touches the main workspace; verify.sh rebuilds the sample
-  modules and requires the committed bytes.
-* Yjs numbers are doubles: pycrdt hands the OMS `1.0` for an integer the browser wrote, so the
-  workspace reconciler turns whole floats back into ints before validating a bracket. Shared
-  drawings are a flat `Y.Map` keyed by drawing id (one entry per drawing) so concurrent edits
-  of different drawings never conflict.
-* R multiples on the ledger use the bracket's `realized_pnl`, which is already net of fees.
-* Browsers do not expose a WebSocket handshake's HTTP status, so `/v1/collab` accepts the
-  socket and closes it with code 4403 when the caller may not open the document.
-* y-webrtc peers get an awareness instance of their own that is never displayed (names and
-  roles come only from the server-stamped WebSocket awareness); providers use
-  `disableBc: true`, so tabs of one browser do not bypass the server's role checks.
-* y-websocket only notices a dead socket after its 30 s message timeout. The offline workspace
-  drops and resumes its socket on the window's `offline`/`online` events (Chrome's offline
-  emulation leaves open WebSockets alone, so the E2E depends on it).
-* The service worker exists in production builds only (`pnpm build && pnpm preview`, or
-  start.sh); `src/sw.ts` is type-checked by `tsconfig.sw.json`. The app registers it once the
-  WASM core and the lake have loaded, and precache downloads use `cache: 'no-store'`: sharing an
-  HTTP cache entry with the page's own fetch of the 33 MB DuckDB module made a private
-  window's in-memory cache fail both reads, and the lake never opened. Private windows keep
-  Cache Storage in memory, so the offline E2E uses a persistent profile.
-* WebKitGTK (the Linux desktop shell) has no OPFS: the lake runs in memory there and is saved
-  as IndexedDB snapshots (`src/data/snapshot.ts`). The shell has no service worker, so Web
-  Push is unavailable there (webhooks still work); its origins (`tauri://localhost`,
-  `http://tauri.localhost`) must be in the OMS `cors_origins`.
-* tauri-driver speaks W3C WebDriver: element references come back under the key
-  `element-6066-11e4-a52e-4f735466cecf`.
-* WebDriver clicks at coordinates computed before the click, so a layout shift in between (the
-  indicator legend wrapping onto a new header line under the Live bar) lands it on a neighbour.
-  The desktop smoke test clicks only once an element's box is unchanged between two polls
-  (Playwright's "stable" check) and waits for a panel tab's `aria-pressed`; it also waits for
-  tauri-driver to exit before deleting the WebKit profile (helpers still flush it: ENOTEMPTY).
-* The OMS `/health` route needs the bearer token like every other route (start.sh and the E2E
-  helpers send it); curl reads the header from a `-K <(…)` config so a token never appears on a
-  command line.
-* MCP 2.3 streamable HTTP protects loopback servers from DNS rebinding by default: a foreign
-  `Origin` gets 403 and a foreign `Host` 421 (pytest checks both). The OMS MCP server refuses
-  `--allow-live` over HTTP (stdio only).
-* Never put side effects in a React state updater: React may run it later, or twice.
-  `useCollab.leave()` once destroyed the next room's drawing sync from inside `setSession`,
-  so a member promoted to co-editor (which rejoins) stopped syncing.
-* Phone (after TradingView's app, which Rodrigo asked for on 2026-12-23): `App.tsx` renders `PhoneShell` instead of the desktop
-  shell when `useMobile()` says so (`?mobile=1` forces it) and marks `<html data-phone>`. Charts, dialogs and panels are the same
-  components: style them for a phone with the variants `phone:` and `short:` (a phone on its side), and ask `onPhone()` where
-  a class cannot say it. Never fork a component for the phone.
-* Phone: pages lie on the chart in a pile (`phonePages.ts`, tested), and the chart itself can lie on top of them, so closing it
-  leads back to the backtest a trade was opened from. `KEPT` pages stay mounted; a hidden page has no test ids of its own
-  (`phone-page` is the one on screen). `useBackButton` keeps one history entry per thing on top, and each dialog and sheet
-  adds one, so `page.goBack()` in a spec is the phone's back button.
-* Phone: page contents, dialogs and sheets carry the class `.touch` (`src/index.css`): fields of 40 px with 16 px text (iOS zooms
-  into smaller ones) and buttons of 40 px. Buttons with a `size-` class keep their own size. A grid that scrolls as a whole needs
-  `phone:min-h-auto` on its sections, or a small screen squeezes them over each other.
-* Phone: a finger hides what it points at, so drawing goes through `TouchAim` (drag anywhere to move the aim, tap to place, two
-  fingers for the chart), and `hitTest` takes the nearest handle within a finger's width. E2E specs send raw touch points over
-  CDP (`fingersOn` in `e2e/fingers.ts`) and measure a sheet's controls only once it rests (`restingBox`).
-* `App.tsx` hands panels objects that effects depend on (`target`): memoize them. A new `target` per render made the smart alert
-  panel's marker effect set state for ever.
-* `showInstrument` moves the chart to the nearest interval an instrument has bars for (`SeriesCatalog.nearest`) when it is not streamed.
-* The pump-and-dump screen blocks only with a market-side red flag such as an extreme target;
-  hype text alone flags the call (published with `flagged: true`).
-* Live: browsers never expose WebSocket ping frames (the browser answers Binance's pings
-  itself), so the browser transport checks liveness with a `LIST_SUBSCRIPTIONS` probe. Node's
-  `ws` runs with `autoPong: false` and pongs explicitly. Control messages stay at 4/s, one slot
-  under Binance's 5 incoming messages/s, so a pong always fits.
-* Live: browsers drop `:443` from `wss://data-stream.binance.vision:443/stream?...`; the E2E
-  matches the URL without it.
-* Live: `bookTicker` and `depth20@100ms` carry no time; they are stamped receive time + server
-  clock offset (`depthUpdate` has its own). The hub waits for the first clock sync (at most 5 s) before it connects or
-  backfills: rows stamped with offset 0 once froze `BookState`'s non-decreasing time hours
-  ahead, and `LiveTape` trimmed every trade.
-* Live: Hyperliquid candles carry no quote volume (estimated as volume × typical price) and the
-  last push before a roll can miss trades. The browser layers trades on the candle and
-  confirms the closed bucket from `candleSnapshot` 1.5 s after the roll; the Python feed
-  confirms the same way and falls back to the last push. `l2Book` with `fast: true` is 5
-  levels every 0.5 s (20 levels every 2–5 s without), so the book uses the `l2` channel instead:
-  a 20-level snapshot, then a diff about every 0.5 s (`c` is base64 raw DEFLATE, read with
-  `fflate`) whose removals are positions in the previous book. The hub falls back to the fast
-  `l2Book` when a server answers `l2` with an error.
-* Live book: `BookState` keeps two layers that never mix. The depth layer is the venue's sequenced
-  messages only (Binance: `depth@100ms` diffs over `GET /api/v3/depth?limit=5000`, checked by
-  update id; a missing id drops the book and takes a new snapshot, with a growing wait because each
-  costs 250 of 6,000 weight a minute). The top layer is the newest `bookTicker` / `bbo`, laid over
-  the depth while it is newer. Never write the top into the depth: the next diff would no longer fit
-  the book the venue sent it for. `reach` says how far the book is known; `grouped()` leaves out a
-  price step it knows only in part instead of showing too little size.
-* Order book on screen (`src/orderflow/OrderBook.tsx`, `LiveLadder.tsx`): canvases that read
-  `LiveBookView` in one `requestAnimationFrame` per change (`usePaint`), outside React. Footprints,
-  icebergs, absorption and snapshots run in a worker (`src/orderflow/worker.ts` through `useFlow`,
-  one run at a time, newest input wins). Recomputing them once a second on the main thread was the
-  lag of the old ladder. Rewinding (`dom-rewind`) freezes the tape; `orderflow-follow` returns.
-  The footprint settings (row ticks, imbalance, ratio, sides) are behind `orderflow-settings`.
-* Live: the cloud container's proxy refuses the Binance hosts; Hyperliquid answers (REST and a
-  WebSocket handshake, seen 2026-12-24). Unit tests run
-  on `fixtures/live`, the E2E replays them through `page.routeWebSocket` and `page.route`, the
-  Python tests through local websockets/HTTP servers, and `live:smoke` is the real-network
-  check on a machine with internet access (it honours `HTTPS_PROXY` through `nodeFetch` and
-  https-proxy-agent, since Node's fetch ignores it).
-* Live: chart panes read live bars from `LiveSeriesStore` taps and apply `candles.update` on
-  `requestAnimationFrame`; React snapshots the store at most once a second (closed bars and
-  REST pages on the next frame), so a fast market never re-renders the workspace per trade.
-* Live: the OMS opens its lake only through `lakelock.reading` / `writing`. DuckDB refuses a
-  read-only open while the same process holds a read-write connection, and the `[live]`
-  feeder writes the alerts lake that alerts, graduation, the ledger and the marketplace read.
-* Live: a live chart's series is `BTCUSDT` on `binance` (`BTC` on `hyperliquid`); smart alerts
-  created from it watch that series, which is what the OMS feeder streams for
-  `follow_alerts`. Execution symbols (`BTC-USDT` on `paper`) live in the bracket action.
-* Live: the top bar's venue, symbol and timeframe pickers and the badge describe the active
-  chart (`src/live/controls.ts`); the saved settings fill them only when that chart is not on a
-  live venue. A badge that read the last venue picked showed a streaming Binance chart as
-  "Reconnecting" for a Hyperliquid market nothing streamed. A chart with no stream reads
-  "This chart is not a live market"; before the first connection (clock sync) it reads "Connecting".
-* Shell: E2E specs drive the UI through `apps/web/e2e/shell.ts` (`pickTool`, `pickSymbol`, `pickTimeframe`, `pickLayout`,
-  `setIndicators`, `setSync`, `openPanel`, `resizePanel`, `openDataMenu`). Status lines (`status`, `lake-status`,
-  `live-persisted`, …) live in the closed Data menu: `toHaveText` reads them, but `waitFor` needs `{ state: 'attached' }`.
-  The right rail's `panel-book` is the order book, `panel-orderflow` the footprint and DOM ladder.
-  The open right panel and its width persist (`qt.shell.right-panel`, `qt.shell.panel-widths`) and its rail button
-  toggles, so after a reload use `openPanel`, never a bare click.
-* Shell: price scales use `groupedPriceFormat` (`src/chart/priceFormat.ts`, a per-series LWC custom format with
-  thousands separators); the order flow profile labels (POC, VAH, VAL) are price-axis views of the overlay primitive,
-  never canvas text over the footprint. Market panel empty states use `src/ui/EmptyState.tsx`: one action (a
-  `<label htmlFor>` opening the panel's import input, whose id is its test id), CLI commands only in the collapsed
-  "Advanced: CLI command" disclosure. The live latency figure sits in the Live tooltip and the Data menu
-  (`live-latency`), not on the toolbar.
-* Design (after TradingView's dark theme, which Rodrigo asked for on 2026-12-22): charts, pages and panels are black
-  (`--color-canvas`, `--color-panel`) and lie edge to edge, divided by one hairline (`--color-panel-edge`); the tab strip and
-  what floats above (menus, dialogs, cards) are a step lighter. The root font is 15 px.
-  Text is 13 px (`text-xs`) or 14 px (`text-sm`) and up; only badges and figures inside small cells go down to 11 px.
-* Design: the interface is neutral and colour belongs to the market: green and red for price direction, coin icons, company
-  logos, and `--color-mark` for what the user or the engine marks on a chart. Tokens are in `src/index.css`; canvases and
-  Lightweight Charts read the same values from `src/ui/palette.ts` (`palette.test.ts` compares them), so never write a
-  hex colour in a component (the heatmap's seven steps are in `src/heatmap/scale.ts`). No outlines around controls inside a
-  panel: inputs and buttons are filled (`bg-panel-raised`), a chosen one is `bg-edge-strong`, the one primary action of a view is white (`bg-ink text-canvas`). Labels are sentence case, never all caps.
-* Panels: a right panel's body is a Tailwind `@container`, so lay it out by its own width (`@[640px]:`), never by the
-  window (`2xl:` made the risk cards overlap). The root font is not 16 px, so named container sizes (`@2xl`) are
-  smaller than they read: write pixels. Controls nested in a `bg-panel-raised` surface step one shade up through the
-  `.bg-panel-raised > *` rule in `src/index.css`.
-* Heatmap sources (`src/heatmap/feeds.ts`, `packages/sdk-ts/src/market/quotes.ts`), all keyless: CoinGecko `/coins/markets`
-  for coins and `/rwas/markets?asset_type=stock|etf` for tokenized shares and funds (prices, changes over five windows,
-  logos); the holdings files of iShares index funds for members, sectors, weights and closing prices. CoinGecko allows a few
-  requests a minute per address: `MarketFeeds` asks one at a time, waits after a 429 and keeps every answer in IndexedDB, so
-  never call CoinGecko next to it. A quote without a 24 h change is a token nobody trades: its price is months old (`isLive`).
-* iShares answers no other site's pages, so the app's own server fetches its files (`apps/web/feedsPlugin.ts`, `/feeds/ishares/*`,
-  in `vite` and `vite preview`; the desktop shell has none and offers a file import). They are for personal use: never commit a
-  real one. The plain address can be a session behind what it gives with a `?day=` query; the server asks both, so two sessions
-  are often known at once, and `ClosesStore` keeps up to 26 on the device. Two closes colour the members without a live price
-  (`closingChange`, which leaves out a change that is a split).
-* The crypto map writes the lake's `crypto` snapshot at most every 12 h (`keep.ts`): the screener's market caps come from there.
-* The heatmap is one canvas. Tests read `data-tiles`, `data-picked`, `data-zoom` and the table view, not pixels. E2E specs answer
-  its sources with `installFeeds` (`e2e/feeds.ts`), made-up figures in the shape of the real answers.
-* Company names and logos (`useCompany`, `src/heatmap/companies.ts`) come from answers the heatmap has kept, never from a request
-  of their own: the watchlist, the search and the legend must not spend CoinGecko's few requests. Images load only from the two
-  CoinGecko hosts the parser lets through, which the desktop shell's CSP names too.
-* Tabs (`src/shell/pages.ts`, `useTabs.ts`): a tab is a symbol or `page:<module>`. `PAGE_MODULES` are the panels that can be a page;
-  the same component renders in both places, so it must lay itself out by its container. While a page is shown the chart keeps
-  its state and `withoutChart` switches its shortcuts off. E2E: `openPage`.
-* Quotes in lists (`quoteOf`): price, reference and time come from one source, the newest of the live tick, the venue's market list
-  and the saved bars. Mixing them gave the watchlist another change than the details beside it. `useMarketList` asks again every
-  five minutes while the page is visible, or markets nobody streams would stand still.
-* Charts: the countdown to the bar's close is a second label right under the price label, as wide as it (`scaleLabels.ts`); in
-  the price's own label it hid the price. `offsetAfterResize` keeps the space right of the last bar in proportion when a pane
-  changes its width; without it a small pane showed two candles.
-* Coin icons: `<PairMark instrument="BTCUSDT@binance" />` (`src/coins`) shows the coin with its quote asset on the
-  corner, a currency's flag, or two letters when no icon is known. `src/coins/coins.webp` and `sheet.json` are generated
-  by `node scripts/coin-icons.ts` in `apps/web` (needs Chrome; `--preview DIR` writes a labelled sheet) from the packages
-  pinned by integrity in `coin-icons.lock.json`. Look at the preview after adding a ticker: icon sets reuse tickers for
-  other coins, so doubtful ones are left out and show letters. The licences ship in `public/licenses/icons.txt`.
-* Charts: an indicator on a chart is an `IndicatorInstance` (key, catalog id, changed inputs, changed styles, hidden), so
-  one can be added twice. Only changes are stored, and everything read from storage or a shared document goes through
-  `readInstance`, `readWorkspace`, `readStyle`/`readProps`, which drop what they do not know.
-* Charts: price-driven types (Renko, line break, range bars, Kagi, point and figure) are bars like any other, made by
-  `shownBars`; indicators, drawings and the legend work on what is on screen. Their times are the source bar's, spread
-  over its span, because Lightweight Charts needs strictly rising times in whole seconds. A brick size typed for one
-  market can be tiny for the next: `stepOf` raises it before a series is cut into tens of thousands of bricks (that froze
-  the page), and a pane that changes instrument goes back to the automatic size.
-* Charts: Lightweight Charts raises no event for `setCrosshairPosition` or `clearCrosshairPosition`, so a pane that follows
-  another calls `hoverBar` itself. A pane reports that the pointer left only after the next pane has it: `SyncHub` listens to
-  the pane that leads and drops the others' reports.
-* Charts: the legend of a small pane (grids of nine or sixteen) shows the market and its change only; everything else in it
-  carries the `roomy:` variant (`src/index.css`, a container query on the pane).
-* Chart settings (`src/chart/settings.ts`, `ChartSettingsDialog.tsx`): one object for the whole workspace. A new one needs a
-  default, a line in `readChartSettings` and a control; `settings.test.ts` fails when a key is not read back. A template is a
-  *look* (`lookOf`): everything but the keys of trading and alerts, so choosing one never hides an order. Templates are the
-  `templates` map of the workspace document (`KeptList`); `templateOf` compares looks key by key, since the order of
-  keys changes on the way through storage. Volumes and "messages stay" belong to the device (`src/alerts/notices.ts`, `qt.notices`), not to the workspace.
-  So does the user's own fill sound (`src/alerts/fillSound.ts`, IndexedDB): never sent anywhere, and never commit a sound without a licence for it.
-* Chart colours on a light background: `neutralsOn(background)` gives the greys, `inksOf(settings)` turns the lines and texts
-  nobody has changed dark, and `ChartPane` sets `data-light`, which swaps the tokens under it (`[data-light]` in `index.css`,
-  tested equal to `LIGHT` in `palette.ts`). Text over the chart must use tokens or `neutralsOn`, never `PALETTE.ink`.
-* Charts: `logicalToCoordinate` answers 0 for an index that is not whole. A line between two bars (`dayBreaks.ts`) is the middle of
-  the coordinates of both.
-* Dialogs lie on `z-[60]`; popovers, menus and submenus on `z-[65]`, or a colour picker opens behind the dialog that holds it.
-* Settings that show on the chart at once live in a `SettingsWindow` (`src/ui/SettingsWindow.tsx`): not modal on a desktop, moved by its
-  title bar, kept inside the page by `inside` (`place.ts`), opened again where the last one of its `kind` was left. Clicks outside do not
-  close it. `useShortcuts` lets the keyboard reach the chart behind it (`data-floating`) unless the focus is inside, and `ChartDialogs`
-  closes it when its indicator or drawing is gone or a page covers the chart. On a phone it is a bottom sheet like every dialog.
-  What it changes on a pane is undone by that pane's id, not by the active one: the user can click another chart while it is open.
-* Intervals: `src/shell/intervalGroups.ts` has the list, the names (`1D`, `1W`, `1M`) and the reading of what is typed (`readInterval`);
-  `IntervalMenu` and the phone's `IntervalSheet` draw it. The dot is green only while that interval streams (`intervalLive` in `App.tsx`).
-  Ticks and ranges are left out of the menu: they need every single trade of the past, and only those since the chart opened are known.
-* Months, quarters and years (`1M`, `3M`, `6M`, `12M`) have no fixed length: `bucketStart` in `resample.ts` counts calendar months, and
-  `barEnd`/`spanOf` (`src/workspace/barSpan.ts`) say when a bar ends. Never compute a bar's end as `ts_open` plus a timeframe in ms.
-* Drawings: `placeDrawing` turns a drawing into shapes; the painter and `hitTest` use the same shapes. A new tool needs a
-  kind, label, point count and rail icon plus a case in `Builder.build`; `shapes.test.ts` draws and clicks every kind.
-* Drawings: a style or option the user picks for one kind becomes the default of the next one of that kind
-  (`defaults.ts`, `qt.drawing.defaults`). Drawings live in the offline workspace document, never in a saved layout.
-* Charts: `autoscaleInfoProvider: () => null` keeps far levels (pivot points) from squashing the candles, and
-  `chart.priceScale('right', pane)` options merge into the chart's defaults, so `IndicatorLayer.rebuild` sets them for
-  every pane again.
-* Price alerts (`qt.price-alerts`) work while the page is open, with no server; the panel says so and offers smart alerts
-  (OMS) for the rest. They compare looks at the market, so a wick between two looks counts and one already seen does not.
-  A channel has two lines on the chart and a move in percent has its targets as lines: `levelsOf` names them. A line id is the
-  alert's id and a part after `/` (`/2` the other edge, `/c1` the second condition, `/d0` a drawing followed), and
-  `alertIdOf` gives the alert back. A move that fires again is measured from there.
-* Price alerts are looked at in one of two ways (`needsBars`, `src/alerts/useAlertWatch.ts`). The price against numbers or a
-  drawing: with every tick, and levels that moved since the last look carry the price along (`carried`), so dragging a
-  line over the market never fires. Indicators, several conditions and "when the bar has closed": bar by bar in
-  `onBars.ts`, on the alert's own interval, which `App.tsx` streams (`alertSeries`) and loads (`wantedSeries`). `null`
-  values (bars or a script run missing) mean wait, never "false": the look must not move on.
-* Alerts hold an indicator's id and inputs, not its place on a chart, and a drawing's id and line (`src/drawings/levels.ts`,
-  whose test proves that every level lies on a shape the painter draws). A new drawing kind with lines needs a case in
-  `linesOfDrawing` and `levelAt`; an indicator needs nothing (`options.test.ts` runs the whole catalog).
-* Orders on the chart: `src/trade/orders.ts` has the rules (pure, tested), `useOrders` the one list and its polling, and
-  `OrderLayer` the lines and tags, placed on every paint outside React. While a line is dragged or its request is under way the
-  tag shows the asked price (`data-busy`), then what the OMS answered. Chart symbols become execution symbols in
-  `executionSymbol` (`BTCUSDT@binance` → `BTC-USDT`, `BTC@hyperliquid` → `BTC-PERP`). Orders on a venue that is not simulated ask first.
-* Sell and Buy on the chart (`src/shell/QuickOrder.tsx`, `data-state`): `instant` (signed in, a simulated venue) sends a market bracket
-  with one press, with a stop 0.5 % and a target 1 % away (from the OMS's own price when the chart is not live); `ticket` (a real venue,
-  lit too) and `off` (signed out, unlit) open the order ticket. The quantity is kept per market on the device
-  (`src/trade/quantity.ts`). A press leaves no focus behind, or the space bar would trade again. `--color-buy` is for the Buy button only.
-* A buy and a sell on one market are two positions, each with its own stop and target (decided on 2026-12-24): a Sell never closes
-  or shrinks a Buy. The paper venue keys positions by account, symbol and side (`position_id` ends in `:long` or `:short`), and sorts a
-  state file from before that by its fills. Risk adds both sides up, and leaves out a market where they come to nothing.
-* OMS: `POST /v1/brackets/{id}/reverse` (`reverse.py`) flattens first and opens the other way only once the old bracket has ended; 409
-  means it is still closing and nothing else was sent. `position` of a bracket is its size and never negative: the side is
-  `order.side`. `GET /v1/accounts/{id}/fills` reads the fills the arrows and the fill sound come from; the page asks for them
-  again from 15 minutes back, because a venue may report one late, and rings only for ids it has not seen.
-* OMS: a paper venue with `live = true` (what `start.sh --paper-live` gives) fills at live Binance and Hyperliquid prices;
-  it connects only for markets with an order or a position. Without it nothing fills until someone posts a book. Its state
-  file is `<database directory>/<venue>.state.json` unless `state` says otherwise.
-* OMS: a waiting entry moves through `EntryMoveRequested` in the state machine; the OMS refuses a trigger
-  the market has passed already, and the chart also a limit that would trade at once (`moveProblem`). `shift_exits` keeps the
-  distance of stop and targets.
-* Strategy Tester: `src/tester/report.ts` works out everything the report shows from the backtest and the bars it ran on
-  (`Ran`), so a chart that has moved on cannot mix two series; trade marks are tied to the pane and its series key for the
-  same reason. The equity chart is Lightweight Charts, never one SVG point per bar.
-  Yearly growth and Calmar show only for runs of 30 days and more (`coversYearly`): a good afternoon grows to 10^17 % a year.
-* Replay: opening the panel lets the next click on the chart pick the start (`useReplay().picking`, `onReplayPick` on
-  `ChartPane`); the clicked bar stays as the last one shown. A drag still scrolls, so a click is a press without a move.
-  E2E specs that click a chart with the replay panel open must press Escape or start the replay first.
-* E2E: an init script (`page.addInitScript`) runs before `document.documentElement` exists; an error there skips the rest of it
-  silently. Keep what it records on `window`.
 * E2E: Playwright reuses whatever answers on port 4173, also a server of another checkout: compare two versions only after
   checking the bundle name each one serves. Vite refuses a second `preview` of the same project on any port, which stops
   `start.sh --self-test` while one runs.
-* App icon: `apps/desktop/scripts/icons.py` draws the white `BrandMark` on a black tile at every size for the PWA and the desktop
-  bundle. Chrome (144 and newer) takes a new icon for an installed app only when the icon's address in the manifest changes, so give
-  the files in `public/icons` other names when the picture changes; `appIcon.test.ts` fails when a name has no file.
-* `?` or `Ctrl+/` lists the shortcuts: `shortcutOf` and `SHORTCUTS` in `QuickDialogs.tsx` hold the same keys, change both.
 * TradingView is a reference for behaviour only: never copy its code, icons, logo or texts.
 * Repo code is hand-formatted at about 180 columns, not prettier-formatted: never run prettier over existing files
   (it rewrites thousands of lines); format only new files or a single JSX block (`--print-width 180 --single-quote`).
-* Live: `BinanceHistory.syncClock` keeps the fastest of `CLOCK_SAMPLES` `/api/v3/time` round trips (NTP style). One
-  cold sample includes DNS/TCP/TLS before the server stamps its time and overstated trade ages by ~300 ms.
-* Shell: charts hide the Lightweight Charts logo (`attributionLogo: false`); the licence's attribution and link sit in
-  the Data menu's About line instead, so keep them there. Canvas text names the fonts (`"IBM Plex Sans"`, `"IBM Plex
-  Mono"`) and the service worker precaches the `woff2` files, so offline reloads keep the type.
-* Live: when the lake holds older bars of a live series, the first backfill (newest 1,000 bars) leaves a hole between
-  them; `useLiveFeed` finds it with `newestHole` and fills it with `LiveHub.stitch` (paged REST, once per hole). This
-  was the vertical jump on `BTC@hyperliquid 1m`. Hyperliquid serves only its newest ~5,000 candles per interval, so
-  an older hole can stay; the chart then shows it as a gap rather than joining unrelated prices.
-* Live: a backfill or gap fill that fails is owed (`Series.owed`) and retried with backoff from the
-  oldest missing bar; HTTP 4xx other than 408 and 429 is final. The hub passes each trade on once
-  per market (`RecentIds`): rotations overlap two sockets, and tapes would double their CVD.
-* Live: streams changed while a socket is still opening are aligned in `onOpen`, never earlier (a
-  Binance URL has its streams fixed); a socket that has not opened after `deadAfterMs` is replaced.
-* Live: rows wait for the lake in `LiveSaver` (`apps/web/src/live/saver.ts`), which keeps what a
-  failed write left and drops only rows the lake can never accept.
-* Charts: a tick redraws indicator and compare lines through `drawLine` (`changedFrom` in
-  `src/indicators/series.ts`), which updates the newest points and calls `setData` only when an
-  earlier value moved. `setData` on six lines of 50,000 bars blocks the page for about 375 ms.
-* Live: Hyperliquid builder-deployed (HIP-3) perps are named `dex:COIN` (`xyz:SP500`,
-  case-sensitive, lower-case dex) in every subscription and `candleSnapshot`. The market list
-  asks `perpDexs` for the dex names and `metaAndAssetCtxs` with `dex` for each (`[meta,
-  ctxs]`, aligned); the parser refuses coins without the asked dex's prefix. Each dex settles
-  in its `collateralToken`, a spot token priced through its USDC pair (`spotMetaAndAssetCtxs`).
-  Python `LiveMarket.parse` reads the
-  timeframes after the last colon only when they look like timeframes (`xyz:SP500:5m`). The
-  web market-list cache key is `qt.live.markets.v2.<venue>` (v1 lists had no dexes).
-* Live: real Hyperliquid answers differ from the documented examples, so check community SDK
-  types or recorded responses before trusting a doc page. `allPerpMetas` returns each dex's meta
-  only (no asset contexts), and `spotMetaAndAssetCtxs` returns more contexts than spot pairs
-  (1,209 against 361 on 2026-12-19), not in universe order, each named by `coin`; the first list
-  built from the docs failed on the spot contexts and would have failed on `allPerpMetas`. Spot
-  contexts are matched by `coin`.
-* Live: market lists sort across quotes by dollar volume, each quote priced through its USDT
-  pair (`EURUSDT`, or `1 / USDTTRY`). Binance lists symbols outside `A-Z0-9` (a Chinese-named
-  pair in 2025); the stream client rejects them, so the list leaves them out (and halted or
-  spot-disabled pairs), and Hyperliquid coins outside `[a-z0-9]:` + `[A-Za-z0-9]`.
 
 ## Contracts not stated above
 
