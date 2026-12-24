@@ -9,7 +9,7 @@ describe('palette', () => {
     const css = readFileSync(new URL('../index.css', import.meta.url), 'utf8');
     const light = css.slice(css.indexOf('[data-light] {'));
     const token = (name: string, from = css) => new RegExp(`--color-${name}: (#[0-9a-f]{6});`).exec(from)?.[1];
-    const names = { canvas: 'canvas', panel: 'panel', raised: 'panel-raised', hover: 'panel-hover', line: 'panel-edge', edge: 'edge-strong', grid: 'grid', ink: 'ink', muted: 'ink-muted', faint: 'ink-faint', up: 'up', down: 'down', warn: 'warn', mark: 'mark' } as const;
+    const names = { canvas: 'canvas', panel: 'panel', raised: 'panel-raised', hover: 'panel-hover', line: 'panel-edge', edge: 'edge-strong', grid: 'grid', ink: 'ink', muted: 'ink-muted', faint: 'ink-faint', up: 'up', down: 'down', warn: 'warn', mark: 'mark', buy: 'buy' } as const;
     expect(Object.fromEntries(Object.entries(names).map(([key, name]) => [key, token(name)]))).toEqual(PALETTE);
     expect(Object.fromEntries((Object.keys(LIGHT) as (keyof typeof LIGHT)[]).map((key) => [key, token(names[key], light)]))).toEqual(LIGHT);
   });

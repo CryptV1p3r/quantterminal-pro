@@ -7,6 +7,7 @@ import { OmsError, omsRequest } from '../screener/omsAlerts.ts';
 import { cn } from '../ui/cn.ts';
 import { ConnectOms, useOmsReady } from '../ui/ConnectOms.tsx';
 import { defaultExits, executionSymbol, placedText, stopEntryLimit, type BracketRow, type EntryType, type Side } from './orders.ts';
+import { readQty } from './quantity.ts';
 import type { Orders } from './useOrders.ts';
 
 interface PreviewRow {
@@ -49,12 +50,10 @@ const label = 'flex flex-col gap-1 text-[13px] text-ink-faint';
  */
 export function TradePanel({ instrument, lastPrice, draft, orders }: TradePanelProps) {
   const oms = useOms().session.connection;
-  const { account, setAccount, brackets, positions, refresh } = orders;
-  const [venue, setVenue] = useState('paper');
+  const { account, setAccount, venue, setVenue, brackets, positions, refresh } = orders;
   const [symbol, setSymbol] = useState(() => executionSymbol(instrument));
   const [side, setSide] = useState<Side>('BUY');
   const [type, setType] = useState<EntryType>('MARKET');
-  const [qty, setQty] = useState('0.01');
   const [entry, setEntry] = useState('');
   const [target, setTarget] = useState('');
   const [stop, setStop] = useState('');
@@ -63,6 +62,7 @@ export function TradePanel({ instrument, lastPrice, draft, orders }: TradePanelP
   const [busy, setBusy] = useState(false);
 
   useEffect(() => setSymbol(executionSymbol(instrument)), [instrument]);
+  const qty = orders.qtyOf(symbol, lastPrice);
   const reference = type !== 'MARKET' && entry !== '' ? Number(entry) : lastPrice;
   const fillExits = useCallback((s: Side, price: number | null) => {
     if (price === null || !Number.isFinite(price)) return;
@@ -82,7 +82,6 @@ export function TradePanel({ instrument, lastPrice, draft, orders }: TradePanelP
   const connected = useOmsReady();
 
   const body = useMemo(() => {
-    const q = Number(qty);
     const px = type === 'MARKET' ? (lastPrice ?? Number(entry)) : Number(entry);
     return {
       account_id: account,
@@ -91,7 +90,7 @@ export function TradePanel({ instrument, lastPrice, draft, orders }: TradePanelP
       side,
       entry_type: type,
       entry_price: px,
-      qty: q,
+      qty: readQty(qty) ?? 0,
       take_profit_legs: [{ target_price: Number(target), qty_fraction: 1 }],
       stop_loss_leg: { stop_price: Number(stop) },
       ...(type === 'STOP_LIMIT' && Number.isFinite(px) ? { policy: { entry_limit_price: stopEntryLimit(side, px) } } : {}),
@@ -187,7 +186,7 @@ export function TradePanel({ instrument, lastPrice, draft, orders }: TradePanelP
           </label>
           <label className={label}>
             Quantity
-            <input data-testid="trade-qty" inputMode="decimal" className={field} value={qty} onChange={(e) => setQty(e.target.value)} />
+            <input data-testid="trade-qty" inputMode="decimal" className={field} value={qty} onChange={(e) => orders.setQty(symbol, e.target.value)} />
           </label>
           <label className={label}>
             {TYPES.find((t) => t.id === type)?.price}
@@ -218,7 +217,7 @@ export function TradePanel({ instrument, lastPrice, draft, orders }: TradePanelP
           <button
             type="button"
             data-testid="trade-preview"
-            disabled={!connected || busy || symbol === '' || !(Number(qty) > 0)}
+            disabled={!connected || busy || symbol === '' || readQty(qty) === null}
             className="h-8 rounded-md bg-panel-raised px-3 text-ink phone:h-11 phone:px-4 phone:text-[15px] hover:bg-panel-hover disabled:opacity-40"
             onClick={() =>
               void run(async () => {
@@ -227,7 +226,7 @@ export function TradePanel({ instrument, lastPrice, draft, orders }: TradePanelP
                   account_id: account,
                   symbol,
                   side,
-                  qty: Number(qty),
+                  qty: readQty(qty),
                   ...(type !== 'MARKET' && entry !== '' ? { limit_price: type === 'LIMIT' ? Number(entry) : stopEntryLimit(side, Number(entry)) } : {}),
                 });
                 setPreview(p);

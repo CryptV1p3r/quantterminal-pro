@@ -42,7 +42,10 @@ describe('series catalog', () => {
     expect(catalog.nearest('ETHUSDT@binance', '1m')).toBe('5m');
     const daily = new SeriesCatalog(groupSeries(bars('BTCUSDT', '1d', 10, 86_400_000)));
     expect(daily.nearest('BTCUSDT@binance', '1m')).toBe('1d');
-    expect(daily.nearest('BTCUSDT@binance', '1M')).toBe(daily.timeframes('BTCUSDT@binance').at(-1));
+    expect(daily.nearest('BTCUSDT@binance', '1M')).toBe('1M');
+    // Weeks cannot be cut into months: the longest it has.
+    const weekly = new SeriesCatalog(groupSeries(bars('BTCUSDT', '1w', 10, 7 * 86_400_000)));
+    expect(weekly.nearest('BTCUSDT@binance', '1M')).toBe('1w');
     expect(daily.nearest('ETHUSDT@binance', '1m')).toBeNull();
   });
 

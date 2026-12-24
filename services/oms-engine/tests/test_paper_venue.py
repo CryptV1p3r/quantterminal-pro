@@ -4,6 +4,7 @@ positions, persistence and previews."""
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from typing import Any
 
@@ -279,7 +280,7 @@ async def test_amend_moves_to_the_back_of_the_new_queue_and_can_cross() -> None:
     assert isinstance(gone[0], OrderRejected)
 
 
-async def test_positions_use_average_cost_and_flip() -> None:
+async def test_positions_use_average_cost() -> None:
     v, _ = await venue()
     await v.place(order("a.1", "BUY", "MARKET", 1.0))  # 100.0
     await v.idle()
@@ -292,13 +293,66 @@ async def test_positions_use_average_cost_and_flip() -> None:
     [p] = await v.positions("acct")
     assert p.unrealized_pnl == pytest.approx((102.0 - 301.0 / 3) * 3)
     assert p.margin_used == pytest.approx(3 * 102.0)
-    await v.place(order("a.3", "SELL", "MARKET", 4.0))  # 99.5, 99.0 x3
+    await v.place(order("a.3", "SELL", "MARKET", 2.0, reduce_only=True))  # 99.5, 99.0
     await v.idle()
     [p] = await v.positions("acct")
-    assert p.net_qty == pytest.approx(-1.0)
-    assert p.avg_entry == pytest.approx(99.0)
+    assert p.net_qty == pytest.approx(1.0)
+    assert p.avg_entry == pytest.approx(301.0 / 3)
+    fees = (301.0 + 198.5) * 0.0005
+    assert p.realized_pnl == pytest.approx(198.5 - 2 * 301.0 / 3 - fees)
     assert p.issues() == []
     assert await v.positions("other") == []
+
+
+async def test_a_long_and_a_short_stand_side_by_side() -> None:
+    v, sink = await venue()
+    await v.place(order("long.1", "BUY", "MARKET", 1.0))  # 100.0
+    await v.idle()
+    await v.place(order("short.1", "SELL", "MARKET", 1.0))  # 99.5
+    await v.idle()
+    long, short = await v.positions("acct")
+    assert [(p.position_id, p.net_qty, p.avg_entry) for p in (long, short)] == [
+        ("acct:paper:BTC-USDT:long", 1.0, 100.0),
+        ("acct:paper:BTC-USDT:short", -1.0, 99.5),
+    ]
+    assert (long.issues(), short.issues()) == ([], [])
+    # Each has its own stop, and one that closes leaves the other alone.
+    for exit_ in (
+        order("long.2", "SELL", "STOP_MARKET", 1.0, trigger_price=97.0, reduce_only=True),
+        order("short.2", "BUY", "STOP_MARKET", 1.0, trigger_price=103.0, reduce_only=True),
+    ):
+        assert isinstance((await v.place(exit_))[0], OrderAccepted)
+    await v.idle()
+    await v.on_trade("BTC-USDT", 97.0, 1.0, "SELL", 5)
+    await v.idle()
+    assert [f.qty for f in sink.of(OrderFilled, "long.2")] == [pytest.approx(1.0)]
+    assert sink.of(OrderFilled, "short.2") == []
+    long, short = await v.positions("acct")
+    assert (long.net_qty, short.net_qty) == (0.0, -1.0)
+    assert short.unrealized_pnl == pytest.approx(2.5)
+
+
+async def test_positions_from_an_older_file_are_separated(tmp_path: Path) -> None:
+    v, _ = await venue(tmp_path)
+    for o in (
+        order("a.1", "BUY", "MARKET", 1.0),  # 100.0
+        order("a.2", "SELL", "MARKET", 0.4, reduce_only=True),  # 99.5
+        order("b.1", "SELL", "MARKET", 0.6),  # 99.5
+    ):
+        await v.place(o)
+        await v.idle()
+    before = await v.positions("acct")
+    assert [p.net_qty for p in before] == [pytest.approx(0.6), pytest.approx(-0.6)]
+    await v.stop()
+    # The older file had one position for both, which came out flat.
+    [file] = [p for p in tmp_path.iterdir() if p.suffix == ".json"]
+    state = json.loads(file.read_text())
+    state["positions"] = [
+        {"account_id": "acct", "symbol": "BTC-USDT", "qty": 0, "avg": 0, "realized": 0, "fees": 0}
+    ]
+    file.write_text(json.dumps(state))
+    again, _ = await venue(tmp_path)
+    assert await again.positions("acct") == before
 
 
 async def test_state_survives_a_restart(tmp_path: Path) -> None:

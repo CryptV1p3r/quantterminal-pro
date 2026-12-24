@@ -1,11 +1,11 @@
 /** Small dialogs the keyboard opens: a date to go to, an interval to switch to, and the list of shortcuts. */
 
-import { isValidTimeframe, timeframeDurationMs } from '@quantterminal/sdk';
 import { useState } from 'react';
 
 import { Dialog, DialogContent } from '../ui/primitives.tsx';
 import { FIELD } from '../ui/style.tsx';
 import { cn } from '../ui/cn.ts';
+import { intervalName, readInterval } from './intervalGroups.ts';
 import { localInput, zonedTime } from './zonedTime.ts';
 
 const PRIMARY = 'h-9 rounded-md bg-ink px-3.5 text-[14px] font-medium text-canvas hover:bg-accent-strong disabled:opacity-40';
@@ -53,21 +53,6 @@ export function GoToDialog({ timeZone, from, to, onGo, onClose }: GoToDialogProp
   );
 }
 
-/** What someone typed as a timeframe: `15` is minutes, `4h`, `1D`, `2W`, `1M` (months). `null` when it is not one. */
-export function readInterval(text: string): string | null {
-  const m = /^(\d{1,4})\s*([smhdw]|min|M)?$/i.exec(text.trim());
-  if (m === null) return null;
-  const count = Number(m[1]);
-  const raw = m[2] ?? 'm';
-  const unit = raw === 'M' ? 'M' : raw.toLowerCase() === 'min' ? 'm' : raw.toLowerCase();
-  // Whole hours and days are written in the larger unit, the way stored series are named.
-  let tf = `${count}${unit}`;
-  if (unit === 'm' && count > 0 && count % 1440 === 0) tf = `${count / 1440}d`;
-  else if (unit === 'm' && count > 0 && count % 60 === 0) tf = `${count / 60}h`;
-  else if (unit === 'h' && count > 0 && count % 24 === 0) tf = `${count / 24}d`;
-  return isValidTimeframe(tf) ? tf : null;
-}
-
 interface IntervalDialogProps {
   /** The digit that opened it. */
   initial: string;
@@ -75,14 +60,6 @@ interface IntervalDialogProps {
   available: (tf: string) => boolean;
   onPick: (tf: string) => void;
   onClose: () => void;
-}
-
-const UNITS: Record<string, string> = { s: 'second', m: 'minute', h: 'hour', d: 'day', w: 'week', M: 'month' };
-/** `45m` → `45 minutes`. */
-export function intervalName(tf: string): string {
-  const unit = UNITS[tf.at(-1) ?? ''] ?? '';
-  const count = Number(tf.slice(0, -1));
-  return `${count} ${unit}${count === 1 ? '' : 's'}`;
 }
 
 export function IntervalDialog({ initial, available, onPick, onClose }: IntervalDialogProps) {
@@ -121,9 +98,6 @@ export function IntervalDialog({ initial, available, onPick, onClose }: Interval
     </Dialog>
   );
 }
-
-/** Shorter first; `null` durations (unknown units) last. */
-export const byDuration = (a: string, b: string): number => (timeframeDurationMs(a) ?? Number.POSITIVE_INFINITY) - (timeframeDurationMs(b) ?? Number.POSITIVE_INFINITY);
 
 const SHORTCUTS: readonly { title: string; keys: readonly [string, string][] }[] = [
   {

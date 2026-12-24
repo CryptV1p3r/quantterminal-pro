@@ -9,8 +9,9 @@
  * half (1, 2, 2.5 or 5 times a power of ten), so it rarely changes as bars arrive.
  */
 
-import { timeframeDurationMs, type NormalizedBar } from '@quantterminal/sdk';
+import type { NormalizedBar } from '@quantterminal/sdk';
 
+import { spanOf } from '../workspace/barSpan.ts';
 import type { PriceDrivenType } from './types.ts';
 
 export interface SyntheticOptions {
@@ -67,7 +68,7 @@ interface Move {
 function toBars(source: readonly NormalizedBar[], moves: readonly Move[]): NormalizedBar[] {
   const first = source[0];
   if (first === undefined) return [];
-  const span = timeframeDurationMs(first.timeframe) ?? 60_000;
+  const span = spanOf(first.timeframe);
   const perBar = new Map<number, number>();
   for (const move of moves) perBar.set(move.at, (perBar.get(move.at) ?? 0) + 1);
   const seen = new Map<number, number>();

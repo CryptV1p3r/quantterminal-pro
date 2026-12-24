@@ -10,7 +10,9 @@
  * including orders placed later, and stepping forward again replays it identically.
  */
 
-import { timeframeDurationMs, type NormalizedBar } from '@quantterminal/sdk';
+import type { NormalizedBar } from '@quantterminal/sdk';
+
+import { barEnd } from '../workspace/barSpan.ts';
 
 /** One price in the replay sequence. */
 export interface ReplayTick {
@@ -55,7 +57,7 @@ export function buildTicks(
       trades.forEach((t, k) => ticks.push({ time: t.time, price: t.price, size: t.size, bar: i, opens: k === 0 }));
       continue;
     }
-    const duration = timeframeDurationMs(bar.timeframe) ?? 60_000;
+    const duration = barEnd(bar.ts_open, bar.timeframe) - bar.ts_open;
     const path = barPath(bar);
     path.forEach((price, k) =>
       ticks.push({ time: bar.ts_open + (k * duration) / path.length, price, size: bar.volume / path.length, bar: i, opens: k === 0 }),
@@ -71,7 +73,7 @@ export function tradesByBar(bars: readonly NormalizedBar[], trades: readonly Rec
   for (const trade of trades) {
     while (b < bars.length) {
       const bar = bars[b] as NormalizedBar;
-      const end = bar.ts_open + (timeframeDurationMs(bar.timeframe) ?? 60_000);
+      const end = barEnd(bar.ts_open, bar.timeframe);
       if (trade.time < end) break;
       b += 1;
     }

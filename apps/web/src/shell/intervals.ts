@@ -4,12 +4,12 @@ import { useEffect, useMemo, useState } from 'react';
 
 import { isValidTimeframe } from '@quantterminal/sdk';
 
-import { byDuration } from './QuickDialogs.tsx';
+import { byDuration } from '../workspace/barSpan.ts';
 
 const KEY = 'qt.shell.intervals';
 /** Starred until the user picks their own. */
 const FIRST_FAVORITES = ['1m', '5m', '15m', '1h', '4h', '1d'];
-/** Starred intervals beyond this do not fit the toolbar. */
+/** Starred intervals beyond this do not fit the toolbar: one has to go before another can come. */
 export const MAX_FAVORITES = 8;
 
 interface Stored {
@@ -52,7 +52,7 @@ export function useIntervals(): IntervalBook {
   return useMemo(
     () => ({
       ...stored,
-      star: (tf, on) => setStored((s) => ({ ...s, favorites: on ? [...new Set([...s.favorites, tf])].sort(byDuration).slice(0, MAX_FAVORITES) : s.favorites.filter((x) => x !== tf) })),
+      star: (tf, on) => setStored((s) => (on && s.favorites.length >= MAX_FAVORITES ? s : { ...s, favorites: on ? [...new Set([...s.favorites, tf])].sort(byDuration) : s.favorites.filter((x) => x !== tf) })),
       add: (tf) => setStored((s) => ({ ...s, custom: [...new Set([...s.custom, tf])].sort(byDuration) })),
       remove: (tf) => setStored((s) => ({ favorites: s.favorites.filter((x) => x !== tf), custom: s.custom.filter((x) => x !== tf) })),
     }),

@@ -554,6 +554,16 @@ y-indexeddb 9.0, pycrdt 0.14 (server), vite-plugin-pwa 2.0 + workbox 7.4, CodeMi
 * Charts: `logicalToCoordinate` answers 0 for an index that is not whole. A line between two bars (`dayBreaks.ts`) is the middle of
   the coordinates of both.
 * Dialogs lie on `z-[60]`; popovers, menus and submenus on `z-[65]`, or a colour picker opens behind the dialog that holds it.
+* Settings that show on the chart at once live in a `SettingsWindow` (`src/ui/SettingsWindow.tsx`): not modal on a desktop, moved by its
+  title bar, kept inside the page by `inside` (`place.ts`), opened again where the last one of its `kind` was left. Clicks outside do not
+  close it. `useShortcuts` lets the keyboard reach the chart behind it (`data-floating`) unless the focus is inside, and `ChartDialogs`
+  closes it when its indicator or drawing is gone or a page covers the chart. On a phone it is a bottom sheet like every dialog.
+  What it changes on a pane is undone by that pane's id, not by the active one: the user can click another chart while it is open.
+* Intervals: `src/shell/intervalGroups.ts` has the list, the names (`1D`, `1W`, `1M`) and the reading of what is typed (`readInterval`);
+  `IntervalMenu` and the phone's `IntervalSheet` draw it. The dot is green only while that interval streams (`intervalLive` in `App.tsx`).
+  Ticks and ranges are left out of the menu: they need every single trade of the past, and only those since the chart opened are known.
+* Months, quarters and years (`1M`, `3M`, `6M`, `12M`) have no fixed length: `bucketStart` in `resample.ts` counts calendar months, and
+  `barEnd`/`spanOf` (`src/workspace/barSpan.ts`) say when a bar ends. Never compute a bar's end as `ts_open` plus a timeframe in ms.
 * Drawings: `placeDrawing` turns a drawing into shapes; the painter and `hitTest` use the same shapes. A new tool needs a
   kind, label, point count and rail icon plus a case in `Builder.build`; `shapes.test.ts` draws and clicks every kind.
 * Drawings: a style or option the user picks for one kind becomes the default of the next one of that kind
@@ -578,6 +588,13 @@ y-indexeddb 9.0, pycrdt 0.14 (server), vite-plugin-pwa 2.0 + workbox 7.4, CodeMi
   `OrderLayer` the lines and tags, placed on every paint outside React. While a line is dragged or its request is under way the
   tag shows the asked price (`data-busy`), then what the OMS answered. Chart symbols become execution symbols in
   `executionSymbol` (`BTCUSDT@binance` → `BTC-USDT`, `BTC@hyperliquid` → `BTC-PERP`). Orders on a venue that is not simulated ask first.
+* Sell and Buy on the chart (`src/shell/QuickOrder.tsx`, `data-state`): `instant` (signed in, a simulated venue) sends a market bracket
+  with one press, with a stop 0.5 % and a target 1 % away (from the OMS's own price when the chart is not live); `ticket` (a real venue,
+  lit too) and `off` (signed out, unlit) open the order ticket. The quantity is kept per market on the device
+  (`src/trade/quantity.ts`). A press leaves no focus behind, or the space bar would trade again. `--color-buy` is for the Buy button only.
+* A buy and a sell on one market are two positions, each with its own stop and target (decided on 2026-12-24): a Sell never closes
+  or shrinks a Buy. The paper venue keys positions by account, symbol and side (`position_id` ends in `:long` or `:short`), and sorts a
+  state file from before that by its fills. Risk adds both sides up, and leaves out a market where they come to nothing.
 * OMS: `POST /v1/brackets/{id}/reverse` (`reverse.py`) flattens first and opens the other way only once the old bracket has ended; 409
   means it is still closing and nothing else was sent. `position` of a bracket is its size and never negative: the side is
   `order.side`. `GET /v1/accounts/{id}/fills` reads the fills the arrows and the fill sound come from; the page asks for them

@@ -24,6 +24,8 @@ export const PALETTE = {
   warn: '#f7a02b',
   /** Drawings, positions, icebergs: marks the user or the engine puts on the market. */
   mark: '#5ab0f2',
+  /** The Buy button of a chart while it can trade. */
+  buy: '#2c63f0',
 } as const;
 
 /** `#rrggbb` with an alpha, as `rgba(…)`. */

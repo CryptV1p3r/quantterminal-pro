@@ -60,7 +60,9 @@ const REPLAY_KEYS: Record<string, ReplayMove> = { ArrowDown: 'play', ArrowRight:
 
 const isTyping = (target: EventTarget | null) => target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
 /** A dialog or menu on screen takes the keyboard. */
-const OPEN_LAYER = '[role="dialog"]:not([data-state="closed"]), [role="menu"]';
+const OPEN_LAYER = '[role="dialog"]:not([data-state="closed"], [data-floating]), [role="menu"]';
+/** A settings window beside the chart takes it only while it is being used itself. */
+const inWindow = (target: EventTarget | null) => target instanceof Element && target.closest('[data-floating]') !== null;
 /** Parts of the page where arrow keys already mean something: panels scroll, sliders move. */
 const OWN_ARROWS = 'aside, [data-testid="dock"], [role="slider"], [role="listbox"], [role="separator"]';
 
@@ -144,7 +146,7 @@ export function useShortcuts(actions: ShortcutActions): void {
       if (isTyping(event.target)) return;
       const run = shortcutOf(event);
       if (run === null) return;
-      if (event.key !== 'Escape' && document.querySelector(OPEN_LAYER) !== null) return;
+      if (event.key !== 'Escape' && (inWindow(event.target) || document.querySelector(OPEN_LAYER) !== null)) return;
       if (event.code.startsWith('Arrow') && event.target instanceof Element && event.target.closest(OWN_ARROWS) !== null) {
         // The replay's own panel keeps its keys.
         const move = event.shiftKey ? REPLAY_KEYS[event.code] : undefined;

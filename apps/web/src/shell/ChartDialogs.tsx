@@ -2,6 +2,7 @@
 
 import type { IndicatorSpec } from '@quantterminal/quant-wasm';
 import type { NormalizedBar } from '@quantterminal/sdk';
+import { useEffect } from 'react';
 
 import type { AlertOptions } from '../alerts/options.ts';
 import { PriceAlertDialog, type AlertDraft } from '../alerts/PriceAlertDialog.tsx';
@@ -31,6 +32,8 @@ export type ChartDialog =
 
 interface ChartDialogsProps {
   dialog: ChartDialog | null;
+  /** A page lies in front of the charts. */
+  covered: boolean;
   onClose: () => void;
   catalog: readonly IndicatorSpec[];
   scripts: ReadonlyMap<string, UserScript>;
@@ -49,7 +52,7 @@ interface ChartDialogsProps {
   onIndicator: (pane: number, key: string, change: IndicatorChange) => void;
   onDrawing: (drawing: Drawing) => void;
   onSettings: (settings: ChartSettings) => void;
-  onSynthetic: (change: Partial<SyntheticOptions>) => void;
+  onSynthetic: (paneId: string, change: Partial<SyntheticOptions>) => void;
   onGo: (time: number) => void;
   intervalAvailable: (tf: string) => boolean;
   onInterval: (tf: string) => void;
@@ -62,6 +65,15 @@ interface ChartDialogsProps {
 
 export function ChartDialogs(p: ChartDialogsProps) {
   const { dialog, onClose } = p;
+  // Settings stay open beside the chart, so what they are about can go while they are: removed there, or behind a page.
+  const gone =
+    (dialog?.kind === 'indicator' && (p.covered || p.panes[dialog.pane]?.indicators.every((x) => x.key !== dialog.key) !== false)) ||
+    (dialog?.kind === 'drawing' && (p.covered || p.drawings.every((d) => d.id !== dialog.id))) ||
+    (dialog?.kind === 'chart' && p.covered);
+  useEffect(() => {
+    if (gone) onClose();
+  });
+  if (gone) return null;
   switch (dialog?.kind) {
     case undefined:
       return null;
@@ -83,7 +95,7 @@ export function ChartDialogs(p: ChartDialogsProps) {
     }
     case 'chart':
       return p.active === undefined ? null : (
-        <ChartSettingsDialog settings={p.settings} templates={p.templates} onChange={p.onSettings} chartType={p.active.chartType} synthetic={p.active.synthetic} drawnStep={p.drawnStep} onSynthetic={p.onSynthetic} onClose={onClose} />
+        <ChartSettingsDialog settings={p.settings} templates={p.templates} onChange={p.onSettings} paneId={p.active.id} chartType={p.active.chartType} synthetic={p.active.synthetic} drawnStep={p.drawnStep} onSynthetic={p.onSynthetic} onClose={onClose} />
       );
     case 'goto': {
       const [first, last] = [p.bars[0], p.bars.at(-1)];

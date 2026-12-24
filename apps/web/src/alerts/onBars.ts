@@ -4,8 +4,9 @@
  * where it is about crossing, and an alert fires at the bar where all of them are.
  */
 
-import { timeframeDurationMs, type NormalizedBar } from '@quantterminal/sdk';
+import type { NormalizedBar } from '@quantterminal/sdk';
 
+import { barEnd } from '../workspace/barSpan.ts';
 import { clausesOf, isEvent, type Clause, type PriceAlert } from './priceAlerts.ts';
 
 /** A value at every bar, `NaN` where there is none. */
@@ -68,7 +69,7 @@ const CLOSE_GRACE_MS = 2_000;
 export function closedIndex(bars: readonly NormalizedBar[], now: number): number {
   const last = bars.at(-1);
   if (last === undefined) return -1;
-  const ends = last.ts_open + (timeframeDurationMs(last.timeframe) ?? 0);
+  const ends = barEnd(last.ts_open, last.timeframe);
   return now >= ends + CLOSE_GRACE_MS ? bars.length - 1 : bars.length - 2;
 }
 

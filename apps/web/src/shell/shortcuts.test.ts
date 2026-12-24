@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import { countdownText } from '../chart/scaleLabels.ts';
 import { compactNumber } from '../chart/compactNumber.ts';
+import { intervalName, readInterval } from './intervalGroups.ts';
 import { readIntervals } from './intervals.ts';
-import { intervalName, readInterval } from './QuickDialogs.tsx';
 import { shortcutOf, type ShortcutActions } from './useShortcuts.ts';
 import { localInput, zonedTime } from './zonedTime.ts';
 

@@ -3,6 +3,7 @@ import { useRef, type PointerEvent } from 'react';
 
 import { PairMark } from '../coins/PairMark.tsx';
 import type { ChartTool } from '../drawings/model.ts';
+import { intervalLabel } from '../shell/intervalGroups.ts';
 import { ToolIcon } from '../shell/toolIcons.tsx';
 import { cn } from '../ui/cn.ts';
 
@@ -93,7 +94,7 @@ export function PhoneBar({ instrument, timeframe, tool, canDraw, onSymbol, onInt
             className="tnum h-full min-w-[50px] shrink-0 rounded-full pr-4 pl-3 text-[17px] text-ink max-[389px]:min-w-0 max-[389px]:pr-3.5 max-[389px]:pl-2 max-[389px]:text-[16px] active:bg-panel-hover disabled:hidden short:text-[15px]"
             onClick={tap(onInterval)}
           >
-            {timeframe}
+            {timeframe !== null && intervalLabel(timeframe)}
           </button>
         </div>
         <div className={cn(PILL, 'px-1')}>

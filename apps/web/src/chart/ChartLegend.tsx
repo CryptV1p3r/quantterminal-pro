@@ -4,6 +4,7 @@ import { useImperativeHandle, useRef, useState, type MouseEvent, type ReactNode,
 
 import { PairMark } from '../coins/PairMark.tsx';
 import { venueLabel } from '../live/markets.ts';
+import { intervalLabel } from '../shell/intervalGroups.ts';
 import { cn } from '../ui/cn.ts';
 import { compactNumber } from './compactNumber.ts';
 import { priceFormatter } from './priceFormat.ts';
@@ -249,7 +250,7 @@ export function ChartLegend({ info, rows, settings, phone = false, onAction, onM
                 <span data-testid="legend-symbol" className="text-[14px] font-semibold">
                   {info.symbol}
                 </span>
-                {info.timeframe !== null && <span className="text-ink-muted">{info.timeframe}</span>}
+                {info.timeframe !== null && <span className="text-ink-muted">{intervalLabel(info.timeframe)}</span>}
                 <span className="hidden text-ink-muted roomy:inline">{venueLabel(info.venue)}</span>
                 {status !== null && (
                   <span

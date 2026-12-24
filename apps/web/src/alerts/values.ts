@@ -1,10 +1,11 @@
 /** Turns what an alert compares, the price, lines of indicators, lines of drawings and numbers, into values by bar. */
 
 import type { IndicatorSeries } from '@quantterminal/quant-wasm';
-import { timeframeDurationMs, type NormalizedBar } from '@quantterminal/sdk';
+import type { NormalizedBar } from '@quantterminal/sdk';
 
 import { drawnKey, levelAt, type LevelWorld } from '../drawings/levels.ts';
 import { TimeIndex, type Drawing } from '../drawings/model.ts';
+import { spanOf } from '../workspace/barSpan.ts';
 import type { AtBar, ClauseValues } from './onBars.ts';
 import { clausesOf, isChannel, type Clause, type DrawingRef, type IndicatorRef, type Levels, type PriceAlert } from './priceAlerts.ts';
 
@@ -25,7 +26,7 @@ function worldOf(bars: readonly NormalizedBar[], log: boolean): LevelWorld {
   let known = placed.get(bars);
   if (known === undefined) {
     const barTimes = bars.map((b) => b.ts_open);
-    known = { barTimes, index: new TimeIndex(barTimes, timeframeDurationMs(bars[0]?.timeframe ?? '') ?? 60_000) };
+    known = { barTimes, index: new TimeIndex(barTimes, spanOf(bars[0]?.timeframe ?? '')) };
     placed.set(bars, known);
   }
   return { bars, log, ...known };

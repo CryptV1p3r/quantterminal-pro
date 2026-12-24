@@ -6,11 +6,12 @@
  */
 
 import type { ScriptOptions, ScriptRun, ScriptValue } from '@quantterminal/quant-wasm';
-import { timeframeDurationMs, type NormalizedBar } from '@quantterminal/sdk';
+import type { NormalizedBar } from '@quantterminal/sdk';
 
 import { priceDecimals } from '../chart/adapters.ts';
 import { toBarArrays } from '../indicators/series.ts';
 import { PALETTE } from '../ui/palette.ts';
+import { barEnd } from '../workspace/barSpan.ts';
 import type { RunRequest, RunResponse } from './protocol.ts';
 
 /** A script to run on a series. */
@@ -239,7 +240,7 @@ export class ScriptRunner {
       timezone: zoneOf(last),
       mintick: 10 ** -priceDecimals(bars),
       inputs: want.inputs,
-      now: want.replayed ? last.ts_open + (timeframeDurationMs(last.timeframe) ?? 1) - 1 : Date.now(),
+      now: want.replayed ? barEnd(last.ts_open, last.timeframe) - 1 : Date.now(),
       foreground: colorOf(PALETTE.ink),
       background: colorOf(PALETTE.panel),
     };

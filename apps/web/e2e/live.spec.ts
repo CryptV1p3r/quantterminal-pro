@@ -544,6 +544,21 @@ test('the live controls and badge follow the active chart', async ({ page }) => 
   await expect(badge).toHaveAttribute('data-state', 'live', { timeout: 30_000 });
   await expect(symbol).toHaveAttribute('data-instrument', 'BTCUSDT@binance');
 
+  // In the interval menu every interval that moves with the market has a green dot, those built from another one too.
+  const dot = (tf: string) => page.getByTestId(`timeframe-option-${tf}`);
+  await page.getByTestId('timeframe-button').click();
+  for (const tf of ['1s', '1m', '45m', '3h', '1M', '12M']) await expect(dot(tf)).toHaveAttribute('data-live', 'true');
+  await page.screenshot({ path: `${SCREENSHOT_DIR}/interval-menu-live.png` });
+  await page.keyboard.press('Escape');
+  // With Live off they turn grey, and what only the stream could show cannot be chosen.
+  await page.getByTestId('live-toggle').click();
+  await page.getByTestId('timeframe-button').click();
+  await expect(dot('5m')).toHaveAttribute('data-live', 'false');
+  await expect(page.locator('[data-interval][data-live=true]')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.getByTestId('live-toggle').click();
+  await expect(badge).toHaveAttribute('data-state', 'live', { timeout: 30_000 });
+
   // Picking the Hyperliquid perp in the watchlist moves the active chart there; that venue cannot
   // connect, so the badge leaves Live.
   await page.locator('[data-testid="watchlist-row"][data-instrument="BTC@hyperliquid"]').click();

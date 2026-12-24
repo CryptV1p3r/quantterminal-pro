@@ -187,7 +187,8 @@ export function holdingsFromPositions(positions: readonly PortfolioPosition[], s
       convexity: null,
     });
   }
-  return { rows, unmatched };
+  // A long and a short of the same size add up to nothing held (but for rounding in the last digit).
+  return { rows: rows.filter((r) => Math.abs(r.quantity) > 1e-12), unmatched };
 }
 
 /** A custom scenario from percentages (blank = not shocked) and a yield change in bp. */

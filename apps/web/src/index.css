@@ -57,6 +57,8 @@
   --color-warn: #f7a02b;
   /* Drawings, positions, icebergs: marks put on the market. */
   --color-mark: #5ab0f2;
+  /* The Buy button of a chart while it can trade; Sell is `down`. */
+  --color-buy: #2c63f0;
 
   --animate-pop-in: pop-in 120ms ease-out;
   --animate-slide-in-right: slide-in-right 160ms ease-out;

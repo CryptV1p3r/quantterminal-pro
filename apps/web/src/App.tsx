@@ -2,7 +2,6 @@ import { indicatorCatalog, loadQuantCore, sessionAnalytics, type ChartContext, t
 import {
   EXPORT_FORMATS,
   FILE_SUFFIXES,
-  timeframeDurationMs,
   MarketStore,
   type DataLake,
   type ExportFormat,
@@ -93,10 +92,10 @@ import { DataMenu, DataPanel, type DataPanelProps } from './shell/DataMenu.tsx';
 import { DrawingRail } from './shell/DrawingRail.tsx';
 import { BrandMark } from './shell/icons.tsx';
 import { IndicatorDialog } from './shell/IndicatorDialog.tsx';
+import { isListed } from './shell/intervalGroups.ts';
 import { useIntervals } from './shell/intervals.ts';
 import { LayoutMenu } from './shell/LayoutMenu.tsx';
 import { ObjectsPanel } from './shell/ObjectsPanel.tsx';
-import { byDuration } from './shell/QuickDialogs.tsx';
 import { QuoteContext, quoteOf, referenceClose, type QuoteSource } from './shell/quotes.ts';
 import { QuickOrder } from './shell/QuickOrder.tsx';
 import { MODULES, ModulePanel, ModuleRail, type ModuleId } from './shell/RightDock.tsx';
@@ -118,13 +117,14 @@ import { SocialPanel } from './social/SocialPanel.tsx';
 import { EMPTY_ACTION, EmptyState as PanelEmpty } from './ui/EmptyState.tsx';
 import { MarketplacePanel } from './marketplace/MarketplacePanel.tsx';
 import { StrategyTester } from './tester/StrategyTester.tsx';
-import { entryTypeAt, fillMarkers, shownLines, tradesOn, type EntryType, type OrderLine, type Side } from './trade/orders.ts';
+import { entryTypeAt, executionSymbol, fillMarkers, shownLines, tradesOn, type EntryType, type OrderLine, type Side } from './trade/orders.ts';
 import { OrderQuestionDialog } from './trade/OrderQuestionDialog.tsx';
 import { TradePanel, type TicketDraft } from './trade/TradePanel.tsx';
 import { useOrders } from './trade/useOrders.ts';
 import { cn } from './ui/cn.ts';
 import { onPhone } from './ui/phone.ts';
 import { TooltipProvider } from './ui/primitives.tsx';
+import { barEnd, byDuration, spanOf } from './workspace/barSpan.ts';
 import { SeriesCatalog } from './workspace/catalog.ts';
 import { ChartGrid } from './workspace/ChartGrid.tsx';
 import { useLayoutBook, type NamedLayout } from './workspace/layoutBook.ts';
@@ -706,7 +706,7 @@ export function App() {
         symbols: [first.symbol],
         venues: [first.venue],
         startMs: first.ts_open,
-        endMs: last.ts_open + (timeframeDurationMs(last.timeframe) ?? 60_000),
+        endMs: barEnd(last.ts_open, last.timeframe),
       });
       const trades = ticks.map((t) => ({ time: Number(t.ts_ns / 1_000_000n), price: t.price, size: t.size }));
       return tradesByBar(bars, trades);
@@ -1011,16 +1011,19 @@ export function App() {
     return liveSettings.enabled && liveKeys.has(key) ? key : null;
   };
   const activeLiveKey = activeLiveMarket !== null && active !== undefined ? streamOf(active) : null;
-  const toolbarTimeframes = useMemo(() => {
+  /** The intervals the active chart has bars for, and those its market streams. */
+  const offeredIntervals = useMemo(() => {
     const loaded = activeInstrument === null ? [] : seriesCatalog.timeframes(activeInstrument);
     const streamed = activeLiveMarket === null ? [] : liveIntervals(activeLiveMarket.venue);
     const shownNow = activePane?.timeframe ?? null;
     const own = intervals.custom.filter((tf) => (activeInstrument !== null && seriesCatalog.has(activeInstrument, tf)) || (activeLiveMarket !== null && streamInterval(activeLiveMarket.venue, tf) !== null));
-    const all = [...new Set([...loaded, ...streamed, ...own, ...(shownNow === null ? [] : [shownNow])])].sort(byDuration);
-    return all.map((tf) => ({ tf, live: streamed.includes(tf), loaded: loaded.includes(tf) }));
+    return [...new Set([...loaded, ...streamed, ...own, ...(shownNow === null ? [] : [shownNow])])].sort(byDuration);
   }, [activeInstrument, activePane?.timeframe, activeLiveMarket?.venue, seriesCatalog, intervals.custom]);
   const intervalAvailable = (tf: string) =>
     (activeInstrument !== null && seriesCatalog.has(activeInstrument, tf)) || (liveSettings.enabled && activeLiveMarket !== null && streamInterval(activeLiveMarket.venue, tf) !== null);
+  /** Whether a chart in this interval would move with the market now. */
+  const intervalLive = (tf: string) =>
+    liveSettings.enabled && feed.online && activeLiveMarket !== null && feed.status[activeLiveMarket.venue]?.state !== 'offline' && streamInterval(activeLiveMarket.venue, tf) !== null;
   const onTimeframe = (tf: string) => {
     dispatch({ type: 'series', pane: workspace.active, timeframe: tf });
     if (activeLiveMarket !== null && supportsInterval(activeLiveMarket.venue, tf)) setLiveSettings((s) => ({ ...s, timeframe: tf }));
@@ -1176,7 +1179,7 @@ export function App() {
     const own = instrument === activeInstrument;
     const timeframe = own ? (active?.bars[0]?.timeframe ?? activePane?.timeframe ?? null) : null;
     const market = liveMarketOf(instrument);
-    const offered = own ? toolbarTimeframes.map((t) => t.tf) : [...new Set([...seriesCatalog.timeframes(instrument), ...(market === null ? [] : liveIntervals(market.venue))])].sort(byDuration);
+    const offered = own ? offeredIntervals : [...new Set([...seriesCatalog.timeframes(instrument), ...(market === null ? [] : liveIntervals(market.venue))])].sort(byDuration);
     const drawings = workspace.drawings.filter((d) => d.instrument === instrument && d.hidden !== true);
     return {
       indicators: indicatorOptions(activeIndicators.indicators),
@@ -1205,7 +1208,7 @@ export function App() {
   const fillArrows = useMemo(
     () =>
       panes.map((pane): readonly ChartMarker[] => {
-        const marks = showFills && orders.fills.length > 0 ? fillMarkers(orders.fills, pane.instrument, timeframeDurationMs(pane.timeframe ?? '1m') ?? 60_000, fillLabels) : [];
+        const marks = showFills && orders.fills.length > 0 ? fillMarkers(orders.fills, pane.instrument, spanOf(pane.timeframe ?? '1m'), fillLabels) : [];
         return marks.length === 0 ? NO_MARKERS : marks;
       }),
     [panes, orders.fills, showFills, fillLabels],
@@ -1653,7 +1656,14 @@ export function App() {
               }}
               legendExtra={
                 isActive && replaying === null && !mobile ? (
-                  <QuickOrder best={bestOf(pane.instrument)} last={lastClose} onOrder={(side, price) => openTicket(side, price)} />
+                  <QuickOrder
+                    best={bestOf(pane.instrument)}
+                    last={lastClose}
+                    live={legendStatus(stream, false, venue) === 'live'}
+                    symbol={executionSymbol(pane.instrument)}
+                    orders={orders}
+                    onTicket={openTicket}
+                  />
                 ) : undefined
               }
               onIndicator={(key, action) => charts.indicatorAction(i, key, action)}
@@ -1967,11 +1977,7 @@ export function App() {
               compareChoices={compareChoices}
               compare={activePane?.compare ?? NO_STRINGS}
               onCompare={(instrument, on) => dispatch({ type: 'compare', pane: workspace.active, instrument, on })}
-              timeframe={activeTimeframe ?? activePane?.timeframe ?? null}
-              timeframes={toolbarTimeframes}
-              onTimeframe={onTimeframe}
-              intervals={intervals}
-              onCustomInterval={() => setDialog({ kind: 'interval', text: '' })}
+              interval={{ timeframe: activeTimeframe ?? activePane?.timeframe ?? null, available: intervalAvailable, live: intervalLive, offered: offeredIntervals, book: intervals, onPick: onTimeframe }}
               chartType={activePane?.chartType ?? 'candles'}
               onChartType={(chartType) => dispatch({ type: 'chart-type', pane: workspace.active, chartType })}
               indicatorsReady={core.status === 'ready'}
@@ -2142,6 +2148,7 @@ export function App() {
         )}
         <ChartDialogs
           dialog={dialog}
+          covered={page !== null}
           onClose={() => setDialog(null)}
           catalog={indicatorSpecs ?? NO_SPECS}
           scripts={scripts.byId}
@@ -2158,11 +2165,11 @@ export function App() {
           onIndicator={(pane, key, change) => dispatch({ type: 'update-indicator', pane, key, change })}
           onDrawing={changeDrawing}
           onSettings={(settings) => dispatch({ type: 'settings', settings })}
-          onSynthetic={(change) => dispatch({ type: 'synthetic', pane: workspace.active, change })}
+          onSynthetic={(paneId, change) => dispatch({ type: 'synthetic', pane: workspace.panes.findIndex((x) => x.id === paneId), change })}
           onGo={charts.goTo}
           intervalAvailable={intervalAvailable}
           onInterval={(tf) => {
-            if (!toolbarTimeframes.some((t) => t.tf === tf)) intervals.add(tf);
+            if (!isListed(tf)) intervals.add(tf);
             onTimeframe(tf);
           }}
           onLayoutName={saveLayoutAs}
