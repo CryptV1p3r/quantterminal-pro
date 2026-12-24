@@ -18,9 +18,13 @@ and `services/oms-engine/daemon/README.md` for the design as built.
 - Disconnect safety: the server owns the state machine. Every transition is one SQLite
   transaction in WAL mode, written **before** the venue call it implies (write-ahead intent,
   then confirm), keyed by idempotent client order ids so a crash and replay never double-sends.
-- OCO atomicity: on any fill event, cancel the contralateral legs first, then reconcile the
-  remaining quantity; for venues without native brackets, synthesize triggers server-side from
-  the venue's own trade/mark stream with explicit clock-skew tracking.
+- OCO by reconciliation: after every event compute the exit orders the open position needs and
+  converge the working orders to them (`_wanted` and `_reconcile` in `machine.py`). A filled
+  take-profit leaves the other targets working and resizes the stop to what is still open. The
+  stop goes only when nothing is open or a market flatten takes over, and a replacement exit is
+  placed only once the venue confirms that the old one is cancelled. For venues without native
+  brackets, synthesize triggers server-side from the venue's own trade/mark stream with explicit
+  clock-skew tracking.
 - Quantities: partial fills reduce leg quantities proportionally; never let the sum of working
   exit quantity exceed the open position (no accidental reversals).
 
