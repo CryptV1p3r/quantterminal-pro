@@ -87,7 +87,7 @@ export function Billing({ ctx }: { ctx: MarketContext }) {
             })}
           </tbody>
         </table>
-        <span className="text-ink-muted">Prices are bookkeeping in your OMS: these charges record what is owed; no payment is collected here.</span>
+        <span className="text-ink-muted">Prices are bookkeeping in your OMS. These charges record who owes what, and the app collects no payment.</span>
       </div>
       <div data-testid="market-disputes" className="flex flex-col gap-1.5 overflow-auto">
         <span className="font-semibold">Disputes</span>

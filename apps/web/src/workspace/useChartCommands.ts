@@ -142,7 +142,7 @@ export function useChartCommands(deps: ChartCommandDeps) {
     } catch (error) {
       // Closing the phone's share sheet without choosing anyone is not a failure.
       if (error instanceof DOMException && error.name === 'AbortError') return;
-      notice(`The chart image could not be ${to === 'file' ? 'saved' : to === 'share' ? 'shared' : 'copied'}: ${error instanceof Error ? error.message : String(error)}`);
+      notice(`Could not ${to === 'file' ? 'save' : to === 'share' ? 'share' : 'copy'} the chart image: ${error instanceof Error ? error.message : String(error)}`);
     }
   };
 

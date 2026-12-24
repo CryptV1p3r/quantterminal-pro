@@ -133,7 +133,7 @@ function SensitivityHeatmap({ heatmap }: { heatmap: Heatmap }) {
 function Certificate({ run }: { run: RunView }) {
   const v = run.verification;
   if (run.certificate === null) {
-    return <span className="text-ink-muted">A backtest-only run: no checks, no certificate.</span>;
+    return <span className="text-ink-muted">This run has a backtest, without checks or a certificate.</span>;
   }
   const payload = v?.ok === true ? v.result.payload : null;
   return (
@@ -279,7 +279,7 @@ export function AgentPanel({ lake, coreReady, context, paneId, paneKey, onTrades
         <div className="max-w-64 text-[13px] text-ink-muted phone:max-w-none">
           {key === null
             ? 'Preparing the signing key…'
-            : `Certificates are signed with this browser's Ed25519 key ${key.keyId}${key.persistent ? '' : ' (this page only)'}; the private key cannot be exported.`}
+            : `This browser signs certificates with its Ed25519 key ${key.keyId}${key.persistent ? '' : ' (this page only)'}. You cannot export the private key.`}
         </div>
       </div>
       {busy !== null && <div data-testid="agent-busy" className="text-accent">{busy}</div>}

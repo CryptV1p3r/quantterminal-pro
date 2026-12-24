@@ -136,7 +136,7 @@ describe('ScriptRunner', () => {
     runner.want([want('a')]);
     hand(0).onerror?.({ message: '' } as ErrorEvent);
     expect(hand(0).gone).toBe(true);
-    expect(runner.error('a')).toMatch(/more than the browser can give/);
+    expect(runner.error('a')).toMatch(/ran out of memory/);
     runner.want([want('b')]);
     expect(hand(1).last.source).toBe('// b');
   });

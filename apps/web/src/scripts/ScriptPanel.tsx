@@ -262,7 +262,7 @@ function OpenScript({ book, script, onOpen, onChart, bars, timeZone, dates, onAd
       {deleting && (
         <Dialog open onOpenChange={setDeleting}>
           <DialogContent title={`Delete ${script.name}?`} data-testid="script-delete-dialog" className="w-[min(400px,calc(100vw-2rem))]">
-            <p className="px-4 pb-1 text-[14px] leading-relaxed text-ink-muted">Its code is gone for good, and charts that show it lose it. Save it as a file first if you may want it back.</p>
+            <p className="px-4 pb-1 text-[14px] leading-relaxed text-ink-muted">This deletes its code for good and takes it off your charts. Save it as a file first if you may want it back.</p>
             <div className="flex h-14 shrink-0 items-center justify-end gap-2 px-4">
               <button type="button" className="h-8 rounded-md bg-panel-hover px-3 text-[14px] hover:bg-edge-strong" onClick={() => setDeleting(false)}>
                 Cancel

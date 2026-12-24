@@ -21,12 +21,12 @@ export const MAIN_DEX = 'main';
 export const MARKET_ALIASES: Readonly<Record<string, { title: string; note: string; terms: readonly string[] }>> = {
   'xyz:SP500@hyperliquid': {
     title: 'S&P 500 index perp',
-    note: "Trade[XYZ]'s S&P 500 perp (licensed by S&P Dow Jones Indices): follows the cash index around the clock, not the CME ES contract",
+    note: "Trade[XYZ]'s S&P 500 perp, licensed by S&P Dow Jones Indices. It follows the cash index around the clock and is separate from the CME ES contract.",
     terms: ['ES', 'MES', 'SPX', 'SPY', 'SP500', 'S&P 500', 'US500'],
   },
   'xyz:XYZ100@hyperliquid': {
     title: 'Nasdaq-100 index perp',
-    note: "Trade[XYZ]'s Nasdaq-100 perp: follows the cash index around the clock, not the CME NQ contract",
+    note: "Trade[XYZ]'s Nasdaq-100 perp. It follows the cash index around the clock and is separate from the CME NQ contract.",
     terms: ['NQ', 'MNQ', 'NDX', 'QQQ', 'NASDAQ', 'NASDAQ 100', 'US100'],
   },
 };

@@ -331,7 +331,7 @@ export function PriceAlertDialog({ draft, options, timeZone, onSave, onClose }: 
               )}
               <SwitchRow
                 label="Every time"
-                hint={once ? 'It stops after the first notice' : moves ? 'After each notice the next move is measured from there' : 'It keeps watching after each notice'}
+                hint={once ? 'It stops after the first notice' : moves ? 'It measures the next move from the last notice' : 'It keeps watching after each notice'}
                 on={!once}
                 onChange={(every) => setOnce(!every)}
                 testId="price-alert-every"
@@ -369,8 +369,8 @@ export function PriceAlertDialog({ draft, options, timeZone, onSave, onClose }: 
               </button>
             )}
             <p className="px-2 pt-2 text-[13px] text-ink-faint">
-              {options.otherBars && (onBars || first.against !== null) ? "Alerts read the market's own candles, not the bars this chart draws from them. " : ''}
-              Alerts are watched while this page is open. A smart alert on the OMS works with the page closed.
+              {options.otherBars && (onBars || first.against !== null) ? "Alerts use the market's own candles, even where this chart draws other bars from them. " : ''}
+              This page watches your alerts while it is open. A smart alert on the OMS works with the page closed.
             </p>
           </div>
           <div className="flex h-13 shrink-0 items-center justify-end gap-2 px-4">

@@ -759,7 +759,7 @@ export function RiskPanel({ coreReady, source, onNeed, onSelect }: RiskPanelProp
             {computed.error}
           </div>
         )}
-        {coreReady && rows.length === 0 && <div className="text-ink-muted">The cockpit computes as soon as there is a holding.</div>}
+        {coreReady && rows.length === 0 && <div className="text-ink-muted">Add a holding to see its risk.</div>}
         {report !== null && (
           <>
             <div className="flex flex-wrap gap-2">

@@ -75,7 +75,7 @@ export function MarketplacePanel({ defaults }: Props) {
             <span className="min-w-0 flex-1 truncate">
               Signed in as <span className="text-ink">{me.name}</span>
               {key !== null && (
-                <span data-testid="market-key" data-key-id={key.key_id} title={`Badges are checked in this browser against the OMS attestation key ${key.key_id}`}>
+                <span data-testid="market-key" data-key-id={key.key_id} title={`This browser checks badges against the OMS attestation key ${key.key_id}`}>
                   {' '}
                   · attestation key <span className="font-mono text-[13px]">{key.key_id}</span>
                 </span>

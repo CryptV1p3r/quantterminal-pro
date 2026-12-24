@@ -119,7 +119,7 @@ export function HeatmapPage({ active, store, summaries, watched, version, onWrit
         notice('Copied the heatmap as an image');
       } else downloadFile(new Uint8Array(await (await blob).arrayBuffer()), `${view.universe.replace(':', '-')}-heatmap-${new Date().toISOString().slice(0, 16).replace(/[T:]/g, '-')}.png`, 'image/png');
     } catch (error) {
-      notice(`The image could not be ${to === 'clipboard' ? 'copied' : 'saved'}: ${error instanceof Error ? error.message : String(error)}`);
+      notice(`Could not ${to === 'clipboard' ? 'copy' : 'save'} the image: ${error instanceof Error ? error.message : String(error)}`);
     }
   };
 
@@ -505,11 +505,11 @@ function Status({ map, kind, sources, filtered }: { map: MapState; kind: MapKind
   const seconds = useCountdown(map.waitingUntil);
   const { data } = map;
   const notes: ReactNode[] = [];
-  if (kind === 'stocks') notes.push('Live prices come from tokenized shares on CoinGecko, which trade around the clock and can differ slightly from the exchange. Members, sectors and weights come from the iShares fund that tracks the index.');
-  if (kind === 'etfs') notes.push('Prices come from tokenized ETFs on CoinGecko. Tile size is what was issued on chain, not the size of the fund. Asset classes are read from the names of the funds.');
+  if (kind === 'stocks') notes.push('Live prices come from tokenized shares on CoinGecko, which trade around the clock and can differ from the exchange. Members, sectors and weights come from the iShares fund that tracks the index.');
+  if (kind === 'etfs') notes.push('Prices come from tokenized ETFs on CoinGecko. Tile size is the value of the tokens issued on chain, so a large fund can have a small tile. The app reads asset classes from the fund names.');
   if (map.closesOf !== null) notes.push(`Stocks without a live price show the last session instead: closing prices of ${day.format(map.closesOf)}, from the fund's daily file.`);
-  if (data !== null && data.unpriced.count > 0) notes.push(`${plural(data.unpriced.count, 'symbol')} (${data.unpriced.share < 0.01 ? 'under 1' : (data.unpriced.share * 100).toFixed(0)}% by size) ${data.unpriced.count === 1 ? 'has' : 'have'} no free price at the moment.`);
-  if (filtered > 0) notes.push(`${plural(filtered, 'market')} hidden by the settings.`);
+  if (data !== null && data.unpriced.count > 0) notes.push(`${plural(data.unpriced.count, 'symbol')} (${data.unpriced.share < 0.01 ? 'under 1' : (data.unpriced.share * 100).toFixed(0)}% by size) ${data.unpriced.count === 1 ? 'has' : 'have'} no free price.`);
+  if (filtered > 0) notes.push(`The settings hide ${plural(filtered, 'market')}.`);
   return (
     <div className="flex min-w-0 items-center gap-1">
       {map.error !== null && data !== null && (
@@ -568,9 +568,9 @@ function Waiting({ map, universe, onImport }: { map: MapState; universe: string;
   return (
     <div data-testid="heatmap-empty" className="flex size-full flex-col items-center justify-center gap-3 px-6 text-center">
       <CircleDot className="size-8 text-ink-faint" strokeWidth={1.4} />
-      <h2 className="text-[17px] font-semibold">{empty ? 'Nothing to show on this map' : 'The figures could not be loaded'}</h2>
+      <h2 className="text-[17px] font-semibold">{empty ? 'Nothing to show on this map' : 'Could not load the figures'}</h2>
       <p className="max-w-md text-[14px] leading-relaxed text-ink-muted">
-        {empty ? 'No market has a figure for these choices. Pick another size or color.' : map.wantsFile ? `${map.error}. The members of the index can also come from a file: download the holdings of the iShares fund and import it here.` : `${map.error}.`}
+        {empty ? 'No market has a figure for these choices. Pick another size or color.' : map.wantsFile ? `${map.error}. You can also load the index members from a file: download the holdings of the iShares fund and import them here.` : `${map.error}.`}
       </p>
       <div className="flex gap-2">
         <button type="button" data-testid="heatmap-retry" className="h-9 rounded-lg bg-ink px-4 text-[13.5px] font-semibold text-canvas hover:bg-accent-strong" onClick={map.refresh}>

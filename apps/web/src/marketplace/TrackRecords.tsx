@@ -163,7 +163,7 @@ export function TrackRecords({ ctx }: { ctx: MarketContext }) {
         >
           Verify
         </button>
-        <span className="text-ink-muted">Credentials are sent once over your OMS connection and cleared here; the OMS neither stores nor logs them, and refuses keys that can trade or withdraw.</span>
+        <span className="text-ink-muted">This page sends your credentials once over your OMS connection, then clears them. The OMS does not store or log them, and it refuses keys that can trade or withdraw.</span>
       </div>
       <div data-testid="track-records" className="flex flex-col gap-1.5 overflow-auto">
         {records.length === 0 && <span className="text-ink-muted">No verified track records yet.</span>}

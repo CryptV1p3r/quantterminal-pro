@@ -584,7 +584,7 @@ export function App() {
   const activeStored = seriesCatalog.stored(activePane?.instrument ?? null, activePane?.timeframe ?? null);
   const readError = useMemo(() => {
     const failed = storedSeries.find((s) => s.error !== null);
-    return failed === undefined ? null : `${failed.key} could not be read: ${failed.error}`;
+    return failed === undefined ? null : `Could not read ${failed.key}: ${failed.error}`;
   }, [storedSeries]);
   const activeTimeframe = active?.bars[0]?.timeframe ?? null;
   const chartContext = useMemo<ChartContext>(() => {
@@ -1576,7 +1576,7 @@ export function App() {
             const source = seriesCatalog.stored(pane?.instrument ?? null, pane?.timeframe ?? null);
             return (
               <div data-testid="pane-empty" className="flex h-full items-center justify-center text-xs text-ink-faint">
-                {source === null ? 'No bars for this pane' : source.error === null ? 'Loading bars…' : 'The saved bars could not be read'}
+                {source === null ? 'No bars for this pane' : source.error === null ? 'Loading bars…' : 'Could not read the saved bars'}
               </div>
             );
           }

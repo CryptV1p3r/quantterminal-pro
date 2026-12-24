@@ -108,7 +108,7 @@ export function CopyTrading({ ctx }: { ctx: MarketContext }) {
           Start copying
         </button>
         <span className="text-ink-muted">
-          Copies follow live strategies only (paper → six checks → live). Subscribe to the listing first; a performance fee is charged on copy profit above your high-water mark.
+          You can copy live strategies only (paper → six checks → live). Subscribe to the listing first. A performance fee applies to copy profit above your high-water mark.
         </span>
       </div>
       <div data-testid="copy-subscriptions" className="flex flex-col gap-1.5 overflow-auto">

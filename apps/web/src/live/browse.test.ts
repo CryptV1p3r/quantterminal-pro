@@ -66,7 +66,7 @@ describe('filterMarkets', () => {
     expect(symbols('SP500')).toEqual(['xyz:SP500']);
     expect(symbols('xyz')).toEqual(['xyz:GOLD', 'xyz:SP500', 'xyz:XYZ100']);
     expect(marketTitle({ symbol: 'xyz:XYZ100', venue: 'hyperliquid' })?.title).toBe('Nasdaq-100 index perp');
-    expect(marketTitle({ symbol: 'xyz:XYZ100', venue: 'hyperliquid' })?.note).toMatch(/not the CME NQ contract/);
+    expect(marketTitle({ symbol: 'xyz:XYZ100', venue: 'hyperliquid' })?.note).toMatch(/separate from the CME NQ contract/);
     expect(marketTitle({ symbol: 'BTC', venue: 'hyperliquid' })).toBeNull();
   });
 

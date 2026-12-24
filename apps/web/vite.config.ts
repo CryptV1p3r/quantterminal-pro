@@ -64,7 +64,7 @@ const pwa = VitePWA({
     id: '/',
     name: 'QuantTerminal Pro',
     short_name: 'QuantTerminal',
-    description: 'Local-first quantitative trading workstation: charts, order flow, backtests and the six quant checks, offline.',
+    description: 'Trading charts, order flow, backtests and paper trading on your own computer. Also works offline.',
     start_url: '/',
     scope: '/',
     display: 'standalone',

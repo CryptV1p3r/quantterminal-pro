@@ -290,7 +290,7 @@ export function SmartAlertPanel({ coreReady, target, onMarkers }: SmartAlertPane
                 <Tree node={evaluation.last} />
               </ul>
             ) : (
-              <span className="text-ink-muted">Open bars on the chart to see the tree evaluated on the last bar.</span>
+              <span className="text-ink-muted">Open bars on the chart to test the rule on the last bar.</span>
             )}
             {evaluation !== null && target !== null && (
               <div data-testid="alert-preview" className="text-ink-muted">

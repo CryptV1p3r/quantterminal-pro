@@ -141,7 +141,7 @@ test('an order from the chart is dragged, filled and closed on the chart', async
 
   // Closing asks first.
   await tag(page, 'position').getByTestId('order-close').click();
-  await expect(page.getByTestId('order-question')).toContainText('is sold at the market');
+  await expect(page.getByTestId('order-question')).toContainText('This sells your long of');
   await page.getByTestId('order-question-no').click();
   expect(await bracketsOf('drag')).toHaveLength(1);
   await tag(page, 'position').getByTestId('order-close').click();

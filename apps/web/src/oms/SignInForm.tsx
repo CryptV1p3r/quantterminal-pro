@@ -54,7 +54,7 @@ export function OmsSignInForm({ onSignedIn, className }: { onSignedIn?: () => vo
         />
       </label>
       <p className="text-[12px] leading-snug text-ink-faint">
-        The launcher writes it to <span className="font-mono text-ink-muted">~/.quantterminal/oms.token</span>. It stays in this tab&apos;s memory and is never saved.
+        The launcher writes it to <span className="font-mono text-ink-muted">~/.quantterminal/oms.token</span>. This tab keeps it in memory and does not save it.
       </p>
       {session.error !== null && (
         <p data-testid="oms-error" role="alert" className="text-[13px] text-down">
