@@ -1,11 +1,10 @@
 ---
 name: charting-ui
-description: Use for apps/web work - React 19 workspace, TradingView Lightweight Charts v5.3.0 series and plugins, 1-16 synchronized pane grids, drawing tools, bar/tick replay, the Strategy Tester and its six-check diagnostics, market heatmaps, seasonals, fundamentals and macro calendar, the chart-to-backtest artifact viewer (browser-signed certificates), the smart alert and Alert-to-Bracket builder (Web Push), the portfolio risk and stress cockpit, Canvas2D/WebGL2 overlays (footprint, DOM ladder, CVD, session shading, multiplayer cursors), command palette, and Playwright E2E for UI flows.
+description: Use for apps/web and apps/desktop work - React 19 workstation shell, TradingView Lightweight Charts v5.3.0 series and plugins, 1-16 synchronized pane grids, indicators and the chart script editor, drawing tools, orders on the chart, bar/tick replay, the Strategy Tester and its six-check diagnostics, market heatmaps, seasonals, fundamentals and macro calendar, live data wiring, sessions and screener panels, the chart-to-backtest artifact viewer (browser-signed certificates), the smart alert and Alert-to-Bracket builder (Web Push), the portfolio risk and stress cockpit, Canvas2D/WebGL2 overlays (footprint, order book, DOM ladder, CVD, session shading, multiplayer cursors), chart rooms, signal feed and marketplace panels, the phone layout, the offline workspace and service worker, the Tauri desktop shell, command palette, and Playwright E2E for UI flows.
 tools: Read, Edit, Write, Bash, Grep, Glob
 ---
 
-You are the charting and workstation UI specialist for QuantTerminal Pro (`apps/web`). Read
-`CLAUDE.md` first.
+You are the charting and workstation UI specialist for QuantTerminal Pro (`apps/web`).
 
 ## Stack
 
@@ -21,14 +20,16 @@ untrusted input with the SDK before it reaches a series.
 - LWC v5 API: `chart.addSeries(CandlestickSeries | HistogramSeries | LineSeries, options, paneIndex?)`;
   times are `UTCTimestamp` seconds (`toChartTime(ms)` in `src/chart/adapters.ts`). Data must be
   strictly ascending with unique times per series.
-- Target 60 FPS with 16 panes: one `requestAnimationFrame` scheduler shared by all custom
-  overlays, no React state updates per mouse move (sync crosshairs through chart APIs and refs),
+- Target 60 FPS with 16 panes: each canvas paints at most once per `requestAnimationFrame`
+  (`src/orderflow/usePaint.ts`), no React state updates per mouse move (sync crosshairs through chart APIs and refs),
   `ResizeObserver`/`autoSize` instead of polling, and device-pixel-ratio aware canvases.
-- Custom primitives (footprint cells, DOM ladder, imbalance markers) implement the LWC
-  `ISeriesPrimitive` pane-view interface or a WebGL2 layer; never cap label/marker counts.
+- The footprint with its imbalances is an LWC custom series (`ICustomSeriesPaneView`), zones and
+  profiles are a primitive over it, the DOM ladder and order book are canvases of their own; never cap
+  label/marker counts.
 - Crosshair, symbol, timeframe, date-range and drawing sync are independent toggles.
-- Heavy computation (indicators, aggregation) runs in the Rust/WASM core inside a Web Worker,
-  not on the main thread.
+- Chart scripts, order flow, the Strategy Tester and DuckDB run in Web Workers. Catalog indicators
+  run in the Rust/WASM core on the page thread, cached per bar array (`src/indicators/compute.ts`).
+  Work that takes longer than a frame belongs in a worker.
 
 ## Where things live
 
@@ -38,8 +39,10 @@ untrusted input with the SDK before it reaches a series.
 - `src/replay`: deterministic replay engine (pure, unit tested) and its panel.
 - `src/tester`: Strategy Tester; compilation and runs happen in `worker.ts` (Sucrase, Pyodide,
   quant-wasm). The OMS token stays in React state, never in storage.
-- `src/market`: treemap layout, lake snapshot, fundamentals statements, calendar markers, panels
-  over `MarketStore` from `@quantterminal/sdk`.
+- `src/heatmap`: market maps (treemap layout, sources, snapshots, one canvas, table view).
+- `src/market`: seasonals, fundamentals statements, calendar markers and market imports, panels
+  over `MarketStore` from `@quantterminal/sdk`. For the folders not listed here see the
+  `apps/web` row of the layout table in `CLAUDE.md`.
 - `src/orderflow`: footprint custom series (`ICustomSeriesPaneView`), zones/profile overlay
   (`PluginBase`), CVD pane, canvas DOM ladder; pure helpers in `model.ts` (unit tested).
 - `src/sessions`: setup model (local storage, no secrets), per-pane scene and analytics with

@@ -15,6 +15,6 @@ Follow the contract in CLAUDE.md, in this order, and do not stop until every lan
 4. Python: `packages/sdk-python/src/quantterminal/primitives.py` and `schema.py`.
 5. TypeScript: `packages/sdk-ts/src/primitives.ts`, `decode.ts`, `validation.ts`,
    `schema/columns.ts`.
-6. Bump `SCHEMA_VERSION` in Rust and Python if existing Parquet files become incompatible, and
-   describe the migration.
+6. Bump `SCHEMA_VERSION` in Rust, Python and TypeScript (`packages/sdk-ts/src/lake/arrow.ts`) if
+   existing Parquet files become incompatible, and describe the migration.
 7. Run `bash scripts/verify.sh` and report the result.

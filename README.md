@@ -2,7 +2,7 @@
 
 Open-source, local-first, offline-capable, execution-native quantitative trading workstation and
 research operating system. See [`docs/SPEC.md`](docs/SPEC.md) for the product spec and
-[`CLAUDE.md`](CLAUDE.md) for architecture, conventions and phase status.
+[`CLAUDE.md`](CLAUDE.md) for architecture, conventions and what is still open.
 
 ## Monorepo
 

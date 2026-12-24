@@ -1,0 +1,56 @@
+---
+paths:
+  - "services/oms-engine/**"
+  - "scripts/start.sh"
+  - "apps/web/src/{oms,trade}/**"
+---
+
+# Order management (OMS)
+
+* OMS: `dydx-v4-client` (Python) cannot be installed on Python 3.13 (pins coincurve 20 and
+  httpx<0.28), hence the TypeScript daemon. Load `@dydxprotocol/v4-client-js` through its CJS
+  build (`createRequire`); its ESM build breaks in Node. Its `placeOrder` swallows errors and its
+  REST client has no timeouts, so the daemon composes and broadcasts messages itself.
+* OMS: the daemon runs `.ts` directly on Node 22 type stripping, so its `src/` must be erasable
+  syntax (no enums, no parameter properties).
+* OMS: `websockets` ≥ 15 honours proxy variables; pass `proxy=None` for loopback connections and
+  pin adapter loggers at INFO (handshake headers carrying tokens are logged at DEBUG).
+* OMS: CCXT sends Binance USD-M stops to the algo-order service (`clientAlgoId`; cancel and fetch
+  need `{"trigger": True}`); Binance amends limit orders only, hence `amend_stops`.
+* OMS: Starlette's `TestClient` wants httpx 2; API stream tests run a real uvicorn server.
+* OMS: a fill can arrive after its order's cancel, even after the bracket ended. The engine
+  re-applies fills of ended brackets for `LATE_FILL_MS` (15 min) and looks a cancelled entry or
+  target up once more after `confirm_s` (5 s); a late entry fill reopens the bracket so its stop
+  goes back on. Never drop an event because its bracket is closed.
+* OMS: refused closing orders (stop, flatten) are retried with doubling waits (1 s to 60 s,
+  `RetryDue`) until the venue takes them, with one alert; only take-profits are given up after
+  `MAX_REJECTIONS`. A position is never left without an order trying to protect or close it.
+* OMS: spot venues take a buy's fee in the coin bought (Binance unless BNB pays), so the account
+  holds less than it filled. `OrderFilled.base_fee` carries that part, `position` subtracts it and
+  exit quantities round down to the lot; what is left below the smallest order is dust.
+* OMS: the Hyperliquid SDK's websocket never reconnects, so the adapter runs its own
+  (`venues/hyperliquid_stream.py`: backoff, resubscribe, ping, silence watchdog) and opens the
+  SDK's `Info` with `skip_ws=True`.
+* OMS: a venue can push an order's fill before the answer to its placement. Adapters hold fills
+  they cannot attribute in `EarlyFills` and claim them once the order id is known.
+* Smart alerts fire only on bars newer than the last evaluated one (the first evaluation looks
+  at the latest bar only); an armed bracket's id is `alert-<alert>-<bar time>` and the fire
+  commits as `pending` before the send, so a bar never sends twice and a crash never re-sends
+  late. Live venues need `[alerts] live_actions = true`.
+* R multiples on the ledger use the bracket's `realized_pnl`, which is already net of fees.
+* The OMS `/health` route needs the bearer token like every other route (start.sh and the E2E
+  helpers send it); curl reads the header from a `-K <(…)` config so a token never appears on a
+  command line.
+* A buy and a sell on one market are two positions, each with its own stop and target (decided on 2026-12-24): a Sell never closes
+  or shrinks a Buy. The paper venue keys positions by account, symbol and side (`position_id` ends in `:long` or `:short`), and sorts a
+  state file from before that by its fills. Risk adds both sides up, and leaves out a market where they come to nothing.
+* OMS: `POST /v1/brackets/{id}/reverse` (`reverse.py`) flattens first and opens the other way only once the old bracket has ended; 409
+  means it is still closing and nothing else was sent. `position` of a bracket is its size and never negative: the side is
+  `order.side`. `GET /v1/accounts/{id}/fills` reads the fills the arrows and the fill sound come from; the page asks for them
+  again from 15 minutes back, because a venue may report one late, and rings only for ids it has not seen.
+* OMS: a paper venue with `live = true` (what `start.sh --paper-live` gives) fills at live Binance and Hyperliquid prices;
+  it connects only for markets with an order or a position. Without it nothing fills until someone posts a book. Its state
+  file is `<database directory>/<venue>.state.json` unless `state` says otherwise.
+* OMS: a waiting entry moves through `EntryMoveRequested` in the state machine; the OMS refuses a trigger
+  the market has passed already, and the chart also a limit that would trade at once (`moveProblem`). `shift_exits` keeps the
+  distance of stop and targets.
