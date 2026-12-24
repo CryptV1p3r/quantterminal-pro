@@ -16,7 +16,8 @@ runner as the declarative specifications, so :func:`validate` gives the six chec
     sandbox.validate(module, bars)["passed"]
 
 ``limits`` overrides ``max_module_bytes``, ``max_memory_bytes``, ``fuel_per_bar`` and
-``fuel_fixed``.
+``fuel_fixed``, and can set ``fuel_total``: the fuel of everything one call runs, such as the
+hundreds of backtests of :func:`validate` (no limit by default).
 """
 
 from __future__ import annotations

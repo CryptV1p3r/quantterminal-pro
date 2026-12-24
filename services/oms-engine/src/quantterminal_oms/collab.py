@@ -225,6 +225,7 @@ class Peer:
     outbox: asyncio.Queue[bytes] = field(default_factory=lambda: asyncio.Queue(maxsize=4_096))
     client_ids: set[int] = field(default_factory=set)
     closed: bool = False
+    close_code: int = 4000
 
     def send(self, message: bytes) -> None:
         if self.closed:
@@ -235,6 +236,13 @@ class Peer:
             self.closed = True
             return
         self.outbox.put_nowait(message)
+
+    def stop(self, code: int) -> None:
+        """Ends the connection; what is still queued for it is not sent."""
+        self.closed, self.close_code = True, code
+        while not self.outbox.empty():
+            self.outbox.get_nowait()
+        self.outbox.put_nowait(b"")  # wakes the sender
 
 
 @dataclass(eq=False)
@@ -264,9 +272,12 @@ class Collab:
                     con.execute(statement)
         self._docs: dict[str, LiveDoc] = {}
         self._topics: dict[str, set[_SignalPeer]] = {}
+        self._signal_peers: set[_SignalPeer] = set()
         self._listeners: list[tuple[str, UpdateListener]] = []
+        self._unlisten = identity.listen(self.disconnect)
 
     def close(self) -> None:
+        self._unlisten()
         with self._lock:
             self._con.close()
 
@@ -410,9 +421,7 @@ class Collab:
             for peer in list(live.peers):
                 access = self.access(peer.principal, name)
                 if access is None:
-                    peer.closed = True
-                    with contextlib.suppress(asyncio.QueueFull):
-                        peer.outbox.put_nowait(b"")
+                    peer.stop(4000)
                 else:
                     peer.role, peer.readonly = access
         for topic, peers in self._topics.items():
@@ -421,6 +430,19 @@ class Collab:
             for signal_peer in list(peers):
                 if not self._may_signal(signal_peer.principal, topic):
                     peers.discard(signal_peer)
+
+    def disconnect(self, user_id: str) -> None:
+        """Ends every connection of a user whose token, accounts or ``disabled`` flag changed:
+        a client that still has access connects again."""
+        for live in list(self._docs.values()):
+            for peer in list(live.peers):
+                if peer.principal.user_id == user_id:
+                    peer.stop(4401)
+        for signal_peer in list(self._signal_peers):
+            if signal_peer.principal.user_id == user_id:
+                for peers in self._topics.values():
+                    peers.discard(signal_peer)
+                signal_peer.stop()
 
     # -- access ------------------------------------------------------------------------------------
 
@@ -621,14 +643,14 @@ class Collab:
                 if peer.closed and peer.outbox.empty():
                     break
             with contextlib.suppress(Exception):
-                await socket.close(code=4000)
+                await socket.close(code=peer.close_code)
 
         sender = asyncio.create_task(pump())
         try:
             while not peer.closed:
                 received = await socket.receive()
-                if received["type"] == "websocket.disconnect":
-                    break
+                if peer.closed or received["type"] == "websocket.disconnect":
+                    break  # what arrives after a revocation is dropped
                 data = received.get("bytes")
                 if data is None:
                     continue
@@ -780,17 +802,20 @@ class Collab:
     async def signal(self, socket: WebSocket, principal: Principal) -> None:
         """Runs one y-webrtc signaling connection (the socket is accepted)."""
         peer = _SignalPeer(principal=principal, socket=socket)
+        self._signal_peers.add(peer)
         subscribed: set[str] = set()
 
         async def pump() -> None:
-            while True:
-                await socket.send_text(await peer.outbox.get())
+            while message := await peer.outbox.get():
+                await socket.send_text(message)
+            with contextlib.suppress(Exception):
+                await socket.close(code=4401)
 
         sender = asyncio.create_task(pump())
         try:
             while True:
                 received = await socket.receive()
-                if received["type"] == "websocket.disconnect":
+                if peer.closed or received["type"] == "websocket.disconnect":
                     break
                 text = received.get("text")
                 if text is None or len(text) > MAX_SIGNAL_BYTES:
@@ -826,6 +851,7 @@ class Collab:
                     for receiver in list(receivers):
                         receiver.send(message)
         finally:
+            self._signal_peers.discard(peer)
             for topic in subscribed:
                 peers = self._topics.get(topic)
                 if peers is not None:
@@ -841,8 +867,18 @@ class _SignalPeer:
     principal: Principal
     socket: WebSocket
     outbox: asyncio.Queue[str] = field(default_factory=lambda: asyncio.Queue(maxsize=1_024))
+    closed: bool = False
+
+    def stop(self) -> None:
+        """Ends the connection; what is still queued for it is not sent."""
+        self.closed = True
+        while not self.outbox.empty():
+            self.outbox.get_nowait()
+        self.outbox.put_nowait("")  # wakes the sender
 
     def send(self, message: dict[str, Any]) -> None:
+        if self.closed:
+            return
         if self.outbox.full():
             self.outbox.get_nowait()
         self.outbox.put_nowait(json.dumps(message, separators=(",", ":")))

@@ -10,7 +10,7 @@ brackets use)::
     host = "127.0.0.1"
     port = 8710
     database = "~/.quantterminal/oms.sqlite"
-    # token_env = "QT_OMS_TOKEN"          # required when host is not a loopback address
+    token_file = "~/.quantterminal/oms.token"  # mode 600; or token_env = "QT_OMS_TOKEN"
     # cors_origins = ["http://localhost:5173"]  # web workstation origins allowed to call the API
     vault = "~/.quantterminal/oms-vault.sqlite"
     vault_key_file = "~/.quantterminal/oms-vault.key"
@@ -117,6 +117,8 @@ brackets use)::
     min_paper_days = 14
     max_paper_drawdown = 0.25
     dispute_window_days = 30
+    max_audit_bars = 100000               # an audit reads the latest bars up to this many
+    max_fuel = 200000000000               # sandbox fuel of one audit, run or promotion
 
     [copy]                                # verified copy trading of marketplace strategies
     mark_every_s = 1.0                    # how often copies are marked for drawdown breakers
@@ -907,6 +909,8 @@ def marketplace_of(raw: Mapping[str, Any]) -> MarketplaceSettings | None:
             "max_paper_drawdown",
             "dispute_window_days",
             "max_run_bars",
+            "max_audit_bars",
+            "max_fuel",
         },
     )
     if not _enabled(table, where):
@@ -924,9 +928,15 @@ def marketplace_of(raw: Mapping[str, Any]) -> MarketplaceSettings | None:
             table, "dispute_window_days", where, defaults.dispute_window_days
         ),
         max_run_bars=_int(table, "max_run_bars", where, defaults.max_run_bars),
+        max_audit_bars=_int(table, "max_audit_bars", where, defaults.max_audit_bars),
+        max_fuel=_int(table, "max_fuel", where, defaults.max_fuel),
     )
     if settings.min_audit_bars < 50 or settings.max_run_bars < 1:
         raise ConfigError(f"{where}: min_audit_bars must be >= 50 and max_run_bars >= 1")
+    if settings.max_audit_bars < settings.min_audit_bars:
+        raise ConfigError(f"{where}.max_audit_bars must be at least min_audit_bars")
+    if settings.max_fuel < 1:
+        raise ConfigError(f"{where}.max_fuel must be at least 1")
     if not 0 < settings.max_paper_drawdown < 1:
         raise ConfigError(f"{where}.max_paper_drawdown must be between 0 and 1")
     return settings

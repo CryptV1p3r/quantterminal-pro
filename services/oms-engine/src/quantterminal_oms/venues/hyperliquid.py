@@ -14,6 +14,9 @@ actions, so previews report zero gas and the book-walk slippage and taker fee.
 
 **Streams.** Requests go through the SDK; fills, order updates and prices come over
 :class:`~.hyperliquid_stream.HyperliquidStream`, which reconnects (the SDK's websocket does not).
+Every account shares that stream, and a cloid is any number its sender likes, so an event belongs
+to an order only by its order id, learned from the answer to a request made for that account. What
+arrives before that answer waits for it.
 """
 
 from __future__ import annotations
@@ -273,7 +276,9 @@ class HyperliquidVenue(Venue):
         self._clients: dict[str, str] = {}  # cloid -> client id
         self._oids: dict[int, str] = {}  # oid -> client id
         self._current: dict[str, int] = {}  # client id -> its live oid (a modify replaces it)
-        self._early: EarlyFills[dict[str, Any]] = EarlyFills()  # by oid
+        self._replacing: set[str] = set()  # client ids whose modify is not answered yet
+        self._early: EarlyFills[dict[str, Any]] = EarlyFills()  # fills, by oid
+        self._early_updates: EarlyFills[dict[str, Any]] = EarlyFills()  # order updates, by oid
         self._books: dict[str, OrderBook] = {}
         self._subscriptions: set[str] = set()
         self._users: set[str] = set()
@@ -349,25 +354,20 @@ class HyperliquidVenue(Venue):
         out: list[Event] = []
         if channel == "orderUpdates":
             for update in data or []:
-                order = update["order"]
-                client_id = self._client_of(order)
-                if client_id is None:
-                    continue
-                oid, status = int(order["oid"]), update["status"]
-                current = self._current.get(client_id)
-                if current is not None and oid != current and status not in ("open", "filled"):
-                    continue  # the order a modify replaced: the client id lives on
-                if status == "open":
-                    self._current[client_id] = oid
-                out += _status_events(client_id, order, status, now)
-                out += self._claim(oid, client_id)
+                oid = int(update["order"]["oid"])
+                client_id = self._oids.get(oid)
+                if client_id is not None:
+                    out += self._update_events(client_id, update, now)
+                    out += self._claim(oid, client_id)
+                elif self._perhaps_ours(update["order"]):
+                    self._early_updates.keep(str(oid), update)
         elif channel == "userFills":
             snapshot = bool((data or {}).get("isSnapshot"))
             for fill in (data or {}).get("fills", []):
-                client_id = self._client_of(fill)
+                client_id = self._oids.get(int(fill["oid"]))
                 if client_id is not None:
                     out.append(_fill_event(client_id, fill))
-                elif not snapshot:  # perhaps ours: the answer to the order may still be coming
+                elif not snapshot or self._perhaps_ours(fill):
                     self._early.keep(str(fill["oid"]), fill)
         elif channel == "trades":
             for trade in data or []:
@@ -385,16 +385,25 @@ class HyperliquidVenue(Venue):
             self._books[f"{data['coin']}-USD"] = _book(data)
         return out
 
-    def _client_of(self, order: dict[str, Any]) -> str | None:
-        cloid = order.get("cloid")
-        client_id = self._clients.get(str(cloid).lower()) if cloid else None
-        if client_id is None and "oid" in order:
-            client_id = self._oids.get(int(order["oid"]))
-        if client_id is not None and "oid" in order:
-            self._oids[int(order["oid"])] = client_id
-        return client_id
+    def _perhaps_ours(self, order: dict[str, Any]) -> bool:
+        """Carries a cloid that was sent for one of our orders (as anyone else could)."""
+        return str(order.get("cloid")).lower() in self._clients
 
-    def _claim(self, oid: int, client_id: str) -> list[Event]:
+    def _update_events(self, client_id: str, update: dict[str, Any], now: int) -> list[Event]:
+        order, status = update["order"], update["status"]
+        if int(order["oid"]) != self._current.get(client_id):
+            return []  # the order a modify replaced: the client id lives on
+        if client_id in self._replacing and status not in ("open", "triggered"):
+            return []  # cancelled to be replaced, or on its own: the answer or a lookup tells
+        return _status_events(client_id, order, status, now)
+
+    def _learn(self, oid: int, client_id: str) -> None:
+        """``oid`` is the order that ``client_id`` stands for, says an answer from Hyperliquid.
+        Order ids only grow, so an answer that comes late does not bring a replaced one back."""
+        self._oids[oid] = client_id
+        self._current[client_id] = max(oid, self._current.get(client_id, oid))
+
+    def _claim(self, oid: int, client_id: str) -> list[OrderFilled]:
         """The fills that arrived before the order id was known."""
         return [_fill_event(client_id, fill) for fill in self._early.take(str(oid))]
 
@@ -548,6 +557,7 @@ class HyperliquidVenue(Venue):
         _, exchange = self._exchange(order.account_id)
         side, px, order_type = await self._order_args(order)
         cloid = self._remember(order.client_id)
+        self._replacing.add(order.client_id)
         response = await _call(
             exchange.modify_order,
             cloid,
@@ -574,6 +584,7 @@ class HyperliquidVenue(Venue):
         cloid = self._remember(order.client_id)
         response = await _call(exchange.cancel_by_cloid, coin_of(order.symbol), cloid)
         if _statuses(response)[:1] == ["success"]:
+            self._replacing.discard(order.client_id)
             return [OrderRejected(ts=self.clock(), client_id=order.client_id, reason=reason)]
         raise VenueUnavailableError(f"modify refused ({reason}); cancel not confirmed")
 
@@ -599,24 +610,44 @@ class HyperliquidVenue(Venue):
         if not detail:
             raise VenueUnavailableError(f"unexpected order status {status!r}")
         oid = int(detail["oid"])
-        self._oids[oid] = client_id
-        self._current[client_id] = oid
-        accepted = OrderAccepted(ts=now, client_id=client_id, venue_order_id=str(oid))
-        return [accepted, *self._claim(oid, client_id)]
+        self._learn(oid, client_id)
+        self._replacing.discard(client_id)
+        out: list[Event] = [
+            OrderAccepted(ts=now, client_id=client_id, venue_order_id=str(oid)),
+            *self._claim(oid, client_id),
+        ]
+        for update in self._early_updates.take(str(oid)):
+            if update["status"] != "open":
+                out += _status_events(client_id, update["order"], update["status"], now)
+        return out
 
     async def lookup(self, order: VenueOrder) -> OrderSnapshot | None:
         master = self._master(order.account_id)
         cloid = self._remember(order.client_id)
         found = await _call(self.info.query_order_by_cloid, master, cloid)
         if not isinstance(found, dict) or found.get("status") != "order":
+            self._replacing.discard(order.client_id)
             return None
         detail = found["order"]["order"]
         status = found["order"]["status"]
         oid = int(detail["oid"])
-        self._oids[oid] = order.client_id
+        self._learn(oid, order.client_id)
         fills = await _call(self.info.user_fills, master)
-        mine = tuple(_fill_event(order.client_id, f) for f in fills if int(f["oid"]) == oid)
+        # These are the account's own, so its cloid does tell them: an amended order has had others.
+        mine = [
+            _fill_event(order.client_id, f)
+            for f in fills
+            if int(f["oid"]) == oid or str(f.get("cloid")).lower() == str(cloid).lower()
+        ]
         sz_decimals = int((await self._asset(order.symbol))["szDecimals"])
+        self._replacing.discard(order.client_id)
+        seen = {fill.trade_id for fill in mine}
+        mine += [f for f in self._claim(oid, order.client_id) if f.trade_id not in seen]
+        triggered = status == "triggered"
+        for update in self._early_updates.take(str(oid)):
+            triggered = triggered or update["status"] == "triggered"
+            if _snapshot_status(status) == "OPEN":  # said since the status above was read
+                status = update["status"]
         trigger = detail.get("triggerPx") if detail.get("isTrigger") else None
         return OrderSnapshot(
             client_id=order.client_id,
@@ -629,8 +660,8 @@ class HyperliquidVenue(Venue):
             trigger_price=_as_asked(order.trigger_price, float(trigger), sz_decimals)
             if trigger
             else None,
-            fills=mine,
-            triggered=status == "triggered",
+            fills=tuple(mine),
+            triggered=triggered,
             reason="" if status in ("open", "filled", "triggered") else status,
         )
 

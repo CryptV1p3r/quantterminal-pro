@@ -54,3 +54,13 @@ paths:
 * OMS: a waiting entry moves through `EntryMoveRequested` in the state machine; the OMS refuses a trigger
   the market has passed already, and the chart also a limit that would trade at once (`moveProblem`). `shift_exits` keeps the
   distance of stop and targets.
+* OMS: work that a user can start and that takes long (audits, module runs, the six checks) goes through `Workers.run` (`workers.py`),
+  never `asyncio.to_thread`: the default threads also carry Hyperliquid's order calls, alert scans and live bar writes. A new use names
+  the user (`owner_of(who)`) and gives the sandbox a `fuel_total`.
+* OMS: Python's `json` reads `Infinity` and `NaN`, and SQLite stores infinite numbers, so request and settings models set
+  `allow_inf_nan=False`. A stored bracket that no longer decodes is logged, counted in `/health` (`unreadable_brackets`) and left out;
+  it does not stop the start.
+* OMS: on Hyperliquid a fill or status belongs to a bracket only by an order id that an authenticated answer (place, modify, lookup) gave.
+  The client id in a stream message only decides whether the message is held until that answer arrives.
+* Copy router: whether the follower still holds the account is read again at every copy, and until the leader's entry fills its price
+  is only what the leader wrote down, so the market's own price counts too for the size of a copy and for its slippage.

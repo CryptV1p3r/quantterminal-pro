@@ -78,7 +78,7 @@ def _now_ms() -> int:
 
 
 class _Body(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
 
 class StopRule(_Body):

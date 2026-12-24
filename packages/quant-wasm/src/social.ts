@@ -34,6 +34,8 @@ export interface SandboxLimits {
   max_memory_bytes: number;
   fuel_per_bar: number;
   fuel_fixed: number;
+  /** Fuel of everything one call runs, such as the backtests of the six checks (no limit when absent). */
+  fuel_total?: number;
 }
 
 /** What loading a module reports. */

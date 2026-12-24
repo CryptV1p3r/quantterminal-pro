@@ -6,14 +6,15 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
 import uvicorn
 import websockets
+from fastapi import WebSocket
 from pycrdt import Doc, Map
 from test_api import BOOK, BRACKET, TOKEN, make_engine
 
@@ -33,6 +34,7 @@ from quantterminal_oms.collab import (
 from quantterminal_oms.engine import Engine
 from quantterminal_oms.extension import Extension
 from quantterminal_oms.identity import Identity
+from quantterminal_oms.venues.paper import PaperVenue
 
 pytestmark = pytest.mark.anyio
 
@@ -208,6 +210,79 @@ async def test_users_stream_only_their_brackets(tmp_path: Path) -> None:
             assert first["data"]["order"]["order_id"] == "b1"
             with pytest.raises(TimeoutError):
                 await asyncio.wait_for(b.recv(), 0.5)
+
+
+async def until_closed(socket: Any) -> tuple[list[Any], int | None]:
+    """What still arrives on ``socket`` and the code it is closed with."""
+    late: list[Any] = []
+    with suppress(websockets.ConnectionClosed):
+        async with asyncio.timeout(5):
+            while True:
+                late.append(await socket.recv())
+    return late, socket.close_code
+
+
+Change = Callable[[Identity, str], object]
+CHANGES: dict[str, Change] = {
+    "token": lambda identity, user_id: identity.rotate(user_id),
+    "disabled": lambda identity, user_id: identity.set_disabled(user_id, True),
+    "accounts": lambda identity, user_id: identity.set_accounts(user_id, []),
+}
+
+
+@pytest.mark.parametrize("change", CHANGES.values(), ids=CHANGES.keys())
+async def test_the_stream_ends_when_the_users_access_changes(
+    tmp_path: Path, change: Change
+) -> None:
+    async with running(tmp_path) as (http, port, engine, collab):
+        await http.post("/v1/venues/paper/market/BTC-USDT/book", json=BOOK, headers=ADMIN)
+        alice, token = await user(http, "alice", ["acct"])
+        _, bob = await user(http, "bob", [])
+        url = f"ws://127.0.0.1:{port}/v1/stream?token="
+        async with (
+            websockets.connect(url + token, proxy=None) as a,
+            websockets.connect(url + bob, proxy=None) as b,
+        ):
+            await http.post("/v1/brackets", json=BRACKET, headers=ADMIN)
+            await settled(engine)
+            assert json.loads(await asyncio.wait_for(a.recv(), 5))["type"] == "bracket"
+            with suppress(TimeoutError):
+                while True:
+                    await asyncio.wait_for(a.recv(), 0.3)
+            change(collab.identity, alice)
+            await http.post("/v1/brackets/b1/cancel", headers=ADMIN)
+            await settled(engine)
+            assert await until_closed(a) == ([], 4401)
+            await b.ping()  # another user's stream goes on
+            assert b.state is websockets.State.OPEN
+
+
+async def settled(engine: Engine) -> None:
+    for _ in range(3):
+        for venue in engine.venues.values():
+            assert isinstance(venue, PaperVenue)
+            await venue.idle()
+        await engine.idle()
+
+
+@pytest.mark.parametrize("path", ["stream", "collab/signal", "collab/workspace:{user_id}"])
+async def test_a_user_revoked_during_the_handshake_gets_no_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    async with running(tmp_path) as (http, port, _, collab):
+        await http.post("/v1/venues/paper/market/BTC-USDT/book", json=BOOK, headers=ADMIN)
+        await http.post("/v1/brackets", json=BRACKET, headers=ADMIN)
+        alice, token = await user(http, "alice", ["acct"])
+        accept = WebSocket.accept
+
+        async def then_disabled(socket: WebSocket) -> None:
+            await accept(socket)
+            collab.identity.set_disabled(alice, True)
+
+        monkeypatch.setattr(WebSocket, "accept", then_disabled)
+        url = f"ws://127.0.0.1:{port}/v1/{path.format(user_id=alice)}?token={token}"
+        async with websockets.connect(url, proxy=None) as socket:
+            assert await until_closed(socket) == ([], 4401)
 
 
 async def test_deletions_reach_the_room_and_stay_deleted(tmp_path: Path) -> None:
@@ -460,3 +535,81 @@ async def test_removed_members_are_disconnected(tmp_path: Path) -> None:
             await eventually(lambda: client.task.done())
         r = await http.get(f"/v1/rooms/{room_id}", headers=auth(bob_token))
         assert r.status_code == 404
+
+
+@pytest.mark.parametrize("change", CHANGES.values(), ids=CHANGES.keys())
+async def test_rooms_and_signaling_end_when_the_users_access_changes(
+    tmp_path: Path, change: Change
+) -> None:
+    async with running(tmp_path) as (http, port, _, collab):
+        _, alice_token = await user(http, "alice", [])
+        bob, bob_token = await user(http, "bob", ["bob-paper"])
+        room_id = (
+            await http.post("/v1/rooms", json={"name": "r"}, headers=auth(alice_token))
+        ).json()["room_id"]
+        await http.put(
+            f"/v1/rooms/{room_id}/members/{bob}", json={"role": "edit"}, headers=auth(alice_token)
+        )
+        url = f"ws://127.0.0.1:{port}/v1/collab/signal?token="
+        huddle = f"huddle:{room_id}"
+        async with (
+            YClient.connect(port, f"room:{room_id}", alice_token) as a_doc,
+            YClient.connect(port, f"room:{room_id}", bob_token) as b_doc,
+            websockets.connect(url + alice_token, proxy=None) as a,
+            websockets.connect(url + bob_token, proxy=None) as b,
+        ):
+            for socket in (a, b):
+                await socket.send(json.dumps({"type": "subscribe", "topics": [huddle]}))
+                await socket.send(json.dumps({"type": "ping"}))
+                assert json.loads(await asyncio.wait_for(socket.recv(), 5)) == {"type": "pong"}
+            seen = b_doc.updates
+            change(collab.identity, bob)
+            await a_doc.edit("private", 1)
+            await a.send(json.dumps({"type": "publish", "topic": huddle, "kind": "hello"}))
+            assert json.loads(await asyncio.wait_for(a.recv(), 5))["clients"] == 1
+            assert await until_closed(b) == ([], 4401)
+            await eventually(lambda: b_doc.task.done())
+            assert b_doc.updates == seen
+            assert b_doc.socket.close_code == 4401
+            assert not a_doc.task.done()
+
+
+class HeldSocket:
+    """A connection whose client never answers the close and goes on sending."""
+
+    def __init__(self) -> None:
+        self.incoming: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        self.sent: list[bytes] = []
+        self.closed: int | None = None
+
+    async def receive(self) -> dict[str, Any]:
+        return await self.incoming.get()
+
+    async def send_bytes(self, message: bytes) -> None:
+        self.sent.append(message)
+
+    async def close(self, code: int = 1000, reason: str | None = None) -> None:
+        self.closed = code
+
+
+async def test_an_edit_that_arrives_after_the_revocation_is_dropped(tmp_path: Path) -> None:
+    identity = Identity(tmp_path / "oms.sqlite")
+    collab = Collab(tmp_path / "oms.sqlite", identity, clock=lambda: 1)
+    bob, token = identity.create("bob", [], 1)
+    who = identity.resolve(token)
+    assert who is not None
+    room = collab.create_room(who, "r")
+    socket = HeldSocket()
+    serving = asyncio.create_task(collab.serve(cast(WebSocket, socket), who, room.doc))
+    await eventually(lambda: socket.sent)
+    identity.rotate(bob.user_id)
+    late: Doc[Any] = Doc()
+    late.get("chart", type=Map)["late"] = 1
+    update = sync_message(SYNC_UPDATE, late.get_update())
+    socket.incoming.put_nowait({"type": "websocket.receive", "bytes": update})
+    async with asyncio.timeout(5):
+        await serving
+    assert socket.closed == 4401
+    assert (collab.document(room.doc).get("chart", type=Map).to_py() or {}) == {}
+    collab.close()
+    identity.close()

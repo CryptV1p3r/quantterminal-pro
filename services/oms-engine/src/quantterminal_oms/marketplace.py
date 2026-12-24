@@ -32,7 +32,6 @@ brackets carrying the module hash. Copy trading into live venues needs ``live``.
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import binascii
 import json
@@ -56,6 +55,7 @@ from .auth import Caller, own
 from .engine import Engine
 from .graduation import GraduationLock, fingerprint, periods_per_year
 from .identity import ADMIN_ID, Identity, Principal, UnknownUserError
+from .workers import Workers, owner_of
 
 DAY_MS = 86_400_000
 MIN_TS_MS = -62_135_596_800_000
@@ -156,7 +156,7 @@ class ForbiddenError(PermissionError):
 
 
 class Pricing(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     model: Literal["free", "subscription", "usage", "performance"]
     price: float | None = Field(default=None, gt=0, le=1_000_000)
@@ -199,7 +199,7 @@ class AuditData(BaseModel):
 
 
 class ListingIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     title: str = Field(min_length=1, max_length=120)
     description: str = Field(default="", max_length=4_000)
@@ -213,7 +213,7 @@ class ListingIn(BaseModel):
 
 
 class RunIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     symbol: str = Field(min_length=1, max_length=64)
     venue: str = Field(min_length=1, max_length=64)
@@ -264,9 +264,18 @@ class MarketplaceSettings:
     max_paper_drawdown: float = 0.25
     dispute_window_days: float = 30.0
     max_run_bars: int = 100_000
+    max_audit_bars: int = 100_000
+    """Audits and promotions read the latest bars up to this many."""
+    max_fuel: int = 200_000_000_000
+    """WebAssembly fuel of one audit, run or promotion (the six checks of a small strategy on
+    100,000 bars use about a tenth of the default)."""
 
 
 BarSource = Callable[[str, str, str, int, int], pa.Table]
+
+
+def _latest(bars: pa.Table, limit: int) -> pa.Table:
+    return bars.slice(max(0, bars.num_rows - limit))
 
 
 class Marketplace:
@@ -286,6 +295,7 @@ class Marketplace:
         self.identity = identity
         self.attestor = attestor
         self.settings = settings or MarketplaceSettings()
+        self.workers = Workers() if engine.graduation is None else engine.graduation.workers
         self._bars = bars
         self._lock = threading.RLock()
         self._con = sqlite3.connect(str(path), isolation_level=None, check_same_thread=False)
@@ -298,6 +308,7 @@ class Marketplace:
         """Set by the copy router: a follower's net copy P&L on a listing (performance fees)."""
 
     def close(self) -> None:
+        self.workers.close()
         with self._lock:
             self._con.close()
 
@@ -337,6 +348,17 @@ class Marketplace:
         with reading(lake) as opened:
             return opened.bars(symbol, venue, timeframe, start, end)
 
+    def _audit_bars(
+        self, symbol: str, venue: str, timeframe: str, start: int, end: int
+    ) -> pa.Table:
+        return _latest(
+            self.bars(symbol, venue, timeframe, start, end), self.settings.max_audit_bars
+        )
+
+    def _limits(self) -> dict[str, int]:
+        """What the sandbox may spend on one audit, run or promotion."""
+        return {"fuel_total": self.settings.max_fuel}
+
     def _graduation(self) -> GraduationLock:
         if self.engine.graduation is None:
             raise MarketplaceError("the server has no graduation lock configured")
@@ -373,7 +395,7 @@ class Marketplace:
     def _audit(
         self, info: dict[str, Any], module: bytes, data: AuditData, now: int, listing_id: str
     ) -> dict[str, Any]:
-        bars = self.bars(data.symbol, data.venue, data.timeframe, data.start_ms, data.end_ms)
+        bars = self._audit_bars(data.symbol, data.venue, data.timeframe, data.start_ms, data.end_ms)
         if bars.num_rows < self.settings.min_audit_bars:
             raise MarketplaceError(
                 f"{bars.num_rows} bars of {data.symbol}; an audit needs "
@@ -403,7 +425,7 @@ class Marketplace:
         if manifest["kind"] == "strategy":
             config = self._graduation().validation_config(periods_per_year(ts), data.venue)
             try:
-                report = sandbox.validate(module, bars, config)
+                report = sandbox.validate(module, bars, config, self._limits())
             except ValueError as e:
                 raise MarketplaceError(f"the six checks could not run: {e}") from None
             payload.update(
@@ -429,7 +451,10 @@ class Marketplace:
                 }
             )
         else:
-            audit = sandbox.audit_indicator(module, bars)
+            try:
+                audit = sandbox.audit_indicator(module, bars, limits=self._limits())
+            except ValueError as e:
+                raise MarketplaceError(f"the indicator could not run: {e}") from None
             if not audit["passed"]:
                 problem = "repaints" if audit["repaints"] else "is not deterministic"
                 raise MarketplaceError(f"the indicator {problem}; it cannot be listed")
@@ -746,14 +771,13 @@ class Marketplace:
         bars = self.bars(body.symbol, body.venue, body.timeframe, body.start_ms, body.end_ms)
         if bars.num_rows == 0:
             raise MarketplaceError(f"no {body.timeframe} bars of {body.symbol} on {body.venue}")
-        if bars.num_rows > self.settings.max_run_bars:
-            bars = bars.slice(bars.num_rows - self.settings.max_run_bars)
+        bars = _latest(bars, self.settings.max_run_bars)
         module = self.module(listing_id)
         try:
             if row[2] == "indicator":
-                result = sandbox.indicator(module, bars, body.params)
+                result = sandbox.indicator(module, bars, body.params, limits=self._limits())
             else:
-                result = sandbox.backtest(module, bars, params=body.params)
+                result = sandbox.backtest(module, bars, params=body.params, limits=self._limits())
         except ValueError as e:
             raise MarketplaceError(str(e)) from None
         ts = bars.column("ts_open").cast(pa.int64()).to_pylist()
@@ -1017,8 +1041,10 @@ class Marketplace:
             )["payload"]
         )
         data = badge["data"]
-        bars = await asyncio.to_thread(
-            self.bars, data["symbol"], data["venue"], data["timeframe"], MIN_TS_MS, MAX_TS_MS
+        series = (data["symbol"], data["venue"], data["timeframe"])
+        owner = owner_of(who)
+        bars = await self.workers.run(
+            owner, lambda: self._audit_bars(*series, MIN_TS_MS, MAX_TS_MS)
         )
         record = await self._graduation().graduate_module(
             self.module(listing_id),
@@ -1027,6 +1053,9 @@ class Marketplace:
             venue=data["venue"],
             timeframe=data["timeframe"],
             now=self.engine.clock(),
+            submitted_by=row[1],
+            owner=owner,
+            limits=self._limits(),
         )
         if record.status != "PASSED":
             raise MarketplaceError(
@@ -1078,7 +1107,10 @@ class Marketplace:
         @router.post("/v1/marketplace/listings", status_code=201)
         async def create(body: ListingIn, who: Caller) -> dict[str, Any]:
             """Lists a module after its audit (the module itself is never returned)."""
-            return await asyncio.to_thread(guard, lambda: market.create(who, body))
+            made: dict[str, Any] = await market.workers.run(
+                owner_of(who), lambda: guard(lambda: market.create(who, body))
+            )
+            return made
 
         @router.get("/v1/marketplace/listings")
         async def listings(kind: Kind | None = None) -> list[dict[str, Any]]:
@@ -1106,8 +1138,8 @@ class Marketplace:
         @router.post("/v1/marketplace/listings/{listing_id}/run")
         async def run(listing_id: str, body: RunIn, who: Caller) -> dict[str, Any]:
             """Runs the module on the server's bars: outputs or a backtest, never the code."""
-            result: dict[str, Any] = await asyncio.to_thread(
-                guard, lambda: market.run(who, listing_id, body)
+            result: dict[str, Any] = await market.workers.run(
+                owner_of(who), lambda: guard(lambda: market.run(who, listing_id, body))
             )
             return result
 

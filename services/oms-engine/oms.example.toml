@@ -7,7 +7,7 @@
 host = "127.0.0.1"
 port = 8710
 database = "~/.quantterminal/oms.sqlite"
-# token_env = "QT_OMS_TOKEN"          # required when host is not a loopback address
+token_file = "~/.quantterminal/oms.token"  # mode 600; or token_env = "QT_OMS_TOKEN"
 # cors_origins = ["http://localhost:5173"]  # web workstation origins allowed to call the API
 vault = "~/.quantterminal/oms-vault.sqlite"
 vault_key_file = "~/.quantterminal/oms-vault.key"
@@ -100,6 +100,8 @@ min_paper_trades = 5                  # paper record before a strategy is promot
 min_paper_days = 14
 max_paper_drawdown = 0.25
 dispute_window_days = 30
+max_audit_bars = 100000               # an audit reads the latest bars up to this many
+max_fuel = 200000000000               # sandbox fuel of one audit, run or promotion
 
 [copy]                                # copy trading of marketplace strategies
 mark_every_s = 1.0                    # how often copies are marked for drawdown breakers
