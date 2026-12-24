@@ -177,6 +177,82 @@ test('orders placed elsewhere show up, only on charts of their market, and a wai
   await expect(page.getByTestId('chart-pane')).toHaveAttribute('data-orders', '0');
 });
 
+/** A WAV file: silence, then a tone. */
+function wav(silent: number, heard: number): Buffer {
+  const rate = 8000;
+  const samples = Array.from({ length: Math.round((silent + heard) * rate) }, (_, i) => (i < silent * rate ? 0 : Math.round(12_000 * Math.sin(i / 3))));
+  const file = Buffer.alloc(44 + samples.length * 2);
+  file.write('RIFF', 0);
+  file.writeUInt32LE(36 + samples.length * 2, 4);
+  file.write('WAVEfmt ', 8);
+  file.writeUInt32LE(16, 16);
+  file.writeUInt16LE(1, 20);
+  file.writeUInt16LE(1, 22);
+  file.writeUInt32LE(rate, 24);
+  file.writeUInt32LE(rate * 2, 28);
+  file.writeUInt16LE(2, 32);
+  file.writeUInt16LE(16, 34);
+  file.write('data', 36);
+  file.writeUInt32LE(samples.length * 2, 40);
+  samples.forEach((x, i) => file.writeInt16LE(x, 44 + i * 2));
+  return file;
+}
+
+test('a fill plays the sound file the user chose, without its silence, also after a reload', async ({ page }) => {
+  const { bars, price } = hoursToNow();
+  await page.addInitScript(() => {
+    window.localStorage.setItem('qt.trade.account', 'own-sound');
+    const [page, start] = [window as unknown as { played: number[] }, AudioBufferSourceNode.prototype.start];
+    page.played = [];
+    AudioBufferSourceNode.prototype.start = function (this: AudioBufferSourceNode, when?: number, offset?: number) {
+      page.played.push(offset ?? 0);
+      return start.call(this, when, offset);
+    };
+  });
+  const played = () => page.evaluate(() => (window as unknown as { played: number[] }).played);
+  const chart = async () => {
+    await page.locator('input[type=file]').first().setInputFiles({ name: 'eth.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(bars.map((b) => ({ ...b, symbol: 'ETHUSDT' })))) });
+    await expect(page.getByTestId('chart-pane')).toHaveAttribute('data-bars', String(bars.length));
+  };
+  const trading = async () => {
+    await page.getByTestId('chart-surface').first().click({ button: 'right', position: { x: 300, y: 90 } });
+    await page.getByTestId('menu-chart-settings').click();
+    await page.getByTestId('settings-section-trading').click();
+  };
+  const name = page.getByTestId('fill-sound-name');
+  await oms.book('ETH-USDT', [[tick(price) - 0.5, 50]], [[tick(price) + 0.5, 50]]);
+  await page.goto('/');
+  await chart();
+
+  await trading();
+  await expect(name).toHaveText('Built-in');
+  const file = page.getByTestId('fill-sound-file');
+  await file.setInputFiles({ name: 'broken.mp3', mimeType: 'audio/mpeg', buffer: Buffer.from('no sound') });
+  await expect(page.getByTestId('fill-sound-problem')).toContainText('cannot play that file');
+  await file.setInputFiles({ name: 'mine.wav', mimeType: 'audio/wav', buffer: wav(0.5, 0.3) });
+  await expect(name).toHaveText('mine.wav');
+  await expect(page.getByTestId('fill-sound-problem')).toHaveCount(0);
+  await expect.poll(async () => (await played()).length).toBe(1);
+  expect((await played())[0]).toBeCloseTo(0.5, 2);
+  await page.screenshot({ path: `${SCREENSHOT_DIR}/chart-fill-sound.png` });
+  await page.getByTestId('settings-done').click();
+
+  await page.reload();
+  await chart();
+  await signInOms(page, oms.url, oms.token);
+  await place('own-sound', { symbol: 'ETH-USDT', entry_price: tick(price + 5), take_profit_legs: [{ target_price: tick(price * 1.02), qty_fraction: 1 }], stop_loss_leg: { stop_price: tick(price * 0.98) } });
+  await expect(tag(page, 'position')).toBeVisible();
+  await expect.poll(async () => (await played()).length).toBe(1);
+
+  // Cancel puts back what was there; the built-in sound stays once Done is pressed.
+  await trading();
+  await page.getByTestId('fill-sound-builtin').click();
+  await expect(name).toHaveText('Built-in');
+  await page.getByTestId('settings-cancel').click();
+  await trading();
+  await expect(name).toHaveText('mine.wav');
+});
+
 /** Hourly bars up to the present, because an order fills now. One that is about to begin is there already. */
 function hoursToNow() {
   const [step, count] = [3_600_000, 300];

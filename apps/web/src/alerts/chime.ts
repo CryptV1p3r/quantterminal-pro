@@ -1,5 +1,6 @@
-/** The sounds of the page: short notes made on the spot, so that nothing has to be loaded. */
+/** The sounds of the page: short notes made on the spot, so that nothing has to be loaded, or the user's own file for a fill. */
 
+import { ownFillSound, type OwnSound } from './fillSound.ts';
 import { notices } from './notices.ts';
 
 let context: AudioContext | null = null;
@@ -19,11 +20,20 @@ const FILL: Sound = { notes: [523, 659], gap: 0.07 };
 export const gainOf = (volume: number): number => 0.88 * volume * volume;
 
 /** Plays a sound. A page nobody has clicked yet may not play any, and then stays silent instead of playing it late. */
-function play({ notes, gap }: Sound, volume: number): void {
+function play(sound: Sound | OwnSound, volume: number): void {
   if (volume <= 0 || typeof AudioContext === 'undefined' || navigator.userActivation?.hasBeenActive === false) return;
   try {
     context ??= new AudioContext();
     void context.resume();
+    if ('audio' in sound) {
+      const [source, strength] = [context.createBufferSource(), context.createGain()];
+      source.buffer = sound.audio;
+      strength.gain.value = gainOf(volume);
+      source.connect(strength).connect(context.destination);
+      source.start(0, sound.start);
+      return;
+    }
+    const { notes, gap } = sound;
     const from = context.currentTime + 0.02;
     notes.forEach((hertz, i) => {
       if (context === null) return;
@@ -49,6 +59,7 @@ export const chime = (volume = notices().alertVolume): void => play(ALERT, volum
 /** The sound of a filled order, unless it is switched off. */
 export function fillChime(volume?: number): void {
   const { fillSound, fillVolume } = notices();
-  if (volume !== undefined) play(FILL, volume);
-  else if (fillSound) play(FILL, fillVolume);
+  const sound = ownFillSound() ?? FILL;
+  if (volume !== undefined) play(sound, volume);
+  else if (fillSound) play(sound, fillVolume);
 }

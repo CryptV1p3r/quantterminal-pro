@@ -547,6 +547,7 @@ y-indexeddb 9.0, pycrdt 0.14 (server), vite-plugin-pwa 2.0 + workbox 7.4, CodeMi
   *look* (`lookOf`): everything but the keys of trading and alerts, so choosing one never hides an order. Templates are the
   `templates` map of the workspace document (`KeptList`); `templateOf` compares looks key by key, since the order of
   keys changes on the way through storage. Volumes and "messages stay" belong to the device (`src/alerts/notices.ts`, `qt.notices`), not to the workspace.
+  So does the user's own fill sound (`src/alerts/fillSound.ts`, IndexedDB): never sent anywhere, and never commit a sound without a licence for it.
 * Chart colours on a light background: `neutralsOn(background)` gives the greys, `inksOf(settings)` turns the lines and texts
   nobody has changed dark, and `ChartPane` sets `data-light`, which swaps the tokens under it (`[data-light]` in `index.css`,
   tested equal to `LIGHT` in `palette.ts`). Text over the chart must use tokens or `neutralsOn`, never `PALETTE.ink`.
