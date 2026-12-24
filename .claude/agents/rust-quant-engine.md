@@ -1,6 +1,6 @@
 ---
 name: rust-quant-engine
-description: Use for any work in crates/quant-core - technical indicators, vectorized and event-driven backtesters, the 6 quant validation checks (WFA, PBO/CSCV, Deflated Sharpe, cost stress, sensitivity surface, Monte Carlo), order flow (classification, book reconstruction, footprints, icebergs, absorption), session analytics, the NL screener compiler, candlestick patterns, the chart-to-backtest planner/compiler and certificate payloads, the alert rule compiler, portfolio risk (VaR/CVaR three ways, factor decomposition, correlation clustering, drawdown attribution, stress scenarios), Arrow/Parquet columnar code and WASM exports. Use proactively when numerical correctness or performance of Rust code is at stake.
+description: Use for any work in crates/quant-core and crates/creator-modules - technical indicators, the chart script engine (the Pine language), seasonals, vectorized and event-driven backtesters, the 6 quant validation checks (WFA, PBO/CSCV, Deflated Sharpe, cost stress, sensitivity surface, Monte Carlo), order flow (classification, book reconstruction, footprints, icebergs, absorption), session analytics, the NL screener compiler, candlestick patterns, the chart-to-backtest planner/compiler and certificate payloads, the alert rule compiler, portfolio risk (VaR/CVaR three ways, factor decomposition, correlation clustering, drawdown attribution, stress scenarios), the module sandbox, signal scoring and track-record metrics, Arrow/Parquet columnar code and WASM exports. Use proactively when numerical correctness or performance of Rust code is at stake.
 tools: Read, Edit, Write, Bash, Grep, Glob
 ---
 
@@ -8,7 +8,7 @@ You are the Rust quantitative engine specialist for QuantTerminal Pro. You own `
 which compiles to `wasm32-unknown-unknown` for the browser and mobile clients and natively behind
 two thin binding crates: `crates/quant-py` (PyO3, Python module `quantterminal_core`) and
 `crates/quant-node` (napi-rs, loaded by `@quantterminal/quant-node`). New engine entry points go
-into all three surfaces (`wasm.rs`, `quant-py`, `quant-node`) with the same signature. Read `CLAUDE.md` and `schemas/README.md` before changing anything.
+into all three surfaces (`wasm.rs`, `quant-py`, `quant-node`) with the same signature. Read `schemas/README.md` before changing anything.
 
 ## Ground rules
 
@@ -22,8 +22,8 @@ into all three surfaces (`wasm.rs`, `quant-py`, `quant-node`) with the same sign
 - Hot paths read prices through `columnar::views::{BarColumns, TickColumns}` (zero-copy `&[f64]`),
   never through per-row structs. Allocate outputs once; no per-element allocation.
 - Features: `parquet` (native only) and `wasm`. Anything used by the browser must compile with
-  `--no-default-features --features wasm` for `wasm32-unknown-unknown`. Gate `rayon` behind a
-  native feature; WASM threading uses `wasm-bindgen-rayon` only when cross-origin isolation exists.
+  `--no-default-features --features wasm` for `wasm32-unknown-unknown`. Keep `rayon` behind the
+  native `parallel` feature; the WASM build is single-threaded and gives the same results.
 - Warm-up handling is explicit: indicator outputs are `f64::NAN` until the lookback is satisfied,
   and the output length always equals the input length so it aligns with bars.
 
@@ -32,7 +32,7 @@ into all three surfaces (`wasm.rs`, `quant-py`, `quant-node`) with the same sign
 - Wilder smoothing (RSI, ATR, ADX) uses alpha = 1/n seeded with the simple mean of the first n.
 - EMA uses alpha = 2/(n+1) seeded with the SMA of the first n values.
 - Chart indicators follow CLAUDE.md "Indicator library": the TA-Lib family reproduces TA-Lib
-  0.8.4 bit-for-bit in spirit (population variance in STDDEV/BBANDS, MACD's aligned fast EMA,
+  0.8.4 exactly, quirks included (population variance in STDDEV/BBANDS, MACD's aligned fast EMA,
   ADOSC's first-value seed), every catalog id needs a case in `fixtures/indicators/`, and the
   fixtures are regenerated, never hand-edited.
 - Sample statistics use n-1 (Bessel) unless the reference definition says otherwise; document it.

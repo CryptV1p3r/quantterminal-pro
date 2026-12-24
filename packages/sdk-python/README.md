@@ -43,7 +43,7 @@ quantterminal import lake.duckdb normalized_bars out/bars
 ## Indicators
 
 `quantterminal.indicators` runs the Rust indicator engine (`crates/quant-core`, through the
-PyO3 extension `quantterminal-core`) on Arrow bars: the same 91 chart indicators, with the same
+PyO3 extension `quantterminal-core`) on Arrow bars: the same 133 chart indicators, with the same
 numbers, as the browser chart. Prices are read from Arrow's buffers without a copy.
 
 ```python
