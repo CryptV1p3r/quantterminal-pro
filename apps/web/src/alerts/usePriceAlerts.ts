@@ -35,7 +35,7 @@ export const formatFor = (alert: Pick<PriceAlert, 'price' | 'price2'> & Partial<
 export function notify(title: string, text: string): void {
   if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
   try {
-    new Notification(title, { body: text, icon: '/icons/icon-192.png' });
+    new Notification(title, { body: text, icon: '/icons/q-192.png' });
   } catch {
     // Chrome on Android only allows notifications from the service worker: the page's own notice stands.
   }
