@@ -7,7 +7,8 @@
 //!   global) is rejected, so it can reach nothing but its own linear memory: no clock, no
 //!   files, no network, no randomness;
 //! * a **fuel budget** per call (every executed instruction costs fuel; an empty tank traps),
-//!   so a module cannot hang the host;
+//!   so a module cannot hang the host, and one for everything a loaded module runs
+//!   ([`Limits::fuel_total`]), so that an audit ends too;
 //! * a **memory cap** on its linear memory and tables, and one instance per store;
 //! * **causal strategies**: the host writes bar `i` into the module's bar columns just before
 //!   `qt_on_bar(i)`, so the bars after `i` are not in memory to be read.
@@ -21,6 +22,8 @@
 //! the bars equal its values on all of them).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use wasmi::{
@@ -83,6 +86,10 @@ pub struct Limits {
     /// Fuel of instantiation, `qt_alloc` and `qt_init` calls, and the fixed part of a
     /// `qt_indicator` call.
     pub fuel_fixed: u64,
+    /// Fuel of everything one loaded module runs together: every backtest of the six checks,
+    /// every run of an audit (`None`: no limit).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fuel_total: Option<u64>,
 }
 
 impl Default for Limits {
@@ -92,6 +99,7 @@ impl Default for Limits {
             max_memory_bytes: 64 << 20,
             fuel_per_bar: 2_000_000,
             fuel_fixed: 50_000_000,
+            fuel_total: None,
         }
     }
 }
@@ -194,10 +202,63 @@ pub struct SandboxModule {
     size: usize,
     exports: Vec<String>,
     limits: Limits,
+    tank: Tank,
 }
 
 struct Host {
     limits: StoreLimits,
+}
+
+/// What is left of [`Limits::fuel_total`], shared by the clones of a module and by the
+/// backtests that run at the same time. Each of them may overdraw it by one call.
+#[derive(Debug, Clone)]
+struct Tank {
+    total: Option<u64>,
+    spent: Arc<AtomicU64>,
+}
+
+impl Tank {
+    fn new(total: Option<u64>) -> Self {
+        Self {
+            total,
+            spent: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    /// Runs `call` with `budget` fuel, or with what is left if that is less. Returns what the
+    /// call gives and the fuel it used.
+    fn meter<T>(
+        &self,
+        store: &mut Store<Host>,
+        budget: u64,
+        call: impl FnOnce(&mut Store<Host>) -> std::result::Result<T, wasmi::Error>,
+    ) -> Result<(T, u64)> {
+        let (budget, limit) = match self.total {
+            Some(total) => {
+                let left = total.saturating_sub(self.spent.load(Ordering::Relaxed));
+                if left < budget {
+                    (left, total)
+                } else {
+                    (budget, budget)
+                }
+            }
+            None => (budget, budget),
+        };
+        store
+            .set_fuel(budget)
+            .map_err(|e| SandboxError::Trap(e.to_string()))?;
+        let out = call(store);
+        let left = store.get_fuel().unwrap_or(0);
+        let used = budget.saturating_sub(left);
+        self.spent.fetch_add(used, Ordering::Relaxed);
+        match out {
+            Ok(value) => Ok((value, used)),
+            Err(e) if left == 0 || e.as_trap_code() == Some(wasmi::TrapCode::OutOfFuel) => {
+                Err(SandboxError::OutOfFuel(limit))
+            }
+            Err(e) => Err(SandboxError::Trap(e.to_string())),
+        }
+    }
 }
 
 fn valid_name(s: &str) -> bool {
@@ -304,6 +365,7 @@ impl SandboxModule {
             size: bytes.len(),
             exports,
             limits,
+            tank: Tank::new(limits.fuel_total),
         })
     }
 
@@ -338,11 +400,12 @@ impl SandboxModule {
             .build();
         let mut store = Store::new(&self.engine, Host { limits });
         store.limiter(|host| &mut host.limits);
-        set_fuel(&mut store, self.limits.fuel_fixed)?;
         let linker = Linker::<Host>::new(&self.engine);
-        let instance = linker
-            .instantiate_and_start(&mut store, &self.module)
-            .map_err(|e| failure(&store, self.limits.fuel_fixed, &e))?;
+        let (instance, _) = self
+            .tank
+            .meter(&mut store, self.limits.fuel_fixed, |store| {
+                linker.instantiate_and_start(store, &self.module)
+            })?;
         let memory = instance
             .get_memory(&store, "memory")
             .ok_or_else(|| SandboxError::Rejected("no memory export".into()))?;
@@ -387,47 +450,24 @@ impl SandboxModule {
         let alloc: TypedFunc<i32, i32> = typed(&store, &instance, "qt_alloc")?;
         let run: TypedFunc<(i32, i32, i32, i32), i32> = typed(&store, &instance, "qt_indicator")?;
         let outputs = self.manifest.outputs.len();
+        let fixed = self.limits.fuel_fixed;
         let mut fuel = 0;
-        let params_ptr = allocate(
-            &mut store,
-            &memory,
-            &alloc,
-            values.len().max(1) * 8,
-            self.limits.fuel_fixed,
-            &mut fuel,
-        )?;
+        let mut reserve = |store: &mut Store<Host>, bytes: usize| {
+            allocate(store, &memory, &alloc, bytes, fixed, &self.tank, &mut fuel)
+        };
+        let params_ptr = reserve(&mut store, values.len().max(1) * 8)?;
         write_f64(&mut store, &memory, params_ptr, &values)?;
-        let bars_ptr = allocate(
-            &mut store,
-            &memory,
-            &alloc,
-            5 * n * 8,
-            self.limits.fuel_fixed,
-            &mut fuel,
-        )?;
+        let bars_ptr = reserve(&mut store, 5 * n * 8)?;
         for (k, column) in columns(bars).iter().enumerate() {
             write_f64(&mut store, &memory, bars_ptr + k * n * 8, column)?;
         }
-        let out_ptr = allocate(
-            &mut store,
-            &memory,
-            &alloc,
-            outputs * n * 8,
-            self.limits.fuel_fixed,
-            &mut fuel,
-        )?;
-        let budget = self
-            .limits
-            .fuel_fixed
-            .saturating_add(self.limits.fuel_per_bar.saturating_mul(n as u64));
-        set_fuel(&mut store, budget)?;
-        let code = run
-            .call(
-                &mut store,
-                (n as i32, params_ptr as i32, bars_ptr as i32, out_ptr as i32),
-            )
-            .map_err(|e| failure(&store, budget, &e))?;
-        fuel += used(&store, budget);
+        let out_ptr = reserve(&mut store, outputs * n * 8)?;
+        let budget = fixed.saturating_add(self.limits.fuel_per_bar.saturating_mul(n as u64));
+        let args = (n as i32, params_ptr as i32, bars_ptr as i32, out_ptr as i32);
+        let (code, used) = self
+            .tank
+            .meter(&mut store, budget, |store| run.call(store, args))?;
+        fuel += used;
         if code != 0 {
             return Err(SandboxError::Module(format!(
                 "qt_indicator returned {code}"
@@ -535,30 +575,23 @@ impl SandboxModule {
         let on_bar: TypedFunc<(i32, i32), i32> = typed(&store, &instance, "qt_on_bar")?;
         let fixed = self.limits.fuel_fixed;
         let mut fuel = 0;
-        let params_ptr = allocate(
-            &mut store,
-            &memory,
-            &alloc,
-            values.len().max(1) * 8,
-            fixed,
-            &mut fuel,
-        )?;
+        let mut reserve = |store: &mut Store<Host>, bytes: usize| {
+            allocate(store, &memory, &alloc, bytes, fixed, &self.tank, &mut fuel)
+        };
+        let params_ptr = reserve(&mut store, values.len().max(1) * 8)?;
         write_f64(&mut store, &memory, params_ptr, &values)?;
-        let bars_ptr = allocate(&mut store, &memory, &alloc, 5 * n * 8, fixed, &mut fuel)?;
-        let intent_ptr = allocate(&mut store, &memory, &alloc, 3 * 8, fixed, &mut fuel)?;
-        set_fuel(&mut store, fixed)?;
-        let code = init
-            .call(
-                &mut store,
-                (
-                    params_ptr as i32,
-                    bars_ptr as i32,
-                    n as i32,
-                    intent_ptr as i32,
-                ),
-            )
-            .map_err(|e| failure(&store, fixed, &e))?;
-        fuel += used(&store, fixed);
+        let bars_ptr = reserve(&mut store, 5 * n * 8)?;
+        let intent_ptr = reserve(&mut store, 3 * 8)?;
+        let args = (
+            params_ptr as i32,
+            bars_ptr as i32,
+            n as i32,
+            intent_ptr as i32,
+        );
+        let (code, used) = self
+            .tank
+            .meter(&mut store, fixed, |store| init.call(store, args))?;
+        fuel += used;
         if code != 0 {
             return Err(SandboxError::Module(format!("qt_init returned {code}")));
         }
@@ -571,6 +604,7 @@ impl SandboxModule {
             capacity: n,
             intent_ptr,
             fuel_per_bar: self.limits.fuel_per_bar,
+            tank: self.tank.clone(),
             next: 0,
             fuel,
             error: None,
@@ -589,6 +623,7 @@ pub struct SandboxStrategy<'b> {
     capacity: usize,
     intent_ptr: usize,
     fuel_per_bar: u64,
+    tank: Tank,
     next: usize,
     /// Fuel used so far.
     pub fuel: u64,
@@ -634,13 +669,12 @@ impl SandboxStrategy<'_> {
             PositionSide::Long => 1,
             PositionSide::Short => -1,
         };
-        let budget = self.fuel_per_bar;
-        set_fuel(&mut self.store, budget)?;
-        let code = self
-            .on_bar
-            .call(&mut self.store, (index as i32, pos))
-            .map_err(|e| failure(&self.store, budget, &e))?;
-        self.fuel += used(&self.store, budget);
+        let (code, used) = self
+            .tank
+            .meter(&mut self.store, self.fuel_per_bar, |store| {
+                self.on_bar.call(store, (index as i32, pos))
+            })?;
+        self.fuel += used;
         let distance = |v: f64, what: &str| -> Result<Option<f64>> {
             if v.is_nan() {
                 Ok(None)
@@ -828,41 +862,19 @@ fn typed<P: wasmi::WasmParams, R: wasmi::WasmResults>(
         .map_err(|e| SandboxError::Rejected(format!("{name}: {e}")))
 }
 
-fn set_fuel(store: &mut Store<Host>, fuel: u64) -> Result<()> {
-    store
-        .set_fuel(fuel)
-        .map_err(|e| SandboxError::Trap(e.to_string()))
-}
-
-fn used(store: &Store<Host>, budget: u64) -> u64 {
-    budget.saturating_sub(store.get_fuel().unwrap_or(0))
-}
-
-fn failure(store: &Store<Host>, budget: u64, error: &wasmi::Error) -> SandboxError {
-    if store.get_fuel().unwrap_or(0) == 0
-        || error.as_trap_code() == Some(wasmi::TrapCode::OutOfFuel)
-    {
-        SandboxError::OutOfFuel(budget)
-    } else {
-        SandboxError::Trap(error.to_string())
-    }
-}
-
 fn allocate(
     store: &mut Store<Host>,
     memory: &Memory,
     alloc: &TypedFunc<i32, i32>,
     bytes: usize,
     budget: u64,
+    tank: &Tank,
     fuel: &mut u64,
 ) -> Result<usize> {
     let size =
         i32::try_from(bytes).map_err(|_| SandboxError::Input("allocation too large".into()))?;
-    set_fuel(store, budget)?;
-    let ptr = alloc
-        .call(&mut *store, size)
-        .map_err(|e| failure(store, budget, &e))?;
-    *fuel += used(store, budget);
+    let (ptr, used) = tank.meter(store, budget, |store| alloc.call(store, size))?;
+    *fuel += used;
     let at = usize::try_from(ptr)
         .ok()
         .filter(|&p| p != 0 && p % 8 == 0 && p + bytes <= memory.data_size(&*store))

@@ -264,3 +264,6 @@ def test_the_example_configuration_matches_the_documented_one() -> None:
     for name, table in raw["venues"].items():
         assert f"[venues.{name}]" in documented
         assert f'kind = "{table["kind"]}"' in documented
+    # A copy of the example asks for a token, on a loopback address too.
+    assert raw["server"]["token_file"] == "~/.quantterminal/oms.token"
+    assert '    token_file = "~/.quantterminal/oms.token"' in documented

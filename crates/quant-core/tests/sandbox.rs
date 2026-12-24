@@ -315,6 +315,69 @@ fn an_endless_loop_runs_out_of_fuel() {
 }
 
 #[test]
+fn one_budget_covers_everything_a_loaded_module_runs() {
+    let bars = bars();
+    let input = bars.input();
+    let limited = |name: &str, total: u64| {
+        let bytes = std::fs::read(root().join("fixtures/marketplace").join(name)).unwrap();
+        let limits = Limits {
+            fuel_total: Some(total),
+            ..Limits::default()
+        };
+        SandboxModule::load(&bytes, limits).unwrap()
+    };
+    let config = BacktestConfig::default();
+    let p = params(&[("fast", 12.0), ("slow", 26.0), ("stop_atr", 3.0)]);
+    let whole = module("qt_ema_cross.wasm")
+        .backtest_with_fuel(&p, &input, &config)
+        .unwrap();
+    let total = whole.fuel * 3 / 2;
+    let m = limited("qt_ema_cross.wasm", total);
+    assert_eq!(m.backtest_with_fuel(&p, &input, &config).unwrap(), whole);
+    let err = m.backtest_with_fuel(&p, &input, &config).unwrap_err();
+    assert_eq!(err, SandboxError::OutOfFuel(total));
+
+    // The six checks are hundreds of backtests.
+    let err = validate_source(
+        &limited("qt_ema_cross.wasm", 10 * whole.fuel),
+        &input,
+        &ValidationConfig::default(),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("ran out of fuel"), "{err}");
+
+    let p = params(&[("period", 20.0)]);
+    let fuel = module("qt_zscore.wasm").indicator(&p, &input).unwrap().fuel;
+    let total = fuel * 3 / 2;
+    let err = limited("qt_zscore.wasm", total)
+        .audit_indicator(&p, &input)
+        .unwrap_err();
+    assert_eq!(err, SandboxError::OutOfFuel(total));
+}
+
+#[test]
+fn a_single_indicator_call_stops_at_the_total_budget() {
+    let wasm = wat_module(
+        &format!(
+            r#"(module {ALLOC}
+              (func (export "qt_indicator") (param i32 i32 i32 i32) (result i32)
+                (loop $forever (br $forever)) (i32.const 0)))"#
+        ),
+        INDICATOR_MANIFEST,
+    );
+    let limits = Limits {
+        fuel_per_bar: 1_000,
+        fuel_fixed: 1_000_000,
+        fuel_total: Some(100_000),
+        ..Limits::default()
+    };
+    let m = SandboxModule::load(&wasm, limits).unwrap();
+    let bars = bars();
+    let err = m.indicator(&ParamSet::new(), &bars.input()).unwrap_err();
+    assert_eq!(err, SandboxError::OutOfFuel(100_000));
+}
+
+#[test]
 fn memory_beyond_the_cap_is_refused() {
     let wasm = wat_module(
         &format!(

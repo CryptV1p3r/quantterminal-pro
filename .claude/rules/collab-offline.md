@@ -25,3 +25,6 @@ Paths that start with `src/` or `e2e/` are in `apps/web`.
 * Never put side effects in a React state updater: React may run it later, or twice.
   `useCollab.leave()` once destroyed the next room's drawing sync from inside `setSession`,
   so a member promoted to co-editor (which rejoins) stopped syncing.
+* A token is checked when a socket opens, so every open socket also listens for changes of access (`Identity.listen`): `/v1/stream`
+  closes with 4401, rooms and signaling drop the peer. A new long-lived connection needs the same. A WebRTC link that two browsers
+  already have is between them, and the server cannot end it.

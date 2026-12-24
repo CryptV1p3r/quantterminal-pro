@@ -10,7 +10,9 @@ push, market feeds, revocations) stay with the administrator.
 
 Tokens are 256-bit random strings, so a plain SHA-256 is enough to make a stolen database
 useless for logging in; tokens are compared by their digests, never logged, and rotating one
-invalidates the old one immediately.
+invalidates the old one immediately. Connections that a user opened before a change of its token,
+accounts or ``disabled`` flag end with it: whoever keeps one open listens
+(:meth:`Identity.listen`).
 """
 
 from __future__ import annotations
@@ -20,8 +22,8 @@ import re
 import secrets
 import sqlite3
 import threading
-from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -115,6 +117,7 @@ class Identity:
         self._con = sqlite3.connect(str(path), isolation_level=None, check_same_thread=False)
         self._con.execute("PRAGMA busy_timeout=5000")
         self._con.execute("PRAGMA foreign_keys=ON")
+        self._listeners: list[Callable[[str], None]] = []
         with self._transaction() as con:
             for statement in _SCHEMA.split(";"):
                 if statement.strip():
@@ -123,6 +126,22 @@ class Identity:
     def close(self) -> None:
         with self._lock:
             self._con.close()
+
+    def listen(self, listener: Callable[[str], None]) -> Callable[[], None]:
+        """Calls ``listener(user_id)`` as soon as a user's token, accounts or ``disabled`` flag
+        has changed, so open connections do not outlive the access they were opened with. It
+        runs where the change is made, which in the server is the event loop."""
+        self._listeners.append(listener)
+
+        def remove() -> None:
+            with suppress(ValueError):
+                self._listeners.remove(listener)
+
+        return remove
+
+    def _changed(self, user_id: str) -> None:
+        for listener in list(self._listeners):
+            listener(user_id)
 
     @contextmanager
     def _transaction(self) -> Iterator[sqlite3.Connection]:
@@ -218,6 +237,7 @@ class Identity:
             if con.execute("SELECT 1 FROM users WHERE user_id = ?", (user_id,)).fetchone() is None:
                 raise UnknownUserError(user_id)
             self._set_accounts(con, user_id, checked)
+        self._changed(user_id)
         return self.get(user_id)
 
     def rotate(self, user_id: str) -> str:
@@ -230,6 +250,7 @@ class Identity:
             ).rowcount
         if not done:
             raise UnknownUserError(user_id)
+        self._changed(user_id)
         return token
 
     def set_disabled(self, user_id: str, disabled: bool) -> User:
@@ -239,6 +260,7 @@ class Identity:
             ).rowcount
         if not done:
             raise UnknownUserError(user_id)
+        self._changed(user_id)
         return self.get(user_id)
 
     def resolve(self, token: str) -> Principal | None:

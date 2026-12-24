@@ -20,6 +20,7 @@ from fake_hyperliquid import META, SPOT_META, FakeHyperliquid
 from hyperliquid.exchange import Exchange
 from hyperliquid.info import Info
 from hyperliquid.utils import constants
+from requests import ConnectionError
 from websockets.asyncio.server import ServerConnection, serve
 
 from quantterminal_oms.domain import (
@@ -609,11 +610,176 @@ async def test_a_fill_that_beats_its_order_id_is_kept(vault: KeyVault) -> None:
     assert isinstance(filled, OrderFilled)
     assert (filled.client_id, filled.trade_id) == ("e.ENTRY.1", "5")
 
-    # The fill of an order whose cloid is known needs no order id at all.
-    cloid = str(venue._remember("e.STOP.1"))
-    fills = [{**fill, "oid": 9_999, "tid": 6, "cloid": cloid}]
-    await venue.handle({"channel": "userFills", "data": {"isSnapshot": False, "fills": fills}})
-    assert [e.client_id for e in events if isinstance(e, OrderFilled)] == ["e.STOP.1"]
+
+class Eager(FakeHyperliquid):
+    """Hyperliquid whose stream is faster than its answers: what a request sets off reaches the
+    venue before the answer to that request does."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.venue: HyperliquidVenue | None = None
+        self.loop = asyncio.get_running_loop()
+        self.lose_answers = False
+        self.after: Callable[[], None] | None = None
+
+    def post(self, url: str, json: Any = None, timeout: Any = None) -> Any:
+        answer = super().post(url, json, timeout)
+        if self.after is not None and url.endswith("/info"):
+            after, self.after = self.after, None
+            after()
+        messages, self.outbox = self.outbox, []
+        for message in messages:
+            assert self.venue is not None
+            asyncio.run_coroutine_threadsafe(self.venue.handle(message), self.loop).result(5)
+        if self.lose_answers and url.endswith("/exchange"):
+            raise ConnectionError("the answer was lost")
+        return answer
+
+
+async def watched(vault: KeyVault, fake: FakeHyperliquid) -> tuple[HyperliquidVenue, list[Event]]:
+    """A started venue with an approved account, and the events that its stream gives."""
+    clock = Clock()
+    await approved(vault, fake, clock)
+    info, exchange = wired(fake)
+    venue = HyperliquidVenue(
+        vault, clock=clock, info=info, exchange_factory=exchange, websocket=False
+    )
+    events: list[Event] = []
+
+    async def sink(name: str, event: Event) -> None:
+        events.append(event)
+
+    await venue.start(sink)
+    if isinstance(fake, Eager):
+        fake.venue = venue
+    return venue, events
+
+
+def update(oid: int, client_id: str, status: str) -> dict[str, Any]:
+    order = {"oid": oid, "cloid": str(cloid_of(client_id)), "coin": "BTC"}
+    return {"channel": "orderUpdates", "data": [{"order": order, "status": status}]}
+
+
+async def test_an_event_counts_only_for_an_order_id_that_the_account_was_given(
+    vault: KeyVault,
+) -> None:
+    """Anyone may choose any cloid, so it does not say whose order a message is about."""
+    venue, events = await watched(vault, FakeHyperliquid())
+    [accepted] = await venue.place(order("o.TP.1", "SELL", "LIMIT", 0.01, price=101_000.0))
+    assert isinstance(accepted, OrderAccepted)
+    ours = int(accepted.venue_order_id)
+
+    other = ours + 1
+    await venue.handle(update(other, "o.TP.1", "open"))
+    fill = {"tid": 6, "px": "9", "sz": "0.01", "fee": "0.4", "time": NOW, "crossed": True}
+    for snapshot in (True, False):
+        fills = [{**fill, "oid": other, "cloid": str(cloid_of("o.TP.1"))}]
+        data = {"isSnapshot": snapshot, "fills": fills}
+        await venue.handle({"channel": "userFills", "data": data})
+    await venue.handle(update(other, "o.TP.1", "canceled"))
+    assert events == []
+
+    await venue.handle(update(ours, "o.TP.1", "marginCanceled"))
+    [cancelled] = events
+    assert isinstance(cancelled, OrderCancelled)
+    assert (cancelled.client_id, cancelled.reason) == ("o.TP.1", "marginCanceled")
+
+
+async def test_events_that_beat_the_answer_to_an_order_come_with_it(vault: KeyVault) -> None:
+    fake = Eager()
+    venue, events = await watched(vault, fake)
+    accepted, filled = await venue.place(order("e.ENTRY.1", "BUY", "MARKET", 0.01))
+    assert isinstance(accepted, OrderAccepted)
+    assert isinstance(filled, OrderFilled)
+    assert (filled.client_id, filled.trade_id, filled.qty) == ("e.ENTRY.1", "1", 0.01)
+    assert events == []
+
+
+async def test_the_cancel_of_a_replaced_order_that_beats_the_answer_is_no_cancel(
+    vault: KeyVault,
+) -> None:
+    fake = Eager()
+    venue, events = await watched(vault, fake)
+    stop = order("a.STOP.1", "SELL", "STOP_MARKET", 0.01, trigger_price=95_000.0)
+    [first] = await venue.place(stop)
+    [second] = await venue.amend(stop.model_copy(update={"trigger_price": 96_000.0}))
+    assert isinstance(first, OrderAccepted)
+    assert isinstance(second, OrderAccepted)
+    assert int(second.venue_order_id) == int(first.venue_order_id) + 1
+    assert [e for e in events if not isinstance(e, OrderAccepted)] == []
+
+    await venue.handle(update(int(second.venue_order_id), "a.STOP.1", "marginCanceled"))
+    assert isinstance(events[-1], OrderCancelled)
+
+
+async def test_a_lookup_brings_what_the_stream_said_after_a_lost_answer(vault: KeyVault) -> None:
+    fake = Eager()
+    venue, events = await watched(vault, fake)
+    fake.lose_answers = True
+    entry = order("l.ENTRY.1", "BUY", "LIMIT", 0.01, price=99_000.0)
+    with pytest.raises(VenueUnavailableError):
+        await venue.place(entry)
+    assert events == []
+
+    # The order fills after its status was read and before its fills are.
+    fake.after = lambda: fake.trade("BTC", 98_900.0)
+    snapshot = await venue.lookup(entry)
+    assert snapshot is not None
+    assert snapshot.status == "FILLED"
+    assert [(f.trade_id, f.qty) for f in snapshot.fills] == [("1", 0.01)]
+
+    # The same for an order that is cancelled while it is looked up.
+    entry = order("l.ENTRY.2", "BUY", "LIMIT", 0.01, price=97_000.0)
+    with pytest.raises(VenueUnavailableError):
+        await venue.place(entry)
+    oid = fake.next_oid
+    fake.after = lambda: fake.outbox.append(update(oid, "l.ENTRY.2", "marginCanceled"))
+    snapshot = await venue.lookup(entry)
+    assert snapshot is not None
+    assert (snapshot.status, snapshot.reason) == ("CANCELLED", "marginCanceled")
+    assert events == []
+
+
+async def test_after_a_lost_amendment_the_order_id_comes_from_the_lookup(vault: KeyVault) -> None:
+    fake = Eager()
+    venue, events = await watched(vault, fake)
+    stop = order("q.STOP.1", "SELL", "STOP_MARKET", 0.01, trigger_price=95_000.0)
+    await venue.place(stop)
+    fake.lose_answers = True
+    moved = stop.model_copy(update={"trigger_price": 96_000.0})
+    with pytest.raises(VenueUnavailableError):
+        await venue.amend(moved)
+    assert [e for e in events if isinstance(e, OrderCancelled)] == []
+    snapshot = await venue.lookup(moved)
+    assert snapshot is not None
+    assert (snapshot.status, snapshot.trigger_price) == ("OPEN", 96_000.0)
+    await venue.handle(update(int(snapshot.venue_order_id), "q.STOP.1", "marginCanceled"))
+    assert isinstance(events[-1], OrderCancelled)
+
+
+async def test_a_lookup_finds_the_fills_of_a_replaced_order(vault: KeyVault) -> None:
+    """After a restart only the live order id is known, but the fills are the account's own."""
+    fake = FakeHyperliquid()
+    venue, _ = await watched(vault, fake)
+    entry = order("r.ENTRY.1", "BUY", "LIMIT", 0.02, price=99_000.0)
+    [first] = await venue.place(entry)
+    assert isinstance(first, OrderAccepted)
+    await venue.amend(entry.model_copy(update={"qty": 0.01}))
+    fill = {"px": "99000", "sz": "0.01", "fee": "0.1", "time": NOW, "crossed": False}
+    cloid = str(cloid_of("r.ENTRY.1"))
+    fake.fills += [
+        {**fill, "user": MASTER.address.lower(), "oid": int(first.venue_order_id), "tid": 1}
+        | {"cloid": cloid},
+        {**fill, "user": MASTER.address.lower(), "oid": 7, "tid": 2, "cloid": None},
+    ]
+    info, exchange = wired(fake)
+    restarted = HyperliquidVenue(
+        vault, clock=Clock(), info=info, exchange_factory=exchange, websocket=False
+    )
+    snapshot = await restarted.lookup(entry)
+    assert snapshot is not None
+    assert snapshot.venue_order_id != first.venue_order_id
+    assert [f.trade_id for f in snapshot.fills] == ["1"]
 
 
 async def test_an_order_resting_at_the_rounded_price_is_in_place(vault: KeyVault) -> None:

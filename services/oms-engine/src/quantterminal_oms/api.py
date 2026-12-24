@@ -1,8 +1,9 @@
 """HTTP and WebSocket API of the OMS (FastAPI).
 
 Every route needs ``Authorization: Bearer <token>`` when the server has a token; without one the
-server only answers loopback clients, so a local workstation runs with no setup and nothing is
-exposed on the network by accident. The stream also accepts the token as ``?token=``, since
+server only answers loopback clients that address it by a loopback name, and web pages only from
+the listed origins (:class:`quantterminal_oms.auth.LocalOnly`), so nothing is exposed on the
+network by accident. The stream also accepts the token as ``?token=``, since
 browsers cannot set headers on WebSocket requests.
 
 The stream carries ``{"type": "bracket"}`` updates and, when alerts are configured,
@@ -16,6 +17,7 @@ and Web Push (``/v1/push/*``, see :mod:`quantterminal_oms.notify`).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import re
 import uuid
 from collections.abc import AsyncIterator, Sequence
@@ -23,6 +25,8 @@ from contextlib import asynccontextmanager
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, WebSocket, status
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
@@ -39,7 +43,7 @@ from .alerts import (
     UnknownAlertError,
     compile_alert_query,
 )
-from .auth import AdminOnly, Caller, caller, own, resolver, socket_principal
+from .auth import AdminOnly, Caller, LocalOnly, accept, caller, own, resolver, socket_principal
 from .collab import Collab, CollabError, ForbiddenError, Role, UnknownRoomError
 from .domain import (
     BracketPolicy,
@@ -76,12 +80,13 @@ from .store import Fill, UnknownBracketError
 from .venues.base import BookLevel, ExecutionPreview, OrderBook, PreviewRequest, VenueConfigError
 from .venues.hyperliquid import HyperliquidAgents
 from .venues.paper import PaperVenue
+from .workers import BusyError, owner_of
 
 # -- request and response models ------------------------------------------------------------------
 
 
 class _Body(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
 
 class TakeProfitIn(_Body):
@@ -508,7 +513,8 @@ def create_app(
     """The API over ``engine``. With ``manage_engine`` the app starts and stops the engine.
     ``vault`` and ``hyperliquid`` enable the delegated-key routes. ``cors_origins`` lists the
     browser origins (the web workstation's Strategy Tester and trading panels) allowed to call
-    it; they still need the bearer token, or a loopback address without one. ``alerts``
+    it; they still need the bearer token, or a loopback address without one (then every other
+    origin is refused, see :class:`quantterminal_oms.auth.LocalOnly`). ``alerts``
     enables the screener alert routes and ``smart_alerts`` the smart alert routes; the app
     starts and stops their background loops. ``push`` enables the Web Push routes.
 
@@ -550,6 +556,8 @@ def create_app(
             allow_credentials=False,
             max_age=600,
         )
+    if token is None:
+        app.add_middleware(LocalOnly, origins=cors_origins)
 
     def own_bracket(who: Principal, order_id: str) -> ManagedBracket:
         b = engine.get(order_id)
@@ -557,6 +565,12 @@ def create_app(
         return b
 
     router = APIRouter(dependencies=[Depends(caller)])
+
+    @app.exception_handler(RequestValidationError)
+    async def _malformed(_: Request, error: RequestValidationError) -> JSONResponse:
+        # Without the input: JSON has no infinite numbers to answer with.
+        errors = [{k: v for k, v in e.items() if k != "input"} for e in error.errors()]
+        return JSONResponse({"detail": jsonable_encoder(errors)}, status_code=422)
 
     @app.exception_handler(InvalidRequestError)
     async def _invalid(_: Request, error: InvalidRequestError) -> JSONResponse:
@@ -586,6 +600,10 @@ def create_app(
     async def _graduation_input(_: Request, error: GraduationInputError) -> JSONResponse:
         return JSONResponse({"detail": str(error)}, status_code=422)
 
+    @app.exception_handler(BusyError)
+    async def _busy(_: Request, error: BusyError) -> JSONResponse:
+        return JSONResponse({"detail": str(error)}, status_code=429)
+
     @app.exception_handler(VenueConfigError)
     async def _venue_config(_: Request, error: VenueConfigError) -> JSONResponse:
         return JSONResponse({"detail": str(error)}, status_code=400)
@@ -611,6 +629,7 @@ def create_app(
             "venues": sorted(engine.venues),
             "simulated_venues": sorted(n for n, v in engine.venues.items() if v.simulated),
             "active_brackets": len(engine.active()),
+            "unreadable_brackets": len(engine.store.unreadable),
             "journal_mode": engine.store.pragma("journal_mode"),
         }
 
@@ -637,15 +656,19 @@ def create_app(
         return engine.graduation
 
     @router.post("/v1/strategies/graduations", status_code=201)
-    async def graduate(body: GraduationIn) -> GraduationRecord:
+    async def graduate(body: GraduationIn, who: Caller) -> GraduationRecord:
         """Runs the six checks on the server and records the outcome (passing or not)."""
         graduation = lock()
         if (body.lake is None) == (body.bars is None):
             raise HTTPException(422, "give exactly one of `lake` and `bars`")
+        owner = owner_of(who)
         if body.lake is not None:
             src = body.lake
-            table = await asyncio.to_thread(
-                graduation.lake_bars, src.symbol, src.venue, src.timeframe, src.start_ms, src.end_ms
+            table = await graduation.workers.run(
+                owner,
+                lambda: graduation.lake_bars(
+                    src.symbol, src.venue, src.timeframe, src.start_ms, src.end_ms
+                ),
             )
             record: GraduationRecord = await graduation.graduate(
                 body.spec,
@@ -655,6 +678,8 @@ def create_app(
                 venue=src.venue,
                 timeframe=src.timeframe,
                 now=engine.clock(),
+                submitted_by=who.user_id,
+                owner=owner,
             )
         else:
             assert body.bars is not None
@@ -666,27 +691,38 @@ def create_app(
                 venue=body.venue,
                 timeframe=body.timeframe,
                 now=engine.clock(),
+                submitted_by=who.user_id,
+                owner=owner,
             )
         return record
 
     @router.get("/v1/strategies/graduations")
-    async def graduations() -> list[dict[str, Any]]:
-        """The latest record of every strategy (without reports)."""
-        records: list[GraduationRecord] = lock().current()
-        return [r.summary() for r in records]
+    async def graduations(who: Caller) -> list[dict[str, Any]]:
+        """The latest record of every strategy the caller submitted (every one for the
+        administrator), without reports."""
+        graduation = lock()
+        records: list[GraduationRecord] = graduation.current()
+        if not who.admin:
+            own_hashes = graduation.submitted(who.user_id)
+            records = [r for r in records if r.strategy_hash in own_hashes]
+        return [r.seen_by(who).summary() for r in records]
 
     @router.get("/v1/strategies/graduations/{strategy_hash}")
-    async def graduation_of(strategy_hash: str, history: bool = False) -> Any:
-        """The deciding record with its report, or every record (newest first)."""
+    async def graduation_of(strategy_hash: str, who: Caller, history: bool = False) -> Any:
+        """The deciding record with its report, or every record (newest first), of a strategy
+        the caller submitted."""
         graduation = lock()
+        unknown = HTTPException(
+            status.HTTP_404_NOT_FOUND, f"strategy {strategy_hash} has no graduation"
+        )
+        if not (who.admin or strategy_hash in graduation.submitted(who.user_id)):
+            raise unknown
         if history:
-            return [r.summary() for r in graduation.history(strategy_hash)]
+            return [r.seen_by(who).summary() for r in graduation.history(strategy_hash)]
         record = graduation.latest(strategy_hash)
         if record is None:
-            raise HTTPException(
-                status.HTTP_404_NOT_FOUND, f"strategy {strategy_hash} has no graduation"
-            )
-        return record
+            raise unknown
+        return record.seen_by(who)
 
     @router.delete("/v1/strategies/graduations/{strategy_hash}", dependencies=AdminOnly)
     async def revoke(strategy_hash: str) -> dict[str, Any]:
@@ -1313,12 +1349,12 @@ def create_app(
     @app.websocket("/v1/collab/signal")
     async def signal(socket: WebSocket) -> None:
         """y-webrtc signaling and voice huddles (see :mod:`quantterminal_oms.collab`)."""
-        who = socket_principal(socket)
-        if who is None or collab is None:
-            await socket.close(code=4401 if who is None else 4404)
+        if collab is None:
+            await socket.close(code=4401 if socket_principal(socket) is None else 4404)
             return
-        await socket.accept()
-        await collab.signal(socket, who)
+        who = await accept(socket)
+        if who is not None:
+            await collab.signal(socket, who)
 
     @app.websocket("/v1/collab/{doc_name}")
     async def collaborate(socket: WebSocket, doc_name: str) -> None:
@@ -1330,16 +1366,15 @@ def create_app(
         if collab.access(who, doc_name) is None:
             await socket.close(code=4403)
             return
-        await socket.accept()
-        await collab.serve(socket, who, doc_name)
+        who = await accept(socket)
+        if who is not None:
+            await collab.serve(socket, who, doc_name)
 
     @app.websocket("/v1/stream")
     async def stream(socket: WebSocket) -> None:
-        who = socket_principal(socket)
+        who = await accept(socket)
         if who is None:
-            await socket.close(code=4401)
             return
-        await socket.accept()
         queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=10_000)
 
         def put(message: dict[str, Any]) -> None:
@@ -1371,19 +1406,37 @@ def create_app(
             while True:
                 await socket.send_json(await queue.get())
 
-        sender = asyncio.create_task(pump())
-        try:
+        async def read() -> None:
             # Reading is how a disconnect (or server shutdown) is noticed; clients send nothing.
             while (await socket.receive())["type"] != "websocket.disconnect":
                 continue
+
+        sender, reader = asyncio.create_task(pump()), asyncio.create_task(read())
+        revoked = asyncio.Event()
+
+        def changed(user_id: str) -> None:
+            if user_id == who.user_id:
+                sender.cancel()  # not even what is queued goes out with the old access
+                revoked.set()
+
+        unsubscribe_identity = identity.listen(changed) if identity is not None else None
+        ended = asyncio.create_task(revoked.wait())
+        try:
+            await asyncio.wait({reader, ended}, return_when=asyncio.FIRST_COMPLETED)
         finally:
+            if unsubscribe_identity is not None:
+                unsubscribe_identity()
             unsubscribe()
             if unsubscribe_alerts is not None:
                 unsubscribe_alerts()
             if unsubscribe_smart is not None:
                 unsubscribe_smart()
-            sender.cancel()
-            await asyncio.gather(sender, return_exceptions=True)
+            for task in (sender, reader, ended):
+                task.cancel()
+            await asyncio.gather(sender, reader, ended, return_exceptions=True)
+        if revoked.is_set():
+            with contextlib.suppress(Exception):  # the client may have left meanwhile
+                await socket.close(code=4401)
 
     return app
 

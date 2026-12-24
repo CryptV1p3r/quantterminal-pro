@@ -10,11 +10,19 @@ so the OMS graduation lock also guards the copy.
 
 **Sizing.** ``qty = leader_qty * follower_equity / leader_equity * multiplier``, capped so the
 entry notional stays under ``max_fraction * follower_equity`` and the quantity under
-``max_qty``, then rounded down to ``lot``; a copy smaller than one lot is skipped.
+``max_qty``, then rounded down to ``lot``; a copy smaller than one lot is skipped. The notional
+counts at the higher of the leader's reference price (its average fill, or its entry price before
+a fill) and the price the copy is expected to fill at, because a leader may write down any entry
+price on a market order.
 
-**Slippage guard.** Before sending, the router previews the copy on the follower's venue:
-when the expected fill is worse than the leader's reference price (its average fill, or its
-entry price before a fill) by more than ``max_slippage_bps``, the copy is skipped.
+**Slippage guard.** Before sending, the router previews the copy on the follower's venue: when
+the expected fill is worse by more than ``max_slippage_bps`` than the leader's reference price or
+than the venue's mid price, the copy is skipped.
+
+**Whose account.** A copy opens only while the follower is an enabled user who owns the account
+it goes to; otherwise it is skipped. Copies already open keep following the leader's cancel and
+flatten and count towards the circuit breaker, and a subscription resumes only once the account
+is the follower's again.
 
 **Circuit breaker.** The router marks each subscription's copy equity (declared equity plus
 the net P&L of its copies, open ones at the last price). When it falls more than
@@ -44,7 +52,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from quantterminal import BracketOrder
 
@@ -52,7 +60,7 @@ from .auth import Caller, own
 from .domain import CancelRequested, FlattenRequested
 from .engine import Engine
 from .graduation import StrategyNotGraduatedError
-from .identity import Principal
+from .identity import ADMIN_ID, Principal, UnknownUserError
 from .machine import InvalidRequestError, ManagedBracket
 from .marketplace import Marketplace
 from .venues.base import PreviewRequest
@@ -100,17 +108,21 @@ class CopyError(ValueError):
     """A copy subscription the server refuses."""
 
 
+LARGEST = 1e15
+"""Bound of a follower's equity and quantities: whole lots of it are still exact in a float."""
+
+
 class CopySettings(BaseModel):
     """A follower's risk settings."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
-    follower_equity: float = Field(gt=0)
+    follower_equity: float = Field(gt=0, le=LARGEST)
     multiplier: float = Field(default=1.0, gt=0, le=10)
     max_fraction: float = Field(default=0.25, gt=0, le=5)
     """Largest entry notional of one copy, as a fraction of ``follower_equity``."""
-    max_qty: float | None = Field(default=None, gt=0)
-    lot: float = Field(default=0.001, gt=0)
+    max_qty: float | None = Field(default=None, gt=0, le=LARGEST)
+    lot: float = Field(default=0.001, ge=1e-12, le=LARGEST)
     max_slippage_bps: float = Field(default=50.0, ge=0, le=10_000)
     max_drawdown: float = Field(default=0.2, gt=0, lt=1)
     on_trip: Literal["cancel", "flatten"] = "flatten"
@@ -123,14 +135,27 @@ class SubscriptionIn(CopySettings):
 
 
 def copy_qty(leader_qty: float, leader_equity: float, price: float, s: CopySettings) -> float:
-    """The follower's quantity (0 when below one lot)."""
+    """The follower's quantity (0 when below one lot, or without a price to cap it at)."""
+    if price == 0:
+        return 0.0
     qty = leader_qty * s.follower_equity / leader_equity * s.multiplier
-    if price > 0:
-        qty = min(qty, s.max_fraction * s.follower_equity / abs(price))
+    qty = min(qty, s.max_fraction * s.follower_equity / abs(price))
     if s.max_qty is not None:
         qty = min(qty, s.max_qty)
+    if not math.isfinite(qty):
+        return 0.0
     lots = math.floor(qty / s.lot + 1e-9)
     return round(lots * s.lot, 12) if lots >= 1 else 0.0
+
+
+def _problem(settings: dict[str, Any]) -> str | None:
+    """What is wrong with stored settings (``None``: nothing)."""
+    try:
+        CopySettings.model_validate(settings)
+    except ValidationError as error:
+        first = error.errors()[0]
+        return f"{'.'.join(str(p) for p in first['loc'])}: {first['msg']}"
+    return None
 
 
 def copy_order_id(sub_id: str, leader_id: str) -> str:
@@ -172,6 +197,7 @@ class CopyRouter:
         self._queue: asyncio.Queue[ManagedBracket] | None = None
         self._tasks: list[asyncio.Task[None]] = []
         self._ended: dict[str, tuple[float, float]] = {}
+        self._retire_unusable()
         marketplace.copy_pnl = self.listing_pnl
 
     def close(self) -> None:
@@ -246,7 +272,10 @@ class CopyRouter:
         for (sub_id,) in self._read(
             "SELECT sub_id FROM copy_subscriptions WHERE status = 'active'"
         ):
-            await self._breaker(sub_id)
+            try:
+                await self._breaker(sub_id)
+            except Exception:  # the others still need theirs
+                log.exception("the circuit breaker of copy subscription %s failed", sub_id)
 
     # -- subscriptions -----------------------------------------------------------------------------
 
@@ -257,6 +286,24 @@ class CopyRouter:
             "INSERT INTO copy_events (sub_id, ts, kind, detail) VALUES (?, ?, ?, ?)",
             (sub_id, self.engine.clock(), kind, json.dumps(detail)),
         )
+
+    def _retire_unusable(self) -> None:
+        """Stops active subscriptions whose stored settings are not (or no longer) valid."""
+        for sub_id, stored in self._read(
+            "SELECT sub_id, settings FROM copy_subscriptions WHERE status = 'active'"
+        ):
+            problem = _problem(json.loads(stored))
+            if problem is None:
+                continue
+            reason = f"the settings are not valid: {problem}"
+            log.error("copy subscription %s is stopped, %s", sub_id, reason)
+            with self._transaction() as con:
+                con.execute(
+                    "UPDATE copy_subscriptions SET status = 'stopped', trip_reason = ?,"
+                    " updated_at = ?, peak_equity = 0 WHERE sub_id = ?",
+                    (reason, self.engine.clock(), sub_id),
+                )
+                self._event(con, sub_id, "stopped", {"reason": reason})
 
     def subscribe(self, who: Principal, body: SubscriptionIn) -> dict[str, Any]:
         own(who, body.account_id)
@@ -369,6 +416,11 @@ class CopyRouter:
         self, who: Principal, sub_id: str, status: Literal["active", "stopped"]
     ) -> dict[str, Any]:
         view = self._mine(who, sub_id)
+        if status == "active" and not self._holds_account(view):
+            raise HTTPException(403, f"account {view['account_id']} is not the follower's")
+        problem = _problem(view["settings"]) if status == "active" else None
+        if problem is not None:
+            raise CopyError(f"the settings are not valid: {problem}; subscribe again")
         equity = view["equity"]
         with self._transaction() as con:
             # Re-arming starts a fresh drawdown measurement from the current equity.
@@ -387,7 +439,15 @@ class CopyRouter:
             " ORDER BY seq LIMIT ?",
             (sub_id, after, limit),
         )
-        return [{"seq": r[0], "ts": r[1], "kind": r[2], "detail": json.loads(r[3])} for r in rows]
+        return [
+            {
+                "seq": r[0],
+                "ts": r[1],
+                "kind": r[2],
+                "detail": json.loads(r[3], parse_constant=lambda _: None),
+            }
+            for r in rows
+        ]
 
     # -- accounting --------------------------------------------------------------------------------
 
@@ -418,7 +478,7 @@ class CopyRouter:
 
     def _equity(self, view: dict[str, Any]) -> tuple[float, float, int]:
         """``(equity, net realized P&L, open copies)`` of a subscription."""
-        declared = float(view["settings"]["follower_equity"])
+        declared = float(view["settings"].get("follower_equity") or 0.0)
         net = 0.0
         unrealized = 0.0
         copies = self._copy_ids(view["sub_id"])
@@ -440,6 +500,19 @@ class CopyRouter:
         return total
 
     # -- the router --------------------------------------------------------------------------------
+
+    def _holds_account(self, sub: dict[str, Any]) -> bool:
+        """Whether the follower may trade the account of its subscription now."""
+        if sub["follower_id"] == ADMIN_ID:
+            return True
+        identity = self.marketplace.identity
+        if identity is None:
+            return False
+        try:
+            follower = identity.get(sub["follower_id"])
+        except UnknownUserError:
+            return False
+        return not follower.disabled and sub["account_id"] in follower.accounts
 
     def _leader_listings(self, b: ManagedBracket) -> list[dict[str, Any]]:
         if b.strategy_hash is None:
@@ -469,21 +542,28 @@ class CopyRouter:
             (listing["listing_id"],),
         )
         for (sub_id,) in subs:
-            done = self._read(
-                "SELECT copy_order_id, status FROM copy_orders WHERE sub_id = ?"
-                " AND leader_order_id = ?",
-                (sub_id, leader.order_id),
-            )
-            if not done:
-                sent = self._unrecorded(sub_id, leader.order_id)
-                if sent is not None:
-                    await self._follow(sub_id, leader, sent)
-                elif not leader.terminal and leader.state not in ("CLOSED", "REJECTED"):
-                    await self._open(listing, self.subscription(sub_id), leader)
-                continue
-            copy_id, status = done[0]
-            if status != "placed" or copy_id is None:
-                continue
+            try:
+                await self._mirror_to(sub_id, listing, leader)
+            except Exception:  # the other followers still get theirs
+                log.exception("copying %s for subscription %s failed", leader.order_id, sub_id)
+
+    async def _mirror_to(
+        self, sub_id: str, listing: dict[str, Any], leader: ManagedBracket
+    ) -> None:
+        done = self._read(
+            "SELECT copy_order_id, status FROM copy_orders WHERE sub_id = ?"
+            " AND leader_order_id = ?",
+            (sub_id, leader.order_id),
+        )
+        if not done:
+            sent = self._unrecorded(sub_id, leader.order_id)
+            if sent is not None:
+                await self._follow(sub_id, leader, sent)
+            elif not leader.terminal and leader.state not in ("CLOSED", "REJECTED"):
+                await self._open(listing, self.subscription(sub_id), leader)
+            return
+        copy_id, status = done[0]
+        if status == "placed" and copy_id is not None:
             await self._follow(sub_id, leader, self.engine.get(copy_id))
 
     def _unrecorded(self, sub_id: str, leader_id: str) -> ManagedBracket | None:
@@ -543,6 +623,10 @@ class CopyRouter:
     ) -> None:
         sub_id = sub["sub_id"]
         settings = CopySettings.model_validate(sub["settings"])
+        if not self._holds_account(sub):
+            reason = "the account is no longer the follower's"
+            self._record(sub_id, leader.order_id, "skipped", None, None, reason, {})
+            return
         venue = self.engine.venues.get(sub["venue"])
         if venue is None:
             self._record(sub_id, leader.order_id, "skipped", None, None, "unknown venue", {})
@@ -568,17 +652,18 @@ class CopyRouter:
         reference = (
             p.entry_avg if p.entry_filled > 0 and p.entry_avg is not None else order.entry_price
         )
-        qty = copy_qty(order.qty, float(listing["leader_equity"]), reference, settings)
+        if reference == 0:
+            self._record(sub_id, leader.order_id, "skipped", None, None, "no price to size by", {})
+            return
+        leader_equity = float(listing["leader_equity"])
+
+        def too_small(at: float) -> None:
+            detail = {"reference": reference, "price": at}
+            self._record(sub_id, leader.order_id, "skipped", None, 0.0, "below one lot", detail)
+
+        qty = copy_qty(order.qty, leader_equity, reference, settings)
         if qty <= 0:
-            self._record(
-                sub_id,
-                leader.order_id,
-                "skipped",
-                None,
-                0.0,
-                "below one lot",
-                {"reference": reference},
-            )
+            too_small(reference)
             return
         try:
             preview = await self.engine.preview(
@@ -601,7 +686,21 @@ class CopyRouter:
                 expected = min(expected, order.entry_price)
             else:
                 expected = max(expected, order.entry_price)
-        slip = slippage_bps(order.side, reference, expected)
+        mid = preview.mid_price
+        if mid == 0:
+            reason = "no market price to measure slippage from"
+            self._record(sub_id, leader.order_id, "skipped", None, qty, reason, {})
+            return
+        # The reference is what the leader wrote down until its entry fills, so the market's own
+        # price counts too: for the size of the copy and for what it may cost.
+        price = max(abs(reference), abs(expected))
+        qty = copy_qty(order.qty, leader_equity, price, settings)
+        if qty <= 0:
+            too_small(price)
+            return
+        slip = max(
+            slippage_bps(order.side, reference, expected), slippage_bps(order.side, mid, expected)
+        )
         if slip > settings.max_slippage_bps:
             self._record(
                 sub_id,
@@ -738,6 +837,8 @@ class CopyRouter:
                 return copier.set_status(who, sub_id, "active")
             except KeyError:
                 raise HTTPException(404, f"unknown subscription {sub_id}") from None
+            except CopyError as e:
+                raise HTTPException(422, str(e)) from None
 
         @router.get("/v1/copy/subscriptions/{sub_id}/events")
         async def events(

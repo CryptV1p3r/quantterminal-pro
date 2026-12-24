@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +14,8 @@ import httpx
 import pytest
 import uvicorn
 import websockets
+from fastapi import FastAPI
+from websockets.typing import Origin
 
 from quantterminal import BracketOrder, DataLake, PrimitiveKind
 from quantterminal_oms.api import create_app
@@ -99,10 +103,52 @@ async def test_without_a_token_only_loopback_clients_are_served(tmp_path: Path) 
     app = create_app(engine, token=None, manage_engine=False)
     remote = httpx.ASGITransport(app=app, client=("203.0.113.9", 5000))
     local = httpx.ASGITransport(app=app, client=("127.0.0.1", 5000))
-    async with httpx.AsyncClient(transport=remote, base_url="http://oms") as http:
+    async with httpx.AsyncClient(transport=remote, base_url="http://127.0.0.1") as http:
         assert (await http.get("/health")).status_code == 401
-    async with httpx.AsyncClient(transport=local, base_url="http://oms") as http:
+    async with httpx.AsyncClient(transport=local, base_url="http://127.0.0.1") as http:
         assert (await http.get("/health")).status_code == 200
+    engine.store.close()
+
+
+@pytest.mark.parametrize(
+    ("headers", "status"),
+    [
+        ({}, 200),  # curl, Python, the MCP server: no Origin
+        ({"Origin": "http://localhost:5173"}, 200),  # listed in cors_origins
+        ({"Origin": "http://127.0.0.1:8710"}, 200),  # the server's own pages
+        ({"Host": "localhost:8710"}, 200),
+        ({"Host": "[::1]:8710"}, 200),
+        ({"Origin": "https://site.example"}, 403),
+        ({"Origin": "http://localhost:3000"}, 403),
+        ({"Origin": "null"}, 403),
+        ({"Host": "site.example:8710"}, 403),
+        ({"Host": "site.example:8710", "Origin": "http://site.example:8710"}, 403),
+        ({"Host": "127.0.0.1.site.example"}, 403),
+        ({"Host": ""}, 403),
+    ],
+)
+async def test_without_a_token_requests_from_other_sites_are_refused(
+    tmp_path: Path, headers: dict[str, str], status: int
+) -> None:
+    engine, _ = make_engine(tmp_path)
+    app = create_app(
+        engine, token=None, manage_engine=False, cors_origins=["http://localhost:5173"]
+    )
+    local = httpx.ASGITransport(app=app, client=("127.0.0.1", 5000))
+    async with httpx.AsyncClient(transport=local, base_url="http://127.0.0.1:8710") as http:
+        assert (await http.get("/health", headers=headers)).status_code == status
+        submitted = await http.post("/v1/brackets", json=BRACKET, headers=headers)
+        assert submitted.status_code == (201 if status == 200 else status)
+    engine.store.close()
+
+
+async def test_with_a_token_the_host_and_origin_are_free(tmp_path: Path) -> None:
+    engine, _ = make_engine(tmp_path)
+    app = create_app(engine, token=TOKEN, manage_engine=False)
+    transport = httpx.ASGITransport(app=app, client=("203.0.113.9", 5000))
+    async with httpx.AsyncClient(transport=transport, base_url="https://oms.example") as http:
+        browser = {**AUTH, "Origin": "https://desk.example"}
+        assert (await http.get("/health", headers=browser)).status_code == 200
     engine.store.close()
 
 
@@ -256,9 +302,9 @@ async def test_preview_and_cancel_all(
     assert engine.active() == []
 
 
-async def test_stream_pushes_bracket_updates_over_a_real_server(tmp_path: Path) -> None:
-    engine, _ = make_engine(tmp_path)
-    app = create_app(engine, token=TOKEN)
+@asynccontextmanager
+async def served(app: FastAPI) -> AsyncIterator[int]:
+    """``app`` on a real uvicorn server; gives its port."""
     config = uvicorn.Config(
         app, host="127.0.0.1", port=0, log_level="warning", timeout_graceful_shutdown=5
     )
@@ -269,14 +315,18 @@ async def test_stream_pushes_bracket_updates_over_a_real_server(tmp_path: Path) 
             if task.done():
                 task.result()  # surfaces a failed startup
             await asyncio.sleep(0.01)
-    port = server.servers[0].sockets[0].getsockname()[1]
-    base = f"http://127.0.0.1:{port}"
     try:
         async with asyncio.timeout(20):
-            await _exercise_stream(port, base)
+            yield server.servers[0].sockets[0].getsockname()[1]
     finally:
         server.should_exit = True
         await task
+
+
+async def test_stream_pushes_bracket_updates_over_a_real_server(tmp_path: Path) -> None:
+    engine, _ = make_engine(tmp_path)
+    async with served(create_app(engine, token=TOKEN)) as port:
+        await _exercise_stream(port, f"http://127.0.0.1:{port}")
 
 
 async def _exercise_stream(port: int, base: str) -> None:
@@ -300,6 +350,23 @@ async def _exercise_stream(port: int, base: str) -> None:
                 update = json.loads(await asyncio.wait_for(socket.recv(), 5))
                 if [o["status"] for o in update["data"]["orders"]] == ["OPEN"]:
                     break
+
+
+async def test_without_a_token_the_stream_refuses_other_sites(tmp_path: Path) -> None:
+    engine, _ = make_engine(tmp_path)
+    web = Origin("http://localhost:5173")
+    async with served(create_app(engine, token=None, cors_origins=[web])) as port:
+        local, other = f"ws://127.0.0.1:{port}/v1/stream", f"ws://site.example:{port}/v1/stream"
+        for origin in (None, web):
+            async with websockets.connect(local, proxy=None, origin=origin) as socket:
+                await socket.ping()
+        for url, origin in ((local, Origin("https://site.example")), (other, web), (other, None)):
+            with pytest.raises(websockets.InvalidStatus) as refused:
+                async with websockets.connect(
+                    url, proxy=None, origin=origin, host="127.0.0.1", port=port
+                ):
+                    pass
+            assert refused.value.response.status_code == 403
 
 
 async def test_exports_the_account_as_canonical_files(
@@ -344,3 +411,80 @@ async def test_exports_the_account_as_canonical_files(
     assert (await http.get("/v1/accounts/acct/export/fills", headers=AUTH)).status_code == 422
     bad = await http.get("/v1/accounts/acct/export/brackets?format=xlsx", headers=AUTH)
     assert bad.status_code == 422
+
+
+NOT_NUMBERS = ["1e999", "-1e999", "Infinity", "NaN"]
+
+
+async def post_with(
+    http: httpx.AsyncClient, path: str, body: dict[str, Any], number: str
+) -> httpx.Response:
+    """Posts ``body`` with ``number`` written out in the place of ``"NUMBER"``."""
+    content = json.dumps(body).replace('"NUMBER"', number)
+    return await http.post(
+        path, content=content, headers=AUTH | {"Content-Type": "application/json"}
+    )
+
+
+@pytest.mark.parametrize("number", NOT_NUMBERS)
+@pytest.mark.parametrize(
+    "policy",
+    [
+        {"breakeven": {"after_take_profits": 1, "offset": "NUMBER"}},
+        {"breakeven": {"at_r_multiple": "NUMBER"}},
+        {"atr_trail": {"timeframe": "1h", "multiplier": "NUMBER"}},
+        {"entry_limit_price": "NUMBER"},
+    ],
+)
+async def test_a_policy_takes_finite_numbers_only(
+    client: tuple[httpx.AsyncClient, Engine, PaperVenue], policy: dict[str, Any], number: str
+) -> None:
+    http, engine, _ = client
+    refused = await post_with(http, "/v1/brackets", {**BRACKET, "policy": policy}, number)
+    assert refused.status_code == 422
+    assert refused.json()["detail"][0]["loc"][:2] == ["body", "policy"]
+    assert engine.store.brackets() == []
+
+
+@pytest.mark.parametrize("number", NOT_NUMBERS)
+async def test_request_bodies_take_finite_numbers_only(
+    client: tuple[httpx.AsyncClient, Engine, PaperVenue], number: str
+) -> None:
+    http, _, _ = client
+    market = "/v1/venues/paper/market/BTC-USDT"
+    trade = {"price": 1.0, "size": "NUMBER", "aggressor": "BUY", "ts": 1}
+    assert (await post_with(http, f"{market}/trade", trade, number)).status_code == 422
+    book = {"bids": [["NUMBER", 1.0]], "asks": []}
+    assert (await post_with(http, f"{market}/book", book, number)).status_code == 422
+
+
+async def test_health_counts_the_brackets_that_could_not_be_read(tmp_path: Path) -> None:
+    engine, _ = make_engine(tmp_path)
+    await engine.start()
+    app = create_app(engine, token=TOKEN, manage_engine=False)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://oms") as http:
+        for order_id in ("b1", "b2"):
+            sent = await http.post(
+                "/v1/brackets", json={**BRACKET, "order_id": order_id}, headers=AUTH
+            )
+            assert sent.status_code == 201
+        assert (await http.get("/health", headers=AUTH)).json()["unreadable_brackets"] == 0
+    await engine.stop()
+    engine.store.close()
+    with sqlite3.connect(tmp_path / "oms.sqlite") as con:
+        con.execute(
+            "UPDATE brackets SET doc = json_set(doc, '$.policy.breakeven.offset', NULL)"
+            " WHERE order_id = 'b1'"
+        )
+
+    engine, _ = make_engine(tmp_path)
+    await engine.start()
+    assert [b.order_id for b in engine.active()] == ["b2"]
+    app = create_app(engine, token=TOKEN, manage_engine=False)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://oms") as http:
+        assert (await http.get("/health", headers=AUTH)).json()["unreadable_brackets"] == 1
+        listed = await http.get("/v1/brackets", headers=AUTH)
+        assert [b["order"]["order_id"] for b in listed.json()] == ["b2"]
+    await engine.stop()

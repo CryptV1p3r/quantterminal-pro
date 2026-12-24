@@ -62,6 +62,7 @@ optionally on chosen markets). The daemon generates that key and keeps it encryp
 ```sh
 uv sync                                   # from the repo root
 cp services/oms-engine/oms.example.toml ~/.quantterminal/oms.toml   # then edit
+(umask 077; python3 -c 'import secrets; print(secrets.token_urlsafe(32))' > ~/.quantterminal/oms.token)
 quantterminal-oms --config ~/.quantterminal/oms.toml --check   # validate, list venues
 quantterminal-oms --config ~/.quantterminal/oms.toml           # serve on 127.0.0.1:8710
 ```
@@ -69,8 +70,11 @@ quantterminal-oms --config ~/.quantterminal/oms.toml           # serve on 127.0.
 The configuration format is documented in `oms.example.toml` and at the top of
 `src/quantterminal_oms/server.py` (a test keeps the two in step).
 Secrets are never written in the file: a secret field `x` is given as `x_env` (an environment
-variable) or `x_file` (a file only its owner can read). Binding to a non-loopback address
-requires `server.token_env` or `server.token_file`; clients then send `Authorization: Bearer`.
+variable) or `x_file` (a file only its owner can read). `server.token_file` (or `token_env`) holds
+the bearer token that clients send as `Authorization: Bearer`; `scripts/start.sh` creates it.
+Without a token the server starts only on a loopback address and treats every local program as the
+administrator. It then answers only requests addressed to a loopback name, and web pages only from
+the origins in `server.cors_origins`.
 
 ## Graduation lock (Phase 3)
 
@@ -83,7 +87,11 @@ core (PyO3), on its own lake or on bars sent with the request, with the gate thr
 costs of the `[graduation]` table and an annualization derived from the bars. Passing and failing
 runs are both stored with their full report and a fingerprint of the bars; the latest decides,
 and `DELETE /v1/strategies/graduations/{hash}` revokes. Accounts listed in
-`require_strategy_accounts` accept only graduated strategies.
+`require_strategy_accounts` accept only graduated strategies. Users see the strategies they
+submitted themselves, the administrator sees all.
+
+Validations, marketplace audits and module runs have two threads of their own (`workers.py`), so
+venue calls never wait behind them. A user has one such job at a time; a second one gets 429.
 
 | Check | Gate |
 | --- | --- |
@@ -149,7 +157,7 @@ the OMS does not report as simulated unless the server runs with `--allow-live`.
 
 | Method | Path | |
 | --- | --- | --- |
-| GET | `/health` | Venues, journal mode |
+| GET | `/health` | Venues, journal mode, active brackets, stored brackets that could not be read (`unreadable_brackets`) |
 | POST | `/v1/brackets` | Submit a bracket (`BracketOrder` fields plus `policy`) |
 | GET | `/v1/brackets` | List (`account_id`, `state`, `active`, `limit`) |
 | GET | `/v1/brackets/{id}` / `/journal` | One bracket; its event and command journal |
@@ -162,7 +170,7 @@ the OMS does not report as simulated unless the server runs with `--allow-live`.
 | GET | `/v1/accounts/{account}/fills` | Executions, newest first (`venue`, `symbol`, `since`, `limit`): role, side, quantity, price, fee and time |
 | GET | `/v1/accounts/{account}/export/{brackets,positions}` | Account-linked export as canonical Parquet, CSV or Arrow (`format=`), importable by both SDKs and the browser lake |
 | POST | `/v1/preview` | Expected fill, slippage, fees and gas |
-| POST / GET | `/v1/strategies/graduations` | Validate a strategy (the OMS reruns the six checks); list graduations |
+| POST / GET | `/v1/strategies/graduations` | Validate a strategy (the OMS reruns the six checks); list the latest of each strategy the caller submitted (all for the administrator) |
 | GET / DELETE | `/v1/strategies/graduations/{strategy_hash}` | Latest graduation with its report; revoke |
 | POST | `/v1/venues/{venue}/market/{symbol}/book`, `/trade` | Market data for paper venues (replay) |
 | GET | `/v1/paper/prices` | The live prices paper venues fill at: markets followed, state of each connection (administrator) |
@@ -181,7 +189,7 @@ the OMS does not report as simulated unless the server runs with `--allow-live`.
 | GET | `/v1/push/vapid` | The VAPID public key for `pushManager.subscribe` |
 | GET / POST / DELETE | `/v1/push/subscriptions` | Web Push subscriptions |
 | POST | `/v1/push/test` | Send a test notification to every subscription |
-| WS | `/v1/stream` | Bracket updates, screener alert and smart alert events |
+| WS | `/v1/stream` | Bracket updates, screener alert and smart alert events; closes with 4401 when the caller's access ends |
 
 ## Tests
 

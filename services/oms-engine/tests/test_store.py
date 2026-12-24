@@ -107,6 +107,26 @@ def test_closed_brackets_leave_the_active_set(store: Store) -> None:
     assert store.brackets(account_id="someone-else") == []
 
 
+def test_a_document_that_cannot_be_read_does_not_hide_the_others(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    path = tmp_path / "oms.sqlite"
+    store = Store(path)
+    for order_id in ("a", "b", "c"):
+        b = managed(bracket_order(order_id=order_id))
+        store.create(b, start(b, T0 + 1))
+    store.close()
+    with sqlite3.connect(path) as con:
+        con.execute("UPDATE brackets SET doc = '{}' WHERE order_id = 'b'")
+
+    reopened = Store(path)
+    assert {b.order_id for b in reopened.active()} == {"a", "c"}
+    assert reopened.unreadable == ["b"]
+    assert "bracket b" in caplog.text
+    assert {b.order_id for b in reopened.brackets()} == {"a", "c"}
+    assert {b.order_id for b in reopened.brackets(state="CLOSED")} == set()
+
+
 def test_schema_version_mismatch_is_refused(tmp_path: Path) -> None:
     path = tmp_path / "oms.sqlite"
     Store(path).close()

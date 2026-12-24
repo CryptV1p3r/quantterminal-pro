@@ -708,3 +708,17 @@ def test_build_wires_smart_alerts_and_push(tmp_path: Path, lake_path: Path) -> N
     assert built.alerts is not None
     built.alerts.close()
     built.engine.store.close()
+
+
+async def test_alert_bodies_take_finite_numbers_only(
+    api: tuple[httpx.AsyncClient, SmartAlerts, Engine],
+) -> None:
+    http, _, _ = api
+    headers = {**AUTH, "Content-Type": "application/json"}
+    qty = action(armed=False).model_dump(mode="json") | {"qty": float("inf")}
+    for change in ({"cooldown_s": float("inf")}, {"action": qty}):
+        body = json.dumps({"text": RULE, **change})
+        assert (
+            await http.post("/v1/smart-alerts", content=body, headers=headers)
+        ).status_code == 422
+    assert (await http.get("/v1/smart-alerts", headers=AUTH)).json() == []

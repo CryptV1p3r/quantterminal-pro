@@ -54,5 +54,7 @@ paths:
   it keeps the WASM build small). `crates/creator-modules` is its own `no_std` workspace so its
   `wasm32` release profile never touches the main workspace; verify.sh rebuilds the sample
   modules and requires the committed bytes.
+* Sandbox fuel is metered per call, and the six checks are hundreds of backtests, so a budget per call does not bound an audit:
+  `Limits::fuel_total` covers everything one loaded module runs. It is off by default (local use); the OMS always sets it.
 * The pump-and-dump screen blocks only with a market-side red flag such as an extreme target;
   hype text alone flags the call (published with `flagged: true`).

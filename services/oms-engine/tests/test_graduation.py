@@ -257,7 +257,7 @@ async def api(
     await engine.start()
     app = create_app(engine, manage_engine=False)
     transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 50000))
-    async with httpx.AsyncClient(transport=transport, base_url="http://oms") as http:
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as http:
         yield http, engine, lock
     await engine.stop()
 

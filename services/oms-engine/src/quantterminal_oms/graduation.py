@@ -9,6 +9,10 @@ derived from the bars (so neither can be loosened by the caller). Every graduati
 failing, is stored with its full report and a fingerprint of the bars it ran on; the latest one
 decides, so a failing re-validation (or a revocation) closes the lock again.
 
+A specification is its author's work: the administrator reads every record, a user only those of
+strategies it submitted, and of someone else's run of the same strategy only the outcome
+(:meth:`GraduationRecord.seen_by`).
+
 Brackets without a ``strategy_hash`` are discretionary orders and pass, except on accounts the
 configuration lists in ``require_strategy_accounts``, where every live bracket must come from a
 graduated strategy.
@@ -16,7 +20,6 @@ graduated strategy.
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import sqlite3
@@ -32,6 +35,9 @@ import pyarrow as pa
 from pydantic import BaseModel, ConfigDict
 
 from quantterminal import quant, sandbox
+
+from .identity import Principal
+from .workers import Workers
 
 YEAR_MS = 365.25 * 86_400_000
 DAY_MS = 86_400_000
@@ -90,10 +96,22 @@ class GraduationRecord(BaseModel):
     report: dict[str, Any] | None
     module_hash: str | None = None
     """Set for a marketplace strategy module (its SHA-256 is the strategy hash)."""
+    submitted_by: str | None = None
+    """Whose strategy it is: the user who submitted the specification, or the creator of the
+    module. ``None`` for revocations and for records from before this field."""
 
     def summary(self) -> dict[str, Any]:
         """The record without the specification and report."""
         return self.model_dump(exclude={"spec", "report"})
+
+    def seen_by(self, who: Principal) -> GraduationRecord:
+        """The record as ``who`` may read it: whole for its author and the administrator,
+        otherwise without what it says about the author's strategy and data."""
+        if who.admin or self.submitted_by == who.user_id:
+            return self
+        return self.model_copy(
+            update={"data": None, "spec": None, "report": None, "submitted_by": None}
+        )
 
 
 @dataclass(frozen=True)
@@ -170,6 +188,8 @@ class GraduationLock:
 
     def __init__(self, path: str | Path, settings: GraduationSettings | None = None) -> None:
         self.settings = settings or GraduationSettings()
+        self.workers = Workers()
+        """Where validations run (and the marketplace's audits and runs)."""
         self._lock = threading.Lock()
         self._con = sqlite3.connect(str(path), isolation_level=None, check_same_thread=False)
         self._con.execute("PRAGMA busy_timeout=5000")
@@ -179,6 +199,7 @@ class GraduationLock:
                     con.execute(statement)
 
     def close(self) -> None:
+        self.workers.close()
         with self._lock:
             self._con.close()
 
@@ -236,6 +257,16 @@ class GraduationLock:
             ).fetchall()
         return [GraduationRecord.model_validate_json(r[0]) for r in rows]
 
+    def submitted(self, user_id: str) -> set[str]:
+        """The strategies ``user_id`` submitted at least once."""
+        with self._lock:
+            rows = self._con.execute(
+                "SELECT DISTINCT strategy_hash FROM graduations"
+                " WHERE json_extract(record, '$.submitted_by') = ?",
+                (user_id,),
+            ).fetchall()
+        return {str(r[0]) for r in rows}
+
     def revoke(self, strategy_hash: str, now: int) -> GraduationRecord:
         """Closes the lock for ``strategy_hash`` until it graduates again."""
         last = self.latest(strategy_hash)
@@ -289,8 +320,11 @@ class GraduationLock:
         venue: str | None,
         timeframe: str | None,
         now: int,
+        submitted_by: str | None = None,
+        owner: str | None = None,
     ) -> GraduationRecord:
-        """Validates ``spec`` on ``bars`` and records the outcome."""
+        """Validates ``spec`` on ``bars`` and records the outcome. ``owner`` is the user who has
+        one job at a time (:class:`~quantterminal_oms.workers.Workers`)."""
         if source == "inline" and not self.settings.allow_inline_bars:
             raise GraduationInputError(
                 "this server validates only on its own lake (allow_inline_bars = false)"
@@ -307,7 +341,7 @@ class GraduationLock:
         ppy = periods_per_year(ts)
         config = self.validation_config(ppy, venue)
         try:
-            report = await asyncio.to_thread(quant.validate, spec, bars, config)
+            report = await self.workers.run(owner, lambda: quant.validate(spec, bars, config))
         except ValueError as e:
             raise GraduationInputError(str(e)) from e
         if report["strategy_hash"] != info["strategy_hash"]:
@@ -333,6 +367,7 @@ class GraduationLock:
             ),
             spec=json.loads(info["canonical"]),
             report=report,
+            submitted_by=submitted_by,
         )
         return self._save(record)
 
@@ -345,9 +380,13 @@ class GraduationLock:
         venue: str | None,
         timeframe: str | None,
         now: int,
+        submitted_by: str | None = None,
+        owner: str | None = None,
+        limits: Mapping[str, Any] | None = None,
     ) -> GraduationRecord:
         """Validates a marketplace strategy module in the WebAssembly sandbox (the same six
-        checks, gates and costs as a specification) and records the outcome."""
+        checks, gates and costs as a specification, within the sandbox ``limits``) and records
+        the outcome."""
         try:
             info = sandbox.inspect(module)
         except ValueError as e:
@@ -362,7 +401,9 @@ class GraduationLock:
         ppy = periods_per_year(ts)
         config = self.validation_config(ppy, venue)
         try:
-            report = await asyncio.to_thread(sandbox.validate, module, bars, config)
+            report = await self.workers.run(
+                owner, lambda: sandbox.validate(module, bars, config, limits)
+            )
         except ValueError as e:
             raise GraduationInputError(str(e)) from e
         if report["strategy_hash"] != info["module_hash"]:
@@ -389,6 +430,7 @@ class GraduationLock:
             spec=None,
             report=report,
             module_hash=info["module_hash"],
+            submitted_by=submitted_by,
         )
         return self._save(record)
 

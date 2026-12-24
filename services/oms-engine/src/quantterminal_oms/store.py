@@ -10,6 +10,7 @@ re-send them under the same client ids.
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import threading
 from collections.abc import Iterator, Sequence
@@ -18,10 +19,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 
 from .domain import Command, Event, OrderFilled, OrderRole, Side
 from .machine import ManagedBracket
+
+log = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
 
@@ -145,6 +148,9 @@ class Store:
 
     def __init__(self, path: str | Path) -> None:
         self.path = str(path)
+        self.unreadable: list[str] = []
+        """Order ids whose document could not be read: they are logged and left out of lists, so
+        that one of them does not keep the OMS from managing the others."""
         self._lock = threading.Lock()
         self._con = sqlite3.connect(self.path, isolation_level=None, check_same_thread=False)
         mode = self._con.execute("PRAGMA journal_mode=WAL").fetchone()[0]
@@ -297,8 +303,20 @@ class Store:
 
     def active(self) -> list[ManagedBracket]:
         """Brackets that still have work: not closed, or closed with orders still working."""
-        rows = self._read("SELECT doc FROM brackets WHERE terminal = 0 ORDER BY created_at")
-        return [ManagedBracket.model_validate_json(row[0]) for row in rows]
+        return self._decoded(
+            self._read("SELECT order_id, doc FROM brackets WHERE terminal = 0 ORDER BY created_at")
+        )
+
+    def _decoded(self, rows: list[tuple[Any, ...]]) -> list[ManagedBracket]:
+        out: list[ManagedBracket] = []
+        for order_id, doc in rows:
+            try:
+                out.append(ManagedBracket.model_validate_json(doc))
+            except ValidationError as error:
+                if order_id not in self.unreadable:
+                    self.unreadable.append(order_id)
+                    log.error("bracket %s is not managed, it cannot be read: %s", order_id, error)
+        return out
 
     def brackets(
         self, account_id: str | None = None, state: str | None = None, limit: int | None = 200
@@ -313,12 +331,11 @@ class Store:
             clauses.append("state = ?")
             params.append(state)
         where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
-        sql = f"SELECT doc FROM brackets{where} ORDER BY updated_at DESC"
+        sql = f"SELECT order_id, doc FROM brackets{where} ORDER BY updated_at DESC"
         if limit is not None:
             sql += " LIMIT ?"
             params.append(limit)
-        rows = self._read(sql, params)
-        return [ManagedBracket.model_validate_json(row[0]) for row in rows]
+        return self._decoded(self._read(sql, params))
 
     def bracket_of(self, client_id: str) -> str | None:
         rows = self._read("SELECT order_id FROM venue_orders WHERE client_id = ?", (client_id,))

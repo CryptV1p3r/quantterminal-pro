@@ -4,11 +4,15 @@ live pipeline, and copy trading with sizing caps, slippage guards and circuit br
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
 import sqlite3
+import threading
 from collections.abc import AsyncIterator
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -16,9 +20,9 @@ import httpx
 import pyarrow as pa
 import pytest
 from test_api import BOOK, TOKEN
-from test_graduation import SPEC, Clock, LiveStandIn, swing_bars
+from test_graduation import SPEC, Clock, LiveStandIn, columns, robust_spec, swing_bars
 
-from quantterminal import sandbox
+from quantterminal import quant, sandbox
 from quantterminal_oms.api import create_app
 from quantterminal_oms.attest import Attestor, verify_envelope
 from quantterminal_oms.copytrade import (
@@ -98,6 +102,39 @@ class Market:
         )
         assert r.status_code == 204
         await self.settle()
+
+    async def listed(self, creator: dict[str, str]) -> tuple[str, str]:
+        """A new strategy listing of ``creator``: its id and module hash."""
+        r = await self.http.post(
+            "/v1/marketplace/listings", json=strategy_listing(), headers=creator
+        )
+        assert r.status_code == 201, r.text
+        return r.json()["listing_id"], r.json()["module_hash"]
+
+    async def copying(self, who: dict[str, str], lid: str, account: str, **settings: Any) -> str:
+        """Subscribes ``who`` to a listing and its copies on ``paper``; the subscription's id."""
+        r = await self.http.post(f"/v1/marketplace/listings/{lid}/subscribe", headers=who)
+        assert r.status_code == 201, r.text
+        body = {"listing_id": lid, "account_id": account, "venue": "paper", **settings}
+        r = await self.http.post(
+            "/v1/copy/subscriptions", json={"follower_equity": 200.0, **body}, headers=who
+        )
+        assert r.status_code == 201, r.text
+        return str(r.json()["sub_id"])
+
+    async def lead(self, order_id: str, module_hash: str, **changes: Any) -> None:
+        """The leader's next bracket on ``paper``."""
+        r = await self.http.post(
+            "/v1/brackets", json=bracket(order_id, "paper", module_hash, **changes), headers=ADMIN
+        )
+        assert r.status_code == 201, r.text
+        await self.settle()
+
+    async def copies(self, sub_id: str) -> dict[str, dict[str, Any]]:
+        """The copies of a subscription by leader order id."""
+        r = await self.http.get(f"/v1/copy/subscriptions/{sub_id}", headers=ADMIN)
+        assert r.status_code == 200, r.text
+        return {c["leader_order_id"]: c for c in r.json()["copies"]}
 
     async def settle(self) -> None:
         for _ in range(4):
@@ -183,6 +220,11 @@ def test_copy_sizing_and_slippage() -> None:
     assert copy_qty(2.0, 10_000, 100.0, s.model_copy(update={"multiplier": 3.0})) == 3.0
     assert copy_qty(2.0, 10_000, 100.0, s.model_copy(update={"max_qty": 0.5})) == 0.5
     assert copy_qty(1.237, 1_000, 100.0, s.model_copy(update={"max_fraction": 5.0})) == 6.18
+    # The cap holds at any price, and a size that cannot be worked out is no size.
+    assert copy_qty(40.0, 10_000, -100.0, s) == 12.5
+    assert copy_qty(40.0, 5e-324, 100.0, s) == 12.5
+    assert copy_qty(40.0, 10_000, 0.0, s) == 0.0
+    assert copy_qty(40.0, 5e-324, 5e-324, s) == 0.0
     assert slippage_bps("BUY", 100.0, 100.5) == pytest.approx(50.0)
     assert slippage_bps("SELL", 100.0, 100.5) == pytest.approx(-50.0)
     assert slippage_bps("SELL", 100.0, 99.0) == pytest.approx(100.0)
@@ -319,6 +361,59 @@ async def test_listings_are_audited_signed_and_never_expose_the_module(mk: Marke
         x["listing_id"]
         for x in (await mk.http.get("/v1/marketplace/listings", headers=dave)).json()
     }
+
+
+async def test_users_see_only_the_validations_of_their_own_strategies(mk: Market) -> None:
+    carol = await mk.user("carol", ["lead"])
+    dave = await mk.user("dave", ["dave-acct"])
+    route = "/v1/strategies/graduations"
+    spec = robust_spec()
+    h = quant.strategy_hash(spec)
+
+    async def hashes(who: dict[str, str]) -> list[str]:
+        return [r["strategy_hash"] for r in (await mk.http.get(route, headers=who)).json()]
+
+    body = {"spec": spec, "bars": columns(swing_bars())}
+    made = await mk.http.post(route, json=body, headers=carol)
+    assert made.status_code == 201, made.text
+    assert made.json()["spec"] is not None
+    assert await hashes(carol) == [h]
+    own = (await mk.http.get(f"{route}/{h}", headers=carol)).json()
+    assert own["spec"] == made.json()["spec"]
+    assert own["report"]["strategy_hash"] == h
+
+    # Another user learns neither that it exists nor what it does; the administrator sees all.
+    assert await hashes(dave) == []
+    assert (await mk.http.get(f"{route}/{h}", headers=dave)).status_code == 404
+    history = f"{route}/{h}?history=true"
+    assert (await mk.http.get(history, headers=dave)).status_code == 404
+    assert await hashes(ADMIN) == [h]
+    assert (await mk.http.get(f"{route}/{h}", headers=ADMIN)).json()["spec"] == own["spec"]
+
+    # Of someone else's run of the same strategy, a user sees the outcome that decides the lock.
+    noise = {"spec": spec, "bars": columns(swing_bars(seed=3, edge=False)), "symbol": "NOISE"}
+    assert (await mk.http.post(route, json=noise, headers=dave)).json()["status"] == "FAILED"
+    latest = (await mk.http.get(f"{route}/{h}", headers=carol)).json()
+    assert latest["status"] == "FAILED"
+    assert latest["failed"]
+    hidden = ("data", "spec", "report", "submitted_by")
+    assert [latest[name] for name in hidden] == [None] * 4
+    listed = (await mk.http.get(history, headers=carol)).json()
+    assert [r["status"] for r in listed] == ["FAILED", "PASSED"]
+    assert [r["data"] is None for r in listed] == [True, False]
+
+    # A module's validation belongs to its creator, also when the administrator started it.
+    record = await mk.lock.graduate_module(
+        EMA,
+        swing_bars(),
+        symbol=None,
+        venue=None,
+        timeframe=None,
+        now=5,
+        submitted_by=mk.ids["dave"],
+    )
+    assert await hashes(dave) == [record.strategy_hash, h]
+    assert await hashes(carol) == [h]
 
 
 async def test_runs_are_metered_and_charges_can_be_disputed(mk: Market) -> None:
@@ -565,7 +660,14 @@ async def test_paper_to_live_and_copy_trading(mk: Market) -> None:
     assert f.status_code == 201, f.text
     frank_sub = f.json()["sub_id"]
 
-    # Paper -> six checks -> live.
+    # Paper -> six checks -> live. The fresh run is held to the budget and the bars of an audit.
+    settings = mk.market.settings
+    mk.market.settings = replace(settings, max_fuel=1_000_000)
+    dear = await mk.http.post(f"/v1/marketplace/listings/{lid}/promote", headers=carol)
+    assert dear.status_code == 422
+    assert "fuel" in dear.json()["detail"]
+    assert mk.lock.latest(h) is None
+    mk.market.settings = replace(settings, max_audit_bars=1_400)
     live = await mk.http.post(f"/v1/marketplace/listings/{lid}/promote", headers=carol)
     assert live.status_code == 200, live.text
     assert live.json()["stage"] == "live"
@@ -575,6 +677,9 @@ async def test_paper_to_live_and_copy_trading(mk: Market) -> None:
     record = mk.lock.latest(h)
     assert record is not None
     assert record.status == "PASSED"
+    assert record.submitted_by == mk.ids["carol"]
+    assert record.data is not None
+    assert record.data.bars == 1_400
     e = await mk.http.post("/v1/copy/subscriptions", json=erin_sub, headers=erin)
     assert e.status_code == 201, e.text
     erin_id = e.json()["sub_id"]
@@ -772,3 +877,268 @@ async def test_the_breaker_reads_an_ended_copy_from_the_store_once(
     assert view["equity"] == pytest.approx(200.0 + earned)
     assert view["open_copies"] == 0
     assert mk.copier.listing_pnl(lid, subscribed.json()["follower_id"]) == pytest.approx(earned)
+
+
+@pytest.mark.parametrize("change", ["accounts", "disabled"])
+async def test_a_follower_without_the_account_opens_no_more_copies(mk: Market, change: str) -> None:
+    carol = await mk.user("carol", ["lead"])
+    frank = await mk.user("frank", ["frank-paper"])
+    lid, h = await mk.listed(carol)
+    sub = await mk.copying(frank, lid, "frank-paper")
+    await mk.book("paper", [[100.5, 5.0]], [[101.0, 5.0]])
+    await mk.lead("L1", h)
+    resting = mk.engine.get(copy_order_id(sub, "L1"))
+    assert not resting.terminal
+
+    route, body = {
+        "accounts": ("accounts", {"accounts": []}),
+        "disabled": ("disable", {"disabled": True}),
+    }[change]
+    method = "PUT" if change == "accounts" else "POST"
+    r = await mk.http.request(
+        method, f"/v1/users/{mk.ids['frank']}/{route}", json=body, headers=ADMIN
+    )
+    assert r.status_code == 200, r.text
+    await mk.lead("L2", h)
+    copies = await mk.copies(sub)
+    assert (copies["L2"]["status"], copies["L2"]["copy_order_id"]) == ("skipped", None)
+    assert "account" in copies["L2"]["reason"]
+    ids = [b.order_id for b in mk.engine.active() if b.order.account_id == "frank-paper"]
+    assert ids == [resting.order_id]
+
+    # What is open is still looked after: the leader's cancel reaches the copy.
+    assert (await mk.http.post("/v1/brackets/L1/cancel", headers=carol)).status_code == 200
+    await mk.settle()
+    assert mk.engine.get(resting.order_id).terminal
+
+    # Stopping always works; starting again needs the account, whoever asks.
+    copy = f"/v1/copy/subscriptions/{sub}"
+    assert (await mk.http.post(f"{copy}/stop", headers=ADMIN)).json()["status"] == "stopped"
+    refused = await mk.http.post(f"{copy}/resume", headers=ADMIN)
+    assert refused.status_code == 403
+    assert (await mk.http.get(copy, headers=ADMIN)).json()["status"] == "stopped"
+
+
+async def test_a_copy_is_sized_at_the_price_it_fills_at(mk: Market) -> None:
+    carol = await mk.user("carol", ["lead"])
+    frank = await mk.user("frank", ["frank-paper"])
+    lid, h = await mk.listed(carol)
+    sub = await mk.copying(frank, lid, "frank-paper")
+    await mk.book("paper", [[100.0, 50.0]], [[100.5, 50.0]])
+    short = {
+        "side": "SELL",
+        "qty": 10.0,
+        "entry_price": 1.0,
+        "take_profit_legs": [{"target_price": 0.5, "qty_fraction": 1.0}],
+        "stop_loss_leg": {"stop_price": 110.0},
+    }
+    for order_id, entry_type in (("L1", "MARKET"), ("L2", "LIMIT")):
+        await mk.lead(order_id, h, entry_type=entry_type, **short)
+        copy = (await mk.copies(sub))[order_id]
+        # 25% of 200 at the bid of 100, whatever price the leader wrote down.
+        assert (copy["status"], copy["qty"]) == ("placed", 0.5)
+
+
+async def test_the_slippage_guard_also_measures_from_the_market(mk: Market) -> None:
+    carol = await mk.user("carol", ["lead"])
+    frank = await mk.user("frank", ["frank-paper"])
+    lid, h = await mk.listed(carol)
+    sub = await mk.copying(frank, lid, "frank-paper", max_fraction=5.0)
+    await mk.book("paper", [[100.0, 5.0]], [[100.5, 0.1], [120.0, 50.0]])
+    far = {
+        "entry_price": 900.0,
+        "take_profit_legs": [{"target_price": 1000.0, "qty_fraction": 1.0}],
+    }
+    await mk.lead("L1", h, entry_type="MARKET", **far)
+    await mk.lead("L2", h, entry_type="LIMIT", **far)
+    await mk.lead(
+        "L3",
+        h,
+        entry_type="MARKET",
+        entry_price=0.0,
+        stop_loss_leg={"stop_price": -5.0},
+    )
+    copies = await mk.copies(sub)
+    assert [copies[name]["status"] for name in ("L1", "L2", "L3")] == ["skipped"] * 3
+    assert "slippage" in copies["L1"]["reason"]
+    assert "slippage" in copies["L2"]["reason"]
+    assert "price" in copies["L3"]["reason"]
+
+
+INFINITE = float("inf")
+
+
+async def post_json(
+    mk: Market, path: str, body: dict[str, Any], who: dict[str, str]
+) -> httpx.Response:
+    """Like ``json=body``, but infinite numbers are written out (httpx refuses them)."""
+    headers = {**who, "Content-Type": "application/json"}
+    return await mk.http.post(path, content=json.dumps(body), headers=headers)
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        {"follower_equity": INFINITE},
+        {"follower_equity": 1e300},
+        {"max_qty": INFINITE},
+        {"max_qty": 1e300},
+        {"lot": 1e-300},
+        {"multiplier": float("nan")},
+    ],
+)
+async def test_copy_settings_are_finite_and_bounded(mk: Market, setting: dict[str, float]) -> None:
+    creator, frank = await mk.user("carol", ["lead"]), await mk.user("frank", ["frank-paper"])
+    lid, _ = await mk.listed(creator)
+    r = await mk.http.post(f"/v1/marketplace/listings/{lid}/subscribe", headers=frank)
+    assert r.status_code == 201
+    body = {"listing_id": lid, "account_id": "frank-paper", "venue": "paper"}
+    settings = {"follower_equity": 200.0, **setting}
+    r = await post_json(mk, "/v1/copy/subscriptions", {**body, **settings}, frank)
+    assert r.status_code == 422
+    assert (await mk.http.get("/v1/copy/subscriptions", headers=frank)).json() == []
+
+
+async def test_listings_take_finite_numbers_only(mk: Market) -> None:
+    creator = await mk.user("carol", ["lead"])
+    body = strategy_listing(leader_equity=INFINITE)
+    r = await post_json(mk, "/v1/marketplace/listings", body, creator)
+    assert r.status_code == 422
+    assert (await mk.http.get("/v1/marketplace/listings", headers=creator)).json() == []
+
+
+async def test_audits_and_runs_wait_apart_from_the_orders(mk: Market) -> None:
+    """Module work has its own threads, one job per user; the threads that venue calls use
+    stay free."""
+    carol, dave = await mk.user("carol", ["lead"]), await mk.user("dave", ["lead-2"])
+    lid, _ = await mk.listed(carol)
+    asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=1))
+    started, go = threading.Event(), threading.Event()
+    read = mk.market._bars
+    assert read is not None
+
+    def slow(*series: Any) -> pa.Table:
+        started.set()
+        assert go.wait(20)
+        return read(*series)
+
+    mk.market._bars = slow
+    listings, run = "/v1/marketplace/listings", f"/v1/marketplace/listings/{lid}/run"
+    body = strategy_listing(leader_account="lead-2")
+    first = asyncio.create_task(mk.http.post(run, json=AUDIT, headers=carol))
+    while not started.is_set():
+        await asyncio.sleep(0.01)
+    try:
+        # An order call takes the default threads, as the Hyperliquid venue does.
+        assert await asyncio.wait_for(asyncio.to_thread(lambda: "sent"), 5) == "sent"
+        for path, content in ((run, AUDIT), (listings, strategy_listing())):
+            r = await asyncio.wait_for(mk.http.post(path, json=content, headers=carol), 5)
+            assert r.status_code == 429, r.text
+        graduation = {"spec": robust_spec(), "bars": columns(swing_bars())}
+        route = "/v1/strategies/graduations"
+        r = await asyncio.wait_for(mk.http.post(route, json=graduation, headers=carol), 5)
+        assert r.status_code == 429, r.text
+        second = asyncio.create_task(mk.http.post(listings, json=body, headers=dave))
+    finally:
+        go.set()
+    assert (await first).status_code == 200
+    assert (await second).status_code == 201
+    assert (await mk.http.post(run, json=AUDIT, headers=carol)).status_code == 200
+
+
+async def test_an_audit_reads_the_latest_bars_up_to_the_limit(mk: Market) -> None:
+    carol = await mk.user("carol", ["lead"])
+    mk.market.settings = replace(mk.market.settings, max_audit_bars=600)
+    lid, _ = await mk.listed(carol)
+    shown = (await mk.http.get(f"/v1/marketplace/listings/{lid}", headers=carol)).json()
+    data = json.loads(shown["badge"]["payload"])["data"]
+    ts = swing_bars().column("ts_open").to_pylist()
+    assert (data["bars"], data["first_ts"], data["last_ts"]) == (600, ts[-600], ts[-1])
+
+
+async def test_audits_and_runs_have_a_fuel_budget(mk: Market) -> None:
+    carol = await mk.user("carol", ["lead"])
+    lid, _ = await mk.listed(carol)
+    mk.market.settings = replace(mk.market.settings, max_fuel=500_000)
+    indicator = {
+        "title": "Z-score",
+        "module": b64(ZSCORE),
+        "pricing": {"model": "free"},
+        "audit": AUDIT,
+    }
+    for path, body in (
+        ("/v1/marketplace/listings", strategy_listing()),
+        ("/v1/marketplace/listings", indicator),
+        (f"/v1/marketplace/listings/{lid}/run", AUDIT),
+    ):
+        r = await mk.http.post(path, json=body, headers=carol)
+        assert r.status_code == 422, r.text
+        assert "fuel" in r.json()["detail"]
+    assert len((await mk.http.get("/v1/marketplace/listings", headers=carol)).json()) == 1
+
+
+async def test_one_failing_subscription_does_not_stop_the_others(
+    mk: Market, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    creator = await mk.user("carol", ["lead"])
+    frank, grace = await mk.user("frank", ["frank-paper"]), await mk.user("grace", ["grace-paper"])
+    lid, module_hash = await mk.listed(creator)
+    broken = await mk.copying(frank, lid, "frank-paper")
+    sound = await mk.copying(grace, lid, "grace-paper", max_drawdown=0.005)
+    read = mk.copier.subscription
+
+    def failing(sub_id: str) -> dict[str, Any]:
+        if sub_id == broken:
+            raise RuntimeError("cannot read this one")
+        return read(sub_id)
+
+    monkeypatch.setattr(mk.copier, "subscription", failing)
+    await mk.book("paper", [[99.5, 50.0]], [[100.0, 50.0]])
+    await mk.lead("l1", module_hash)
+    await mk.settle()
+    [copy_id] = mk.copier._copy_ids(sound)
+    assert mk.engine.get(copy_id).progress.entry_filled > 0
+    await mk.trade("paper", 96.0)  # the copy is down 1 % of its equity
+    await mk.copier.check_breakers()
+    assert read(sound)["status"] == "tripped"
+    assert broken in caplog.text
+
+
+async def test_stored_settings_that_no_longer_hold_are_retired(mk: Market) -> None:
+    """Subscriptions from before the limits: they stop copying, and can still be read."""
+    creator, frank = await mk.user("carol", ["lead"]), await mk.user("frank", ["frank-paper"])
+    lid, module_hash = await mk.listed(creator)
+    old, sound = [await mk.copying(frank, lid, "frank-paper") for _ in range(2)]
+    con = mk.copier._con
+    con.execute(
+        "UPDATE copy_subscriptions SET settings = json_set(settings, '$.follower_equity', NULL),"
+        " peak_equity = 9e999 WHERE sub_id = ?",
+        (old,),
+    )
+    con.execute(
+        'UPDATE copy_events SET detail = \'{"settings": {"follower_equity": Infinity}}\''
+        " WHERE sub_id = ?",
+        (old,),
+    )
+
+    path = con.execute("PRAGMA database_list").fetchone()[2]
+    restarted = CopyRouter(path, mk.engine, mk.market, mark_every_s=None)
+    restarted.close()
+    subs = await mk.http.get("/v1/copy/subscriptions", headers=frank)
+    assert subs.status_code == 200
+    views = {s["sub_id"]: s for s in subs.json()}
+    assert views[sound]["status"] == "active"
+    assert views[old]["status"] == "stopped"
+    assert "follower_equity" in views[old]["trip_reason"]
+    assert views[old]["peak_equity"] == 0
+    events = await mk.http.get(f"/v1/copy/subscriptions/{old}/events", headers=frank)
+    assert [e["kind"] for e in events.json()] == ["subscribed", "stopped"]
+    r = await mk.http.post(f"/v1/copy/subscriptions/{old}/resume", headers=frank)
+    assert r.status_code == 422
+    r = await mk.http.post(f"/v1/copy/subscriptions/{old}/stop", headers=frank)
+    assert r.status_code == 200
+
+    await mk.book("paper", [[99.5, 50.0]], [[100.0, 50.0]])
+    await mk.lead("l1", module_hash)
+    assert await mk.copies(old) == {}
+    assert (await mk.copies(sound))["l1"]["status"] == "placed"

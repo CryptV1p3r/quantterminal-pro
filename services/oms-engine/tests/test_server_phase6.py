@@ -52,7 +52,7 @@ async def test_every_service_is_on_by_default_and_served(tmp_path: Path) -> None
     transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 50000))
     async with (
         app.router.lifespan_context(app),
-        httpx.AsyncClient(transport=transport, base_url="http://oms") as http,
+        httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as http,
     ):
         assert (await http.get("/v1/marketplace/limits")).json()["abi"] == 1
         key_view = (await http.get("/v1/social/ledger/key")).json()
@@ -85,12 +85,19 @@ def test_services_can_be_turned_off_and_are_checked(tmp_path: Path) -> None:
                 "database": str(tmp_path / "db" / "oms.sqlite"),
                 "attestation_key_file": str(tmp_path / "keys" / "attest.pem"),
             },
-            marketplace={"min_paper_trades": 3, "audit_symbol": "ETH-USDT", "audit_venue": "x"},
+            marketplace={
+                "min_paper_trades": 3,
+                "audit_symbol": "ETH-USDT",
+                "audit_venue": "x",
+                "max_audit_bars": 5_000,
+                "max_fuel": 10_000_000_000,
+            },
         )
     )
     market = next(e for e in custom.extensions if isinstance(e, Marketplace))
     assert market.settings.min_paper_trades == 3
     assert market.settings.audit_symbol == "ETH-USDT"
+    assert (market.settings.max_audit_bars, market.settings.max_fuel) == (5_000, 10_000_000_000)
     assert (tmp_path / "keys" / "attest.pem").exists()
     custom.close()
 
@@ -98,6 +105,8 @@ def test_services_can_be_turned_off_and_are_checked(tmp_path: Path) -> None:
         ({"social": {"max_fill_s": 1}}, "unknown keys max_fill_s"),
         ({"marketplace": {"max_paper_drawdown": 1.5}}, "max_paper_drawdown"),
         ({"marketplace": {"min_audit_bars": 10}}, "min_audit_bars"),
+        ({"marketplace": {"max_audit_bars": 100}}, "max_audit_bars"),
+        ({"marketplace": {"max_fuel": 0}}, "max_fuel"),
         ({"track_records": {"binance_url": "http://api.binance.com"}}, "https"),
         ({"collab": {"enabled": "yes"}}, "true or false"),
         ({"copy": {"interval": 1}}, "unknown keys interval"),
