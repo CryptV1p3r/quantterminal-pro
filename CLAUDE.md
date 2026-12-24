@@ -7,7 +7,7 @@ research OS, built to surpass TradingView. Full product spec: `docs/SPEC.md`.
 
 1. **Zero placeholders** in core computation, data lake and OMS state-machine paths: no `// TODO`,
    `pass`, `unimplemented!()`, stubbed or mock math. If something is out of scope for the current
-   phase, leave it out entirely and say so in the phase notes below.
+   phase, leave it out entirely and say so under "Left out on purpose or still open" below.
 2. **Falsifiable verification gates.** Nothing is "done" until `bash scripts/verify.sh` passes:
    the check for secrets, rustfmt, `cargo clippy -D warnings`, `cargo check --release`, `cargo test`, wasm32 check,
    ruff, `mypy --strict`, `pytest`, `tsc --noEmit`, vitest, vite build, Playwright E2E.
@@ -663,45 +663,9 @@ y-indexeddb 9.0, pycrdt 0.14 (server), vite-plugin-pwa 2.0 + workbox 7.4, CodeMi
   pair in 2025); the stream client rejects them, so the list leaves them out (and halted or
   spot-disabled pairs), and Hyperliquid coins outside `[a-z0-9]:` + `[A-Za-z0-9]`.
 
-## Phase 1 status
+## Contracts not stated above
 
-Done: monorepo (Cargo + pnpm + uv workspaces), CLAUDE.md and subagents, the 5 primitives in
-Rust/TS/Python with shared conformance suite, DuckDB DDL contract, Rust Arrow/Parquet layer with
-zero-copy views, Rust↔DuckDB Parquet round trip test, WASM build, indicator library (133 chart
-indicators + volume profile, CVD, beta, correlation) pinned to TA-Lib and formula references and
-exported to WASM, `@quantterminal/quant-wasm` (WASM output re-checked against the same
-fixtures in vitest), native bindings of the core for Python (PyO3, on Arrow bars from the lake)
-and Node (napi-rs), both held to the same fixtures, the Python and TypeScript lakes with Parquet/CSV/Arrow export and import
-(cross-checked against each other), the `quantterminal` CLI, and the web shell (indicator picker,
-browser lake on OPFS, file import, one-click CSV/Parquet/Arrow downloads) with Playwright E2E.
-
-Account-linked export, deferred from Phase 1, shipped with the OMS in Phase 2.
-
-## Phase 2 status
-
-Done: `services/oms-engine`. Bracket state machine (multi-leg take-profit allocation, breakeven
-ratchet after N targets or at an R multiple, percentage and ATR trailing stops with ATR from the
-Rust core, synthetic server-side stops), SQLite WAL store with commit-before-send and a journal,
-engine with outbox, backoff, lookup-by-client-id recovery and a 30 s audit loop, FastAPI API and
-WebSocket stream, `quantterminal-oms` server, account-linked export (brackets and positions as
-canonical Parquet/CSV/Arrow). Venues: paper fill engine, Hyperliquid, CCXT Pro, IBKR,
-Tradovate, dYdX v4 via the TypeScript daemon. Gas/slippage previews on every venue. Each adapter
-is tested against a protocol-level fake; `tests/test_remote.py` runs brackets from the Python
-engine through the real daemon.
-
-Not in Phase 2: WalletConnect v2 pairing UI (the API takes the wallet's signature). It was not
-part of the Phase 3 scope either and is still open.
-
-## Phase 3 status
-
-Done:
-
-* `quant-core` backtests: bar-level event-driven, tick-level (synthetic O→nearer extreme→other
-  extreme→C paths, or recorded trades) and vectorized runners over one JSON `StrategySpec`
-  (indicators by catalog id, cross/compare/logic conditions, stops, targets, parameter ranges);
-  costs: fee rate, spread, slippage, latency in bars. Samples: EMA cross, RSI reversion,
-  Donchian breakout.
-* The six checks in Rust with reference tests (`fixtures/quant`):
+* The six checks, pinned by `fixtures/quant`:
   WFA (6 rolling windows, IS = 4 × OOS, pass WFE > 0.60), PBO by CSCV (16 blocks, pass < 0.25),
   DSR (skew/kurtosis and trial-count adjusted; pass when the annualized deflated Sharpe
   `(SR − SR*)·√ppy > 1.0` and `p = 1 − DSR < 0.05`), cost stress (1×/2×/3× costs with spread
@@ -709,171 +673,35 @@ Done:
   (joint ±10 %/±20 % grid, axial past 3,125 points; fail on any drop > 40 % or base Sharpe ≤ 0),
   Monte Carlo (10,000 bootstrap and 10,000 reshuffled paths; p95/p99 max drawdown, ruin =
   50 % drawdown; pass when ruin ≤ 1 % and p99 drawdown ≤ 50 %).
-* Bindings: WASM (`strategyApi()`), napi-rs and PyO3 (`quantterminal.quant`) over `crate::api`.
-* OMS graduation lock: live brackets carrying a `strategy_hash` need the latest, unexpired,
+* Graduation lock: live brackets carrying a `strategy_hash` need the latest, unexpired,
   passing validation, which the OMS recomputes itself through PyO3 with its own gates and costs.
-* Web: 1–16 pane grid (17 layouts, resizable), five independent sync toggles, 42 drawing tools,
-  Cmd/Ctrl+K palette, replay (bar or tick stepping, 0.1×–100×, step back undoes later orders,
-  market/limit/stop orders with TP/SL), Strategy Tester (JSON/TypeScript/Python, vectorized or
-  tick runs, six-check diagnostics, graduation to the OMS), heatmaps (stocks, crypto, ETFs, exchange
-  markets and own symbols, `src/heatmap`), seasonals (year × month matrix,
-  month and weekday statistics), fundamentals (annual/quarterly statements, margins, ROE, FCF,
-  P/E and P/S at the chart price), macro calendar (filters, surprise, markers on every pane).
-* Market data loaders in Python (`quantterminal market`) and TypeScript (`MarketStore`), tested
-  on payloads in the documented formats of SEC EDGAR companyfacts, FRED release dates and
-  ALFRED vintages, iShares holdings CSV and CoinGecko `/coins/markets`.
+* Order flow runs on an integer tick grid; trades come before book updates within a millisecond.
+* Session templates in local time are expanded host-side with the "compatible" DST rule, the same in TS and Python.
+* Screener budget < 50 ms: pytest gates the median native scan of 1,000,000 bars (2,000 symbols × 500; scaled up on
+  runners with fewer than 4 cores) and the browser E2E the best repeat scan of 12,000 bars in DuckDB-WASM.
+* Browser alerts keep their query and options in local storage, never SQL. OMS webhooks are HMAC-signed and their URL is a secret.
+* Chart-to-backtest: Python, the browser and both MCP servers produce and verify the same files; the E2E verifies a
+  browser run with the Python CLI and the reverse.
+* Chart rooms: the server enforces `view` and `co-edit` (a viewer's updates are dropped); comments are written through
+  REST so the author is the token's user.
+* Ledger: a call takes its numbers from the bracket, never from the author; at most one call per bracket, only before or
+  as it fills (`[social] max_fill_age_s`); append-only by SQLite triggers (no edit, delete or hide).
+* Marketplace: no route returns a module's bytes; audit badges are immutable and signed; the stage history is append-only.
+* Track records: credentials are used for one verification, never persisted or logged.
+* Copy router: mirrors only brackets on a listing's leader account that carry its module hash; live followers pass the graduation lock.
+* Offline paper orders are placed once on reconnect, on paper venues only.
+* Live connections rotate before Binance's 24-hour limit and on `serverShutdown` (make-before-break), back off with equal
+  jitter and respect 5 messages/s and 1,024 streams per socket; Hyperliquid gets `{"method":"ping"}` every 50 s.
+* Playwright screenshots land in `apps/web/e2e/screenshots/` (`QT_SCREENSHOT_DIR`).
 
-Playwright screenshots of each workspace land in `apps/web/e2e/screenshots/`
-(`QT_SCREENSHOT_DIR`).
+## Left out on purpose or still open
 
-## Phase 4 status
-
-Done:
-
-* Order flow in `quant-core` on an integer tick grid: Lee-Ready quote rule with tick-test
-  fallback, prevailing quotes and book snapshots from level-2 updates (trades before book
-  updates within a millisecond), footprint bars (bid/ask per row, POC, value area, diagonal or
-  horizontal imbalances with ratio and minimum volume, stacked zones with mitigation), trade
-  profiles, delta bars (CVD candles), icebergs (refills past displayed size) and absorption.
-  Pinned by `fixtures/orderflow` in Rust, WASM, napi and Python.
-* Sessions: templates in local time expanded host-side ("compatible" DST rule, same in TS and
-  Python), core analytics per bar (session VWAP on hlc3 with ±kσ bands, initial balance,
-  per-session profiles with POC/VA) and events (open/close, VWAP and band crosses, IB complete
-  and breaks).
-* Screener: English → parameterized DuckDB SQL (crypto, equities, FX, futures, options, DEX
-  pairs; RSI/EMA/ATR in closed form equal to TA-Lib; relative volume, gaps, 52-week ranges,
-  funding, market cap and valuation, US pre-market figures). Budget < 50 ms: pytest gates the
-  median native scan of 1,000,000 bars (2,000 symbols × 500; scaled up on runners with fewer
-  than 4 cores) and the browser E2E the best repeat scan of 12,000 bars in DuckDB-WASM.
-* Alerts: browser background alerts (`src/screener/useScreenerAlerts.ts`, query and options in
-  local storage, never SQL) and OMS alerts (`/v1/alerts*`, WebSocket `{"type": "alert"}`,
-  HMAC-signed webhooks with the URL as a secret).
-* Web: order flow panel (tick/book import, footprint with CVD pane, zones and profile overlay,
-  DOM ladder with playback, icebergs and absorption), sessions panel (template manager with
-  custom UTC windows, per-session shading, VWAP/bands/IB/profiles, alert kinds, fired alerts
-  during replay or new bars), screener panel (live compile with error spans, explain and SQL,
-  results that open on the chart, one-click alerts). E2E: `orderflow.spec.ts`,
-  `sessions.spec.ts`, `screener.spec.ts` with screenshots `orderflow-footprint.png`,
-  `dom-ladder.png`, `sessions-vwap.png`, `nl-screener.png`.
-
-Still open: WalletConnect v2 pairing UI (from Phase 2).
-
-## Phase 5 status
-
-Done:
-
-* Agentic chart-to-backtest: `quant-core::agent` plans an English request
-  (`extract_chart_context -> detect_pattern -> compile_strategy -> run_backtest ->
-  run_6_quant_checks -> emit_artifacts`), detects patterns (11 TA-Lib candlesticks with forward
-  returns by regime), compiles a `StrategySpec` with the requested capital, stops and side, runs
-  the backtest and the six checks, and writes the certificate payload. Runs leave a Parquet
-  snapshot, `strategy.json`, a typed `strategy.py` that reproduces the backtest from the
-  snapshot, `backtest.json`, `equity.csv` (+ SVG), `validation.json`, a sensitivity heatmap and
-  `certificate.json` (Ed25519). Python, the browser and both MCP servers produce and verify the
-  same files; the E2E verifies a browser run with the Python CLI and the reverse.
-* MCP: `quantterminal-mcp` (lake, patterns, the six pipeline steps, `chart_to_backtest`,
-  `verify_certificate`, backtests, alerts, risk) and `quantterminal-oms-mcp` (brackets,
-  positions, previews, graduation status, smart alerts; paper-only unless `--allow-live`),
-  registered in `.mcp.json`, with `/chart-to-backtest`.
-* Smart alerts: English → AND/OR/NOT/SEQUENCE trees (`within N bars`, crosses, reclaims/loses,
-  relative volume, funding, open interest, indicators) evaluated in three-valued logic; OMS
-  alerts with webhooks, Web Push and armed Alert → Bracket hooks; the web builder previews the
-  tree and fires on the chart, prices the bracket like the OMS and arms it in one click (E2E
-  against a real `quantterminal-oms` process placing a paper bracket).
-* Risk cockpit: `quant-core::risk` (see the module docs) pinned by `fixtures/risk`, in WASM,
-  napi and PyO3; the web cockpit (`src/risk`) loads OMS positions or edited holdings, maps
-  SPY/QQQ/BTC to loaded series and shows VaR/ES, component VaR, factor betas and variance
-  shares, clustered correlation with rolling windows, drawdown attribution and the 2008 GFC,
-  March 2020 COVID, +100 bp and −60 % crypto winter scenarios plus custom ones.
-* E2E screenshots: `chart-to-backtest.png`, `alert-to-bracket.png`, `risk-stress-cockpit.png`.
-
-Still open: WalletConnect v2 pairing UI (from Phase 2).
-
-## Phase 6 status
-
-Done:
-
-* Multiplayer charting (`src/collab`, OMS `collab.py`): chart rooms as Yjs documents served by
-  the OMS over the y-websocket protocol (pycrdt, persisted as an update log in SQLite) plus
-  y-webrtc between peers with OMS signaling; named cursors and shared crosshairs; co-drawing of
-  every drawing tool; `view` and `co-edit` roles enforced by the server (a viewer's updates are
-  dropped); comment threads anchored to an exact `(price, time)` that stay on that point through
-  pans and zooms, written through REST so the author is the token's user; a WebRTC voice huddle
-  per room (OMS signaling, audio only).
-* Accountability ledger (`ledger.py`, `quant-core::social`, `src/social`): calls published from
-  a live OMS bracket (numbers from the bracket, never the author), at most one call per bracket
-  and only before or as it fills (`[social] max_fill_age_s`); entries hash-chained and signed
-  with the OMS attestation key, append-only by SQLite triggers (no edit, delete or hide),
-  verifiable in the browser; resolution from what the bracket did (net R multiple);
-  reputation from R, Sortino and Calmar with shrinkage and inactivity decay; the spam and
-  pump-and-dump screen runs before publication (block, flag or publish, with its findings).
-* Creator marketplace (`marketplace.py`, `quant-core::sandbox`, `src/marketplace`): modules
-  listed as WebAssembly only (bytes never returned by any route), run in the wasmi sandbox;
-  strategies get the six checks on the server's lake, indicators a determinism and
-  no-repainting audit, both as an immutable signed badge; subscription, usage and performance
-  fee (high-water mark) pricing as accounting, entitlements, disputes with refund or denial;
-  the paper → validated → live stage history (append-only), live promotion on a fresh passing
-  run that also opens the graduation lock.
-* Verified track records (`track_records.py`): Hyperliquid (wallet signature of a challenge,
-  public portfolio), Binance (read-only key proven by its API restrictions) and IBKR Flex, never
-  persisted or logged; Sharpe, Sortino, max drawdown and Calmar from the core, signed.
-* Copy-trading router (`copytrade.py`): mirrors brackets on a listing's leader account that
-  carry its module hash, proportional sizing with fraction and quantity caps, slippage guards,
-  per-subscription drawdown circuit breakers on marks, graduation lock for live followers.
-* Mobile workstation (`src/mobile`, rebuilt on 2026-12-23): phone layout on the same WASM core and the same
-  panels, CodeMirror editor with parameter sliders, on-device backtests (also offline), Web Push
-  through the service worker.
-* Offline: PWA (manifest, precached build, offline reload with the lake, drawings, indicators
-  and backtests), per-user workspace document in IndexedDB synced through the OMS, offline
-  paper orders placed once on reconnect (paper venues only), Tauri v2 desktop shell.
-* `scripts/start.sh` and the README quick start; verify.sh adds the creator modules, the
-  desktop crate's fmt/clippy/release build, the desktop smoke test and the launcher self-test.
-* E2E: `collab.spec.ts`, `social.spec.ts`, `marketplace.spec.ts`, `mobile.spec.ts`,
-  `offline.spec.ts` (each starts its own OMS through `e2e/oms.ts`), screenshots
-  `multiplayer-room.png`, `social-ledger.png`, `marketplace-listing.png`, `copy-trading.png`,
-  `phone-*.png`, `offline-pwa.png`, `offline-reconcile.png`.
-
-Not in Phase 6: payment collection (marketplace prices are accounting; disputes and refunds
-are records, no money moves), and WalletConnect v2 pairing UI (still open from Phase 2; track
-records take the wallet's signature through the API).
-
-## Phase 7 status
-
-Done:
-
-* Keyless live crypto data in the TypeScript SDK (`@quantterminal/sdk/live`): REST backfill of
-  up to 1,000 bars from `data-api.binance.vision` (Hyperliquid `candleSnapshot`), backward
-  paging, gap fills on reconnect; combined Binance streams on `data-stream.binance.vision`
-  (`aggTrade` + `bookTicker` tick the forming candle, `kline_<tf>` settles bar boundaries and
-  finalizes bars, `depth@100ms` over a REST snapshot keeps the whole book); Hyperliquid `trades`, `bbo`,
-  `l2` and `candle` with `{"method":"ping"}` every 50 s. Connections answer pings,
-  rotate before Binance's 24-hour limit and on `serverShutdown` (make-before-break), back off
-  with equal jitter, respect 5 messages/s and 1,024 streams per socket.
-* Web: Live switch, venue + symbol picker with watchlist, a market browser listing every
-  Binance spot pair and Hyperliquid perp (searchable, by 24 h dollar volume; cached in local
-  storage), timeframe selector, connection badge (`BADGE_TEXT` in `src/shell/TopToolbar.tsx`; latency in its tooltip), flashing `LIVE` price line; every visible pane, live
-  indicators, order flow footprint/CVD/DOM ladder from the live tape, smart alert previews;
-  closed bars, ticks and (with the order flow panel open) book snapshots persisted to the
-  OPFS lake, so charts and backtests continue from it offline or with Live off.
-* Python `quantterminal.live` + `quantterminal live` (closed bars into a lake) and the OMS
-  `[live]` feeder: closed bars of configured markets and of every enabled smart alert on a
-  live venue go into the alerts lake and the alerts are evaluated as their bar lands; armed
-  brackets keep the paper-only default (`[alerts] live_actions`).
-* The indicator editor (after Phase 7, 2026-12-22): the user's own indicators in the Pine language, `src/scripts` and
-  `quant-core::script` (see "Chart scripts"). E2E: `scripts.spec.ts`, screenshots `script-*.png`.
-* Tests: vitest (tick-to-candle aggregation and bar-close reconciliation against the trade
-  ground truth, gap backfill, ping/pong and rotation, Hyperliquid parsing, hub), pytest (feed
-  against local venue replays: Binance shutdown + gap fill, protocol pongs, Hyperliquid roll
-  confirmation and fallback, app pings; the OMS feeder firing an armed alert into a paper
-  bracket), Playwright `live.spec.ts` (screenshots `live-chart.png`, `live-orderflow.png`, `live-markets.png`, `live-index-perps.png`,
-  `live-order-book.png`).
-
-Not in Phase 7: exchange feeds for equities, FX and futures such as CME ES and NQ (licensed,
-no keyless real-time source; they need a broker or vendor subscription). The nearest keyless
-instruments are Hyperliquid builder-dex perps that follow them (`xyz:SP500`, `xyz:XYZ100`),
-listed and streamed like any coin; trades and book on the server (the OMS feeder
-handles closed bars only); WalletConnect v2 pairing UI (still open from Phase 2). In the cloud
-container the real network smoke test cannot reach Binance (the proxy refuses its hosts).
+* WalletConnect v2 pairing UI: open. The API takes the wallet's signature.
+* Payment collection: marketplace prices are accounting; disputes and refunds are records, no money moves.
+* Exchange feeds for equities, FX and futures such as CME ES and NQ: licensed, no keyless real-time source. The nearest
+  keyless instruments are Hyperliquid builder-dex perps that follow them (`xyz:SP500`, `xyz:XYZ100`).
+* Trades and book on the server: the OMS feeder handles closed bars only.
+* The real network smoke test cannot reach Binance from the cloud container (the proxy refuses its hosts).
 
 ## Subagents
 
