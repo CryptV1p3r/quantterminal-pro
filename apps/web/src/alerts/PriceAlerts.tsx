@@ -52,7 +52,7 @@ export function PriceAlertList({ book, world, timeZone, current, onEdit, onSelec
           New
         </button>
       </header>
-      {book.alerts.length === 0 && <p className="pb-1 text-[13px] text-ink-muted">None yet. {onPhone() ? 'Hold a finger on the chart, then tap the plus beside its price scale,' : 'Right-click a chart, or use the plus beside its price scale,'} to be told when a price is reached. A drawing and an indicator have alerts in their own menus.</p>}
+      {book.alerts.length === 0 && <p className="pb-1 text-[13px] text-ink-muted">To set an alert on a price, {onPhone() ? 'hold a finger on the chart, then tap the plus beside its price scale' : 'right-click a chart or use the plus beside its price scale'}. Drawings and indicators have alerts in their own menus.</p>}
       <ul className="flex max-h-56 flex-col gap-1 overflow-y-auto">
         {book.alerts.map((a) => (
           <li key={a.id} data-testid="price-alert" data-active={a.active} data-fires={a.fires} className="group flex items-center gap-2 rounded-lg bg-panel-raised py-1 pr-1 pl-2.5 text-[13.5px]">

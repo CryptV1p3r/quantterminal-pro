@@ -92,7 +92,7 @@ export function DrawingSettings({ drawing, timeZone, onChange, onClose }: Drawin
               />
             </FieldRow>
           ))}
-        <SwitchRow label="Locked" hint="Cannot be moved or resized" on={drawing.locked === true} onChange={(locked) => onChange({ ...drawing, locked })} testId="drawing-dialog-lock" />
+        <SwitchRow label="Locked" hint="You cannot move or resize it" on={drawing.locked === true} onChange={(locked) => onChange({ ...drawing, locked })} testId="drawing-dialog-lock" />
       </div>
       <div className="flex h-13 shrink-0 items-center gap-2 px-4">
         <button type="button" data-testid="settings-reset" className="h-8 rounded-md px-2.5 text-[14px] text-ink-muted hover:bg-panel-hover hover:text-ink" onClick={reset}>

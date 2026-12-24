@@ -29,14 +29,14 @@ const SYNC_TEXT = {
   local: 'kept in this browser',
   connecting: 'connecting to the OMS…',
   synced: 'synced with the OMS',
-  offline: 'offline: changes are kept and merge on reconnect',
+  offline: 'offline: this browser keeps your changes and merges them on reconnect',
 } as const;
 
 const OFFLINE_TEXT: Record<OfflineState, string> = {
   unavailable: 'no service worker here (development server or insecure origin)',
   installing: 'caching the workstation for offline use…',
   ready: 'cached: opens and backtests with the network off',
-  failed: 'could not be cached (a private window, or storage is full); it still works online',
+  failed: 'not cached (private window or full storage); works online only',
   bundled: 'desktop app: every asset ships with it, so it opens and backtests with the network off',
 };
 
@@ -118,7 +118,7 @@ export function WorkspacePanel({ offline, collab, symbol, lastPrice, drawingCoun
             Workspace{offline.workspace === null ? '' : ` (${offline.workspace.key})`}: {offline.loaded ? SYNC_TEXT[offline.sync] : 'opening…'}
           </span>
           <span className="text-ink-muted">
-            {drawingCount} drawings and {alertCount} browser alerts kept in the workspace; orders below queue in it.
+            The workspace keeps {drawingCount} drawings and {alertCount} browser alerts, and queues the orders below.
           </span>
           <div className="border-t border-panel-edge pt-1.5">
             {me === null ? (
@@ -208,7 +208,7 @@ export function WorkspacePanel({ offline, collab, symbol, lastPrice, drawingCoun
               {note}
             </span>
           )}
-          <span className="text-ink-muted">Orders queued offline only ever go to simulated venues; a live venue is refused on reconnect.</span>
+          <span className="text-ink-muted">Orders you queue offline go to simulated venues. On reconnect the OMS refuses orders for a live venue.</span>
         </form>
 
         <div className={`${card} col-span-2 phone:col-span-1 @6xl:col-span-1 @6xl:overflow-auto`}>

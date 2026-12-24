@@ -679,7 +679,7 @@ pub static FUNCTIONS: &[Function] = &[
         "source: float, length: int",
         "float",
         Site(ta::hma),
-        "Hull moving average, which follows turns quickly.",
+        "Hull moving average, with less lag than a simple or weighted one.",
     ),
     f(
         "ta.swma",
@@ -828,7 +828,7 @@ pub static FUNCTIONS: &[Function] = &[
         "length: int",
         "float",
         Site(ta::atr),
-        "Average true range: how far a bar usually moves.",
+        "Average true range: the average size of a bar's move, gaps included.",
     ),
     f(
         "ta.stdev",
@@ -1109,7 +1109,7 @@ pub static FUNCTIONS: &[Function] = &[
         "source1: float, source2: float, length: int",
         "float",
         Site(ta::correlation),
-        "How closely two values move together, from -1 to 1.",
+        "The correlation of two values, from -1 to 1.",
     ),
     // Math
     f(

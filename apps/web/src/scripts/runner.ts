@@ -202,7 +202,7 @@ export class ScriptRunner {
     seat.worker.onerror = (event) => {
       const { work } = seat;
       this.close(seat);
-      if (work !== null) this.fail(work, event.message === '' ? 'The script needs more than the browser can give it.' : event.message);
+      if (work !== null) this.fail(work, event.message === '' ? 'The browser stopped this script, most likely because it ran out of memory.' : event.message);
     };
     this.seats.push(seat);
     return seat;

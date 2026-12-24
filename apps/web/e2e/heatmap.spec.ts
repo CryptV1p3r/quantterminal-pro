@@ -178,7 +178,7 @@ test('own symbols, and an index from a holdings file when iShares cannot be aske
   await page.getByTestId('panel-heatmap').click();
   // Nothing was ever fetched here: the page says what went wrong and what to do.
   await expect(page.getByTestId('heatmap-empty')).toContainText('iShares: could not be reached');
-  await expect(page.getByTestId('heatmap-empty')).toContainText('import it here');
+  await expect(page.getByTestId('heatmap-empty')).toContainText('import them here');
 
   await pick(page, 'heatmap-kind', 'mine');
   await page.getByTestId('heatmap-mode-table').click();

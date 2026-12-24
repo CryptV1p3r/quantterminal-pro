@@ -179,7 +179,7 @@ export function NewTabPage({ book, current, onLayout, onNewLayout, onSymbol, onT
               <span className="block truncate px-4 py-4 text-[16.5px] font-medium text-ink">{t.label}</span>
             </button>
           ))}
-          {tools.length === 0 && <p className="text-[15px] text-ink-muted">No tool goes by that name.</p>}
+          {tools.length === 0 && <p className="text-[15px] text-ink-muted">No tool matches.</p>}
         </div>
       </section>
 

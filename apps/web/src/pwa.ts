@@ -30,7 +30,7 @@ export function registerServiceWorker(): Promise<ServiceWorkerRegistration> {
     return Promise.reject(
       new Error(
         desktopShell()
-          ? 'the desktop app has no service worker, so Web Push is unavailable there (alerts still reach webhooks)'
+          ? 'the desktop app has no service worker and so no Web Push; send alerts to a webhook instead'
           : 'the service worker runs in production builds on HTTPS or localhost (pnpm build && pnpm preview)',
       ),
     );

@@ -337,8 +337,8 @@ export function useOrders(session: OmsSession, notice: (text: string) => void, o
     setAsked({
       question:
         what === 'cancel'
-          ? { title: 'Cancel the order?', text: `${line.name} ${qtyText(line.qty)} ${line.symbol} is taken back${where}.`, action: 'Cancel the order', ends: true }
-          : { title: 'Close the position?', text: `${line.name} ${qtyText(line.qty)} ${line.symbol} is ${line.side === 'BUY' ? 'sold' : 'bought back'} at the market${where}. Its stop and targets go with it.`, action: 'Close position', ends: true },
+          ? { title: 'Cancel the order?', text: `This cancels your ${line.name.toLowerCase()} of ${qtyText(line.qty)} ${line.symbol}${where}.`, action: 'Cancel the order', ends: true }
+          : { title: 'Close the position?', text: `This ${line.side === 'BUY' ? 'sells' : 'buys back'} your ${line.name.toLowerCase()} of ${qtyText(line.qty)} ${line.symbol} at the market${where}. It also cancels the stop and targets.`, action: 'Close position', ends: true },
       run,
       drop: () => undefined,
     });
@@ -357,7 +357,7 @@ export function useOrders(session: OmsSession, notice: (text: string) => void, o
     setAsked({
       question: {
         title: 'Turn the position around?',
-        text: `${line.name} ${qtyText(line.qty)} ${line.symbol} is closed at the market${real(line) ? ` on ${line.venue}, a real account,` : ''} and a ${long ? 'short' : 'long'} of the same size opened. The new position gets a stop and targets at the same distances.`,
+        text: `This closes your ${line.name.toLowerCase()} of ${qtyText(line.qty)} ${line.symbol} at the market${real(line) ? ` on ${line.venue}, a real account,` : ''} and opens a ${long ? 'short' : 'long'} of the same size. The new position gets a stop and targets at the same distances.`,
         action: 'Turn it around',
         ends: true,
       },

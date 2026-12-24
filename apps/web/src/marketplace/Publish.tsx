@@ -74,8 +74,9 @@ export function Publish({ ctx, defaults }: { ctx: MarketContext; defaults: Audit
           </span>
         )}
         <span className="text-ink-muted">
-          Modules use ABI v1 (no imports; manifest in the `qt.manifest` section; see crates/creator-modules). The OMS runs them in a fuel-metered sandbox with no host access and never
-          serves the bytes back. A strategy gets the six checks, an indicator a determinism and repaint audit; the signed result is the listing&apos;s badge, passing or not.
+          Modules use ABI v1 (no imports; manifest in the `qt.manifest` section; see crates/creator-modules). The OMS runs them in a fuel-metered sandbox without host access and
+          does not hand the file out. It puts a strategy through the six checks, and an indicator through a determinism and repaint audit. The signed result is the listing&apos;s badge,
+          passed or failed.
         </span>
         <Labeled label="Title">
           <input aria-label="Title" data-testid="market-title" className={`${input} w-56`} value={title} maxLength={120} onChange={(e) => setTitle(e.target.value)} />

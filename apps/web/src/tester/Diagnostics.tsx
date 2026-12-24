@@ -120,7 +120,7 @@ export function Diagnostics({ report }: { report: ValidationReport }) {
               ))}
             </tbody>
           </table>
-          <span className="text-[12px] text-ink-muted">Gate: profitable in every gated scenario (greyed rows are shown, not gated)</span>
+          <span className="text-[12px] text-ink-muted">Gate: profitable in each scenario. Greyed rows do not count.</span>
         </Card>
         <Card name="sensitivity" check={sens}>
           <Row label="Base Sharpe" value={formatNumber(sens.base_sharpe)} />

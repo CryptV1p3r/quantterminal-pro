@@ -179,7 +179,7 @@ export function pushSupported(): boolean {
 export async function subscribeToPush(conn: OmsConnection, label: string): Promise<void> {
   if (!pushSupported()) throw new Error('this browser cannot receive push notifications here (it needs the production build on HTTPS or localhost)');
   const { public_key: key } = await omsRequest<{ public_key: string }>(conn, 'GET', '/v1/push/vapid');
-  if ((await Notification.requestPermission()) !== 'granted') throw new Error('notifications are blocked for this page');
+  if ((await Notification.requestPermission()) !== 'granted') throw new Error('this browser blocks notifications for this page');
   const registration = await serviceWorker();
   const subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: base64UrlBytes(key) });
   await omsRequest(conn, 'POST', '/v1/push/subscriptions', { ...subscription.toJSON(), label });

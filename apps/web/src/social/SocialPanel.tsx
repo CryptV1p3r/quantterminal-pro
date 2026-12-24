@@ -152,7 +152,7 @@ export function SocialPanel() {
                 Publishing as <span className="text-ink">{me.name}</span>
               </span>
               {key !== null && (
-                <span data-testid="ledger-key" data-key-id={key.key_id} title="Every entry is checked in this browser against this pinned OMS key">
+                <span data-testid="ledger-key" data-key-id={key.key_id} title="This browser checks each entry against this pinned OMS key">
                   {' '}
                   · attestation key <span className="font-mono text-[13px]">{key.key_id}</span> pinned
                 </span>
@@ -281,7 +281,7 @@ export function SocialPanel() {
               data-testid="social-text"
               className={`${input} h-24 resize-y text-ink`}
               maxLength={2000}
-              placeholder="Why this trade: the setup, the invalidation, the target."
+              placeholder="Your reason for the trade, and the price that would prove you wrong"
               value={text}
               onChange={(e) => setText(e.target.value)}
             />
@@ -307,7 +307,7 @@ export function SocialPanel() {
                   setText('');
                   setOrderId('');
                   await refresh();
-                  setPublished('Published. The call is in the feed and on the ledger.');
+                  setPublished('Published to the feed and the ledger.');
                 })
               }
             >
@@ -321,8 +321,8 @@ export function SocialPanel() {
           )}
           {preview !== null && <ScreenSummary report={preview} testId="social-screen-report" />}
           <p className="leading-snug text-ink-faint">
-            A call is linked to its bracket when published, resolved by the OMS when the bracket closes, and can never be edited, deleted or hidden. Calls on brackets that filled
-            earlier are refused.
+            The OMS links your call to its bracket when you publish it and resolves it when the bracket closes. You cannot edit, delete or hide a call afterwards. The OMS refuses calls on
+            brackets that filled earlier.
           </p>
         </section>
 
@@ -384,8 +384,8 @@ export function SocialPanel() {
 
         <section {...pane('ledger')}>
           <p className="leading-snug text-ink-muted">
-            Every call and resolution is a hash-chained entry signed by the OMS. Verifying re-checks every link, hash and signature in this browser against the pinned attestation
-            key.
+            The OMS signs each call and each resolution, and chains it by hash to the entry before it. Verify checks the links, hashes and signatures in this browser against the pinned
+            attestation key.
           </p>
           <button
             type="button"

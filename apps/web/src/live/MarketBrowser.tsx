@@ -223,7 +223,7 @@ export function MarketBrowser({ venue: initialVenue, current, favorites, onToggl
               {list.markets !== null && shown.length === 0 && (
                 <tr>
                   <td colSpan={perps ? 8 : 5} className="px-3 py-3 text-ink-muted">
-                    No market matches. Symbols the venue lists but this list lacks can still be typed in the symbol box.
+                    No market matches. If the venue has a symbol that is missing here, type it in the symbol box.
                   </td>
                 </tr>
               )}

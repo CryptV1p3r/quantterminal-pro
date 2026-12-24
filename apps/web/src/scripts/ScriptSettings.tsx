@@ -284,7 +284,7 @@ function Style({ instance, indicator, onChange }: { instance: IndicatorInstance;
   const { styles } = instance;
   const scene = indicator?.script?.scene ?? null;
   const drawings = indicator?.script?.result?.run.drawings;
-  if (scene === null || drawings === undefined) return <NothingToSet>What it draws is listed here once it has run on the chart.</NothingToSet>;
+  if (scene === null || drawings === undefined) return <NothingToSet>Its plots and drawings appear here after it has run on the chart.</NothingToSet>;
   const restyle = (name: string, change: OutputStyle) => onChange({ ...styles, [name]: { ...styles[name], ...change } });
   const drawn: Record<DrawingSwitch, number> = { lines: drawings.lines.length + drawings.polylines.length + drawings.linefills.length, labels: drawings.labels.length, boxes: drawings.boxes.length, tables: drawings.tables.length };
   const switches = (Object.keys(DRAWING_SWITCHES) as DrawingSwitch[]).filter((s) => drawn[s] > 0 || styles[DRAWING_SWITCHES[s]]?.hidden === true);
@@ -359,7 +359,7 @@ function Alerts({ source, titles, alerts, onChange }: { source: string; titles: 
           </select>
         </div>
       ))}
-      <p className="px-2 pt-2 text-[13px] leading-relaxed text-ink-faint">They work while this chart is on screen in an open page, with a notice and a sound.</p>
+      <p className="px-2 pt-2 text-[13px] leading-relaxed text-ink-faint">They run while this chart is on screen in an open page. You get a notice and a sound.</p>
       {permission === 'default' && (
         <button type="button" className="mx-2 mt-2 h-7 rounded-md bg-panel-hover px-2.5 text-[13px] hover:bg-edge-strong" onClick={() => void Notification.requestPermission().then(setPermission)}>
           Also show browser notifications
