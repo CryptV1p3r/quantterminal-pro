@@ -21,16 +21,15 @@ import {
   createSmartAlert,
   deleteSmartAlert,
   listSmartAlerts,
-  pushSupported,
   runSmartAlert,
   smartAlertEvents,
   smartEventText,
-  subscribeToPush,
   type BracketAction,
   type SmartAlert,
   type SmartAlertEvent,
   type TargetRule,
 } from './smartAlerts.ts';
+import { pushSubscribed, pushSupported, subscribeToPush, unsubscribeFromPush } from './push.ts';
 import { PALETTE } from '../ui/palette.ts';
 
 export const EXAMPLE_RULE = 'alert me if BTC reclaims 68k with volume > 2x 20-bar average and funding is positive';
@@ -41,6 +40,15 @@ export interface AlertTarget {
   key: string;
   bars: readonly NormalizedBar[];
 }
+
+/** What the OMS will watch: the market and interval the form is about. */
+interface Market {
+  symbol: string;
+  venue: string;
+  timeframe: string;
+}
+
+const marketText = (m: Market): string => `${m.symbol}@${m.venue} ${m.timeframe}`;
 
 interface SmartAlertPanelProps {
   coreReady: boolean;
@@ -159,10 +167,21 @@ export function SmartAlertPanel({ coreReady, target, onMarkers }: SmartAlertPane
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const lastSeq = useRef<number | null>(null);
+  const [notified, setNotified] = useState(false);
 
-  const chartSymbol = target?.bars[0]?.symbol ?? '';
-  const symbol = action.symbol === '' ? chartSymbol : action.symbol;
-  const timeframe = target?.bars[0]?.timeframe ?? '1h';
+  // The chart can change under the form (a chart room moves it, too). The form stays with the
+  // market it was looked at with, and creates nothing for another one until the user takes it.
+  const bar = target?.bars[0];
+  const charted = useMemo((): Market | null => (bar === undefined ? null : { symbol: bar.symbol, venue: bar.venue, timeframe: bar.timeframe }), [bar?.symbol, bar?.venue, bar?.timeframe]);
+  const [pinned, setPinned] = useState<Market | null>(null);
+  const edited = useRef(false);
+  const pin = () => setPinned((p) => p ?? charted);
+  const market = pinned ?? charted;
+  const moved = pinned !== null && charted !== null && marketText(pinned) !== marketText(charted);
+
+  const chartSymbol = charted?.symbol ?? '';
+  const symbol = action.symbol === '' ? (market?.symbol ?? '') : action.symbol;
+  const timeframe = market?.timeframe ?? '1h';
 
   const compiled = useMemo((): { rule: AlertRule } | { error: string; span: [number, number] | null } | null => {
     if (!coreReady || text.trim() === '') return null;
@@ -189,13 +208,30 @@ export function SmartAlertPanel({ coreReady, target, onMarkers }: SmartAlertPane
   const plan = useMemo(() => (target === null ? null : preview(action, target.bars)), [action, target]);
   const connected = useOmsReady();
 
+  // What one session read is not for the next one: its lists go, and its late answers are dropped.
+  const session = useRef(oms);
+  session.current = oms;
+  useEffect(() => {
+    lastSeq.current = null;
+    setAlerts([]);
+    setEvents([]);
+    setNote(null);
+    setOmsError(null);
+    let live = true;
+    void pushSubscribed().then((on) => live && setNotified(on), () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [oms]);
+
   const refresh = useCallback(async () => {
     if (!connected) return;
     try {
       const listed = await listSmartAlerts(oms);
-      setAlerts(listed);
       // The latest events come newest first; later pages (after a seq) oldest first.
       const fresh = await smartAlertEvents(oms, lastSeq.current);
+      if (session.current !== oms) return;
+      setAlerts(listed);
       if (fresh.length > 0) {
         const newestFirst = lastSeq.current === null ? fresh : [...fresh].reverse();
         lastSeq.current = Math.max(lastSeq.current ?? 0, ...fresh.map((e) => e.seq));
@@ -203,7 +239,7 @@ export function SmartAlertPanel({ coreReady, target, onMarkers }: SmartAlertPane
       }
       setOmsError(null);
     } catch (error) {
-      setOmsError(error instanceof Error ? error.message : String(error));
+      if (session.current === oms) setOmsError(error instanceof Error ? error.message : String(error));
     }
   }, [oms, connected]);
 
@@ -219,29 +255,30 @@ export function SmartAlertPanel({ coreReady, target, onMarkers }: SmartAlertPane
     setAction((a) => ({ ...a, targets: a.targets.map((t, j) => (j === i ? { ...t, ...change } : t)) }));
 
   const create = async () => {
-    if (rule === null || target === null) return;
-    const bar = target.bars[0];
+    if (rule === null || market === null || moved) return;
     setBusy(true);
     setNote(null);
     try {
       const created = await createSmartAlert(oms, {
         text,
-        ...(bar === undefined ? {} : { symbol: bar.symbol, venue: bar.venue }),
-        timeframe,
+        ...market,
         trigger,
         cooldown_s: cooldownMin * 60,
         webhook,
         push,
         action: withBracket ? { ...action, symbol } : null,
       });
+      if (session.current !== oms) return;
       setNote(
         `The OMS watches ${created.symbol}@${created.venue} ${created.timeframe}: ${created.explain}${
           created.action === null ? '.' : created.action.armed ? `, then sends a ${created.action.side} bracket on ${created.action.venue}.` : '; the bracket waits until you arm it.'
         }`,
       );
+      edited.current = false;
+      setPinned(null);
       await refresh();
     } catch (error) {
-      setOmsError(error instanceof Error ? error.message : String(error));
+      if (session.current === oms) setOmsError(error instanceof Error ? error.message : String(error));
     } finally {
       setBusy(false);
     }
@@ -252,12 +289,34 @@ export function SmartAlertPanel({ coreReady, target, onMarkers }: SmartAlertPane
       await run();
       await refresh();
     } catch (error) {
-      setOmsError(error instanceof Error ? error.message : String(error));
+      if (session.current === oms) setOmsError(error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const notifyHere = async (on: boolean) => {
+    try {
+      await (on ? subscribeToPush(oms, navigator.userAgent.slice(0, 90)) : unsubscribeFromPush(oms));
+      if (session.current !== oms) return;
+      setNotified(on);
+      setNote(on ? 'This browser now receives push notifications from the OMS.' : 'This browser no longer receives push notifications from the OMS.');
+    } catch (error) {
+      if (session.current === oms) setOmsError(error instanceof Error ? error.message : String(error));
     }
   };
 
   return (
-    <div data-testid="alerts-panel" className="grid h-full grid-cols-1 content-start gap-4 overflow-auto p-3 text-xs @[640px]:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
+    <div
+      data-testid="alerts-panel"
+      onPointerEnter={pin}
+      onPointerLeave={() => {
+        if (!edited.current) setPinned(null);
+      }}
+      onChange={() => {
+        edited.current = true;
+        pin();
+      }}
+      className="grid h-full grid-cols-1 content-start gap-4 overflow-auto p-3 text-xs @[640px]:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]"
+    >
       <section className="flex min-w-0 flex-col gap-2">
         <label className="flex flex-col gap-1">
           <span className="font-semibold">Rule in plain English</span>
@@ -403,7 +462,7 @@ export function SmartAlertPanel({ coreReady, target, onMarkers }: SmartAlertPane
             type="button"
             data-testid="alert-create"
             className="rounded-md px-2 py-1 bg-ink font-medium text-canvas hover:bg-ink/85 disabled:opacity-40"
-            disabled={busy || rule === null || target === null || !connected || (withBracket && (Math.abs(fractions - 1) > 1e-9 || symbol === '' || action.qty <= 0))}
+            disabled={busy || rule === null || target === null || moved || !connected || (withBracket && (Math.abs(fractions - 1) > 1e-9 || symbol === '' || action.qty <= 0))}
             onClick={() => void create()}
           >
             Create on OMS
@@ -416,16 +475,20 @@ export function SmartAlertPanel({ coreReady, target, onMarkers }: SmartAlertPane
               type="button"
               className={button}
               disabled={!connected}
-              onClick={() =>
-                void subscribeToPush(oms, navigator.userAgent.slice(0, 90))
-                  .then(() => setNote('This browser now receives push notifications from the OMS.'))
-                  .catch((error: unknown) => setOmsError(error instanceof Error ? error.message : String(error)))
-              }
+              onClick={() => void notifyHere(!notified)}
             >
-              Notify this browser
+              {notified ? 'Stop notifying this browser' : 'Notify this browser'}
             </button>
           )}
         </div>
+        {moved && (
+          <div data-testid="alert-moved" className="flex flex-wrap items-center gap-2 text-warn">
+            The chart changed to {marketText(charted)}. This alert is for {marketText(pinned)}.
+            <button type="button" data-testid="alert-take-chart" className={button} onClick={() => setPinned(charted)}>
+              Use {marketText(charted)}
+            </button>
+          </div>
+        )}
         {!connected && <ConnectOms panel="alerts">Sign in to the OMS to run alerts on the server and arm brackets.</ConnectOms>}
         {note !== null && (
           <div data-testid="alert-note" className="text-accent">

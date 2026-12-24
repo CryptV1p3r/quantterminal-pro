@@ -67,7 +67,13 @@ function ScreenSummary({ report, testId }: { report: Pick<ScreenReport, 'score' 
   );
 }
 
+/** The panel of one user of one OMS: another sign-in, or none, starts with an empty one, and late answers of the old session are lost with it. */
 export function SocialPanel() {
+  const { session } = useOms();
+  return <SocialDesk key={`${session.connection.url} ${session.me?.user_id ?? ''}`} />;
+}
+
+function SocialDesk() {
   const { session } = useOms();
   const oms = session.connection;
   const me = session.me;

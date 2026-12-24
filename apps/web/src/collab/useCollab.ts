@@ -14,7 +14,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { Anchor, Drawing } from '../drawings/model.ts';
-import type { OmsConnection } from '../screener/omsAlerts.ts';
+import { OmsError, type OmsConnection } from '../screener/omsAlerts.ts';
 import type { PaneState, WorkspaceAction } from '../workspace/state.ts';
 import type { SyncHub } from '../workspace/sync.ts';
 import {
@@ -30,7 +30,7 @@ import {
   type Role,
   type Room,
 } from './api.ts';
-import { DrawingSync, extrasOf } from './drawingSync.ts';
+import { DrawingSync, extrasOf, MAX_ROOM_DRAWINGS } from './drawingSync.ts';
 import { Huddle } from './huddle.ts';
 import { EMPTY_COLLAB_SCENE, type CollabScene } from './primitive.ts';
 import { RoomSession, type Presence, type RoomStatus } from './room.ts';
@@ -59,6 +59,8 @@ export interface Collab {
   role: Role | null;
   roomPaneId: string | null;
   status: RoomStatus | null;
+  /** Drawings of the room that this page does not take, because the room has too many. */
+  leftOut: number;
   presence: readonly Presence[];
   threads: readonly CommentThread[];
   selectedThread: string | null;
@@ -101,6 +103,7 @@ export function useCollab({ oms, me, hub, drawings, panes, dispatch, timeframes 
   const [pickMode, setPickMode] = useState(false);
   const [pendingPin, setPendingPin] = useState<Anchor | null>(null);
   const [huddle, setHuddle] = useState<Huddle | null>(null);
+  const [leftOut, setLeftOut] = useState(0);
   const sync = useRef<DrawingSync | null>(null);
   const live = useRef({ panes, timeframes, roomPaneId });
   live.current = { panes, timeframes, roomPaneId };
@@ -145,6 +148,7 @@ export function useCollab({ oms, me, hub, drawings, panes, dispatch, timeframes 
       if (ids.length > 0) dispatch({ type: 'merge-drawings', upsert: [], remove: ids });
     }
     setSession(null);
+    setLeftOut(0);
     huddleRef.current?.leave();
     huddleRef.current = null;
     setHuddle(null);
@@ -186,6 +190,8 @@ export function useCollab({ oms, me, hub, drawings, panes, dispatch, timeframes 
         apply: (change) => dispatch({ type: 'merge-drawings', upsert: change.upsert, remove: change.remove }),
         writable: () => next.role === 'edit',
         keepPane: false,
+        limit: MAX_ROOM_DRAWINGS,
+        onSkipped: setLeftOut,
       });
       // The room pane follows the room's chart.
       const follow = () => {
@@ -201,6 +207,11 @@ export function useCollab({ oms, me, hub, drawings, panes, dispatch, timeframes 
         }
       };
       next.meta.observe(follow);
+      next.onAccess((change) => {
+        // The server cannot end the voice link between two browsers: this one hangs up on whoever lost the room.
+        if (change.ended) huddleRef.current?.dropUser(change.userId);
+        if (change.userId === me.user_id) void refresh();
+      });
       let pulled = false;
       next.onChange(() => {
         if (!pulled && next.getStatus().synced) {
@@ -216,7 +227,7 @@ export function useCollab({ oms, me, hub, drawings, panes, dispatch, timeframes 
       current.current = next;
       setSession(next);
     },
-    [me, oms, leave, dispatch],
+    [me, oms, leave, dispatch, refresh],
   );
 
   useEffect(() => () => session?.destroy(), [session]);
@@ -227,10 +238,13 @@ export function useCollab({ oms, me, hub, drawings, panes, dispatch, timeframes 
     const timer = window.setInterval(() => {
       listRooms(oms)
         .then(setRooms)
-        .catch(() => undefined);
+        .catch((e: unknown) => {
+          // A refused token ends the room here too, with the direct links; without an answer it goes on.
+          if (e instanceof OmsError && e.status === 401) leave();
+        });
     }, 10_000);
     return () => window.clearInterval(timer);
-  }, [session, oms]);
+  }, [session, oms, leave]);
   useEffect(() => {
     if (session === null || roomPaneId === null) return;
     const listed = rooms.find((r) => r.room_id === session.room.room_id);
@@ -310,6 +324,7 @@ export function useCollab({ oms, me, hub, drawings, panes, dispatch, timeframes 
     role: session?.role ?? null,
     roomPaneId,
     status: session?.getStatus() ?? null,
+    leftOut,
     presence,
     threads,
     selectedThread,

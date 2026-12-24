@@ -10,8 +10,11 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
+import { unsubscribeFromPush } from '../alerts/push.ts';
 import { whoAmI, type Me } from '../collab/api.ts';
+import { forgetWorkspace } from '../offline/workspaceKey.ts';
 import { OmsError, omsRequest, type OmsConnection } from '../screener/omsAlerts.ts';
+import { sendsInTheClear } from './address.ts';
 
 export const DEFAULT_OMS_URL = 'http://127.0.0.1:8710';
 const URL_KEY = 'qt.oms.url';
@@ -31,9 +34,11 @@ export interface OmsSession {
   /** The venues `/health` reported at sign-in, or `null` when it did not answer. */
   venues: OmsVenues | null;
   error: string | null;
-  signIn(url: string, token: string): Promise<boolean>;
+  /** `inTheClear`: the user agreed to send the token over a network without encryption. */
+  signIn(url: string, token: string, inTheClear?: boolean): Promise<boolean>;
   /** Checks the signed-in token again (after a restart of the OMS, say). */
   refresh(): Promise<void>;
+  /** Ends the session, this browser's push notifications and the user's workspace, unlike a refused token or a reload, which keep it for offline work. */
   signOut(): void;
 }
 
@@ -87,7 +92,11 @@ export function useOmsSession(): OmsSession {
   // Answers to an older sign-in (or one signed out of since) are dropped.
   const attempt = useRef(0);
 
-  const signIn = useCallback(async (url: string, token: string) => {
+  const signIn = useCallback(async (url: string, token: string, inTheClear = false) => {
+    if (sendsInTheClear(url) && !inTheClear) {
+      setError('This address has no encryption. Agree to send the token that way, or use https.');
+      return false;
+    }
     const id = ++attempt.current;
     const conn = { url: url.trim(), token: token.trim() };
     setStatus('connecting');
@@ -143,12 +152,15 @@ export function useOmsSession(): OmsSession {
 
   const signOut = useCallback(() => {
     attempt.current += 1;
-    setConnection((c) => ({ url: c.url, token: '' }));
+    forgetWorkspace();
+    // Its request keeps the token it was made with.
+    if (connection.token !== '') void unsubscribeFromPush(connection).catch(() => undefined);
+    setConnection({ url: connection.url, token: '' });
     setMe(null);
     setVenues(null);
     setStatus('signed-out');
     setError(null);
-  }, []);
+  }, [connection]);
 
   return useMemo(() => ({ connection, status, me, venues, error, signIn, refresh, signOut }), [connection, status, me, venues, error, signIn, refresh, signOut]);
 }

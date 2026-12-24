@@ -26,6 +26,9 @@ paths:
   `ScriptPrimitive`. What lies behind the candles (the language's default) hangs on an unseen series with `setSeriesOrder(0)`
   (`IndicatorLayer.floor`): a primitive with `zOrder: 'bottom'` would lie under the grid. The lowest series also formats the price
   scale, so the floor takes the main series' `priceFormat`.
+* A script may be a stranger's, and the engine's caps still leave enough to hold up the page. What draws, measures or tells its
+  output has limits of its own: texts are cut in `setText`, tables are measured once per run and size and painted only where they
+  show, and `ScriptRings` tells one notice per script every five seconds at most.
 * Alerts of scripts ring only for bars newer than the last look (`alerts.ts`), never for the past, and never in a replay.
 * A list kept in the workspace document goes through `KeptList` (`src/collab/keptList.ts`): it knows what the document held when the
   page opened, so an item deleted right after a reload stays deleted.

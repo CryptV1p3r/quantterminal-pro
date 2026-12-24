@@ -116,6 +116,7 @@ once is known to others: cancel it at the exchange, then make a new one.
   with the arrow keys plays, pauses and steps, and paper orders fill on the replayed prices.
 * The **Strategy Tester** reports the account beside buying and holding, drawdowns, results by month, quarter, year and
   side, and every trade: click one to see it on the chart, or save the list as CSV. Set the starting capital and costs.
+  The code of a strategy runs in a sandbox without a network and without access to your data.
 * Type a letter to search a symbol, a digit for an interval, `/` for indicators and `?` for every shortcut.
 * Every symbol you open gets a tab, and so does every tool page. `+` opens the **New tab** page: your saved layouts
   (star the ones to keep first), a new layout, a symbol, or a tool such as the heatmaps, the screener, the calendar or

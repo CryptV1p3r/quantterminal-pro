@@ -78,6 +78,15 @@ describe('callAt', () => {
     expect(call('// plot(|')).toBeNull();
     expect(call('plot(close) // ma(|')).toBeNull();
   });
+
+  it('answers at once in a line that never ends', () => {
+    for (const line of ['a'.repeat(40_000), '('.repeat(20_000), 'ta.sma(<'.repeat(5_000), `x${' '.repeat(40_000)}(`]) {
+      const started = performance.now();
+      call(`${line}|`);
+      expect(performance.now() - started, line.slice(0, 10)).toBeLessThan(200);
+    }
+    expect(call(`plot(${'1 + '.repeat(500)}close, |)`)).toEqual(['plot', 1, null]);
+  });
 });
 
 describe('splitParams', () => {

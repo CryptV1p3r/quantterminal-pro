@@ -1,11 +1,9 @@
 /**
- * The OMS's multiplayer routes: who the caller is, rooms and their members, comment threads,
- * and the WebSocket addresses of shared documents and signaling. The bearer token comes from
- * React state; on a WebSocket it travels as the `token` query parameter (browsers cannot set
- * headers there), over the same origin the REST calls use.
+ * The OMS's multiplayer routes: who the caller is, rooms and their members, and comment threads.
+ * The sockets of shared documents and signaling are in `oms/socket.ts`.
  */
 
-import { omsBase, omsRequest, type OmsConnection } from '../screener/omsAlerts.ts';
+import { omsRequest, type OmsConnection } from '../screener/omsAlerts.ts';
 
 export type Role = 'view' | 'edit';
 
@@ -80,15 +78,3 @@ export const replyToThread = (conn: OmsConnection, roomId: string, threadId: str
   omsRequest<CommentMessage>(conn, 'POST', `/v1/rooms/${encodeURIComponent(roomId)}/comments/${encodeURIComponent(threadId)}/replies`, { text });
 export const resolveThread = (conn: OmsConnection, roomId: string, threadId: string, resolved: boolean) =>
   omsRequest<void>(conn, 'POST', `/v1/rooms/${encodeURIComponent(roomId)}/comments/${encodeURIComponent(threadId)}/resolve`, { resolved });
-
-/** `ws(s)://host/path` for the OMS at `conn.url`. */
-export function omsSocketBase(conn: OmsConnection, path: string): string {
-  const base = new URL(omsBase(conn.url));
-  base.protocol = base.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${base.toString().replace(/\/+$/, '')}${path}`;
-}
-
-/** The y-webrtc signaling address, token included. */
-export function signalingUrl(conn: OmsConnection): string {
-  return `${omsSocketBase(conn, '/v1/collab/signal')}?token=${encodeURIComponent(conn.token)}`;
-}

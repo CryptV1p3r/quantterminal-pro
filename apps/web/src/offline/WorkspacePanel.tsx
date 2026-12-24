@@ -14,6 +14,7 @@ import { button, card, input } from '../ui/panelStyles.ts';
 import { initialOfflineState, watchOffline, type OfflineState } from '../pwa.ts';
 import type { OfflineWorkspaceState } from './useOfflineWorkspace.ts';
 import type { PaperBracket } from './workspace.ts';
+import { workspaceName } from './workspaceKey.ts';
 
 interface WorkspacePanelProps {
   offline: OfflineWorkspaceState;
@@ -115,7 +116,7 @@ export function WorkspacePanel({ offline, collab, symbol, lastPrice, drawingCoun
             Network: {offline.online ? 'online' : 'offline'}
           </span>
           <span data-testid="workspace-sync" data-state={offline.sync} data-loaded={offline.loaded}>
-            Workspace{offline.workspace === null ? '' : ` (${offline.workspace.key})`}: {offline.loaded ? SYNC_TEXT[offline.sync] : 'opening…'}
+            Workspace{offline.workspace === null ? '' : ` (${workspaceName(offline.workspace.key)})`}: {offline.loaded ? SYNC_TEXT[offline.sync] : 'opening…'}
           </span>
           <span className="text-ink-muted">
             The workspace keeps {drawingCount} drawings and {alertCount} browser alerts, and queues the orders below.

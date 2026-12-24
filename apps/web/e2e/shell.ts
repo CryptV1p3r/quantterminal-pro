@@ -174,6 +174,16 @@ export async function signInOms(page: Page, url: string, token: string): Promise
   await expect(page.getByTestId('oms-panel')).toBeHidden();
 }
 
+/** Signs out from the same menu. */
+export async function signOutOms(page: Page): Promise<void> {
+  const menu = page.getByTestId('oms-menu');
+  await menu.click();
+  await page.getByTestId('oms-sign-out').click();
+  await expect(menu).not.toHaveAttribute('data-status', 'connected');
+  if (await page.getByTestId('oms-panel').isVisible()) await page.keyboard.press('Escape');
+  await expect(page.getByTestId('oms-panel')).toBeHidden();
+}
+
 /**
  * Answers the OMS's sign-in requests (`/v1/me`, `/health`) for specs that mock the OMS with
  * `page.route` instead of starting one.

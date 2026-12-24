@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { bubbleBox, clipLine, dashes, markSize, setText, snap, snapLine } from './canvas.ts';
+import { bubbleBox, clipLine, dashes, markSize, setText, snap, snapLine, writeText, type Ctx } from './canvas.ts';
 
 const none = { start: false, end: false };
 const both = { start: true, end: true };
@@ -62,6 +62,22 @@ describe('marks and labels', () => {
     expect(wrapped.height).toBeCloseTo(26);
     // A word that is wider than the room stays whole.
     expect(setText('impossible', type, 3).lines).toEqual(['impossible']);
+  });
+
+  it('are cut when they are longer than anyone reads', () => {
+    const type = { size: 10, mono: false, format: 0 };
+    expect(setText('x\n'.repeat(40_000), type).lines.length).toBeLessThanOrEqual(200);
+    expect(setText('word '.repeat(20_000), type, 30).lines.length).toBeLessThanOrEqual(200);
+    expect(setText('x'.repeat(100_000), type).lines.join('').length).toBeLessThanOrEqual(4_096);
+  });
+
+  it('write only the lines on the canvas', () => {
+    const written: string[] = [];
+    const ctx = { fillText: (line: string) => written.push(line) } as unknown as Ctx;
+    const block = setText(Array.from({ length: 100 }, (_, i) => `l${i}`).join('\n'), { size: 10, mono: false, format: 0 });
+    // Lines are 13 pixels high: the first ten are above the canvas, the canvas holds four more.
+    writeText(ctx, block, 0, -130, 100, 'left', 52);
+    expect(written).toEqual(['l10', 'l11', 'l12', 'l13']);
   });
 
   it('have dashes that grow with the line', () => {

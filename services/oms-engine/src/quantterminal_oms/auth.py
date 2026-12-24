@@ -7,8 +7,12 @@ configure the server itself. A server without a token also runs behind :class:`L
 
 from __future__ import annotations
 
+import asyncio
+import base64
+import binascii
 import hmac
 import ipaddress
+import json
 from collections.abc import Callable, Sequence
 from typing import Annotated
 from urllib.parse import urlsplit
@@ -22,6 +26,13 @@ from starlette.websockets import WebSocketClose
 from .identity import ADMIN, Identity, Principal
 
 Resolve = Callable[[str | None, str | None], Principal | None]
+
+SOCKET_PROTOCOL = "qt.v1"
+"""The WebSocket subprotocol a browser offers beside its token, and the one the server names."""
+BEARER_PROTOCOL = "qt.bearer."
+"""Prefix of the subprotocol that carries a token, base64url without padding."""
+FIRST_MESSAGE_S = 10.0
+"""How long a signaling connection without credentials may take to send them."""
 
 
 def loopback(host: str | None) -> bool:
@@ -111,16 +122,38 @@ Caller = Annotated[Principal, Depends(caller)]
 AdminOnly = [Depends(admin)]
 
 
-def socket_principal(socket: WebSocket) -> Principal | None:
-    """The caller of a WebSocket: browsers cannot set headers there, so the token may also
-    come as ``?token=``."""
+def _host(socket: WebSocket) -> str | None:
+    return socket.client.host if socket.client else None
+
+
+def _credentials(socket: WebSocket) -> str | None:
+    """The ``Authorization`` value a WebSocket request amounts to. Browsers cannot set headers
+    there, so the token may come as a subprotocol (:data:`BEARER_PROTOCOL`) instead. Programs may
+    also send ``?token=``; the web app does not, because servers and proxies log addresses."""
     header = socket.headers.get("authorization")
+    if header is not None:
+        return header
+    for offered in socket.scope.get("subprotocols") or []:
+        if offered.startswith(BEARER_PROTOCOL):
+            encoded = offered.removeprefix(BEARER_PROTOCOL)
+            try:
+                raw = base64.b64decode(encoded + "=" * (-len(encoded) % 4), "-_", validate=True)
+                return f"Bearer {raw.decode()}"
+            except (binascii.Error, UnicodeDecodeError):
+                return "Bearer ?"
     query = socket.query_params.get("token")
-    if header is None and query is not None:
-        header = f"Bearer {query}"
-    host = socket.client.host if socket.client else None
+    return None if query is None else f"Bearer {query}"
+
+
+async def _open(socket: WebSocket) -> None:
+    offered = socket.scope.get("subprotocols") or []
+    await socket.accept(subprotocol=SOCKET_PROTOCOL if SOCKET_PROTOCOL in offered else None)
+
+
+def socket_principal(socket: WebSocket) -> Principal | None:
+    """The caller of a WebSocket."""
     resolve: Resolve = socket.app.state.resolve
-    return resolve(header, host)
+    return resolve(_credentials(socket), _host(socket))
 
 
 async def accept(socket: WebSocket) -> Principal | None:
@@ -130,11 +163,44 @@ async def accept(socket: WebSocket) -> Principal | None:
     if socket_principal(socket) is None:
         await socket.close(code=4401)
         return None
-    await socket.accept()
+    await _open(socket)
     who = socket_principal(socket)
     if who is None:
         await socket.close(code=4401)
     return who
+
+
+async def accept_with_first_message(socket: WebSocket) -> tuple[Principal, str | None] | None:
+    """:func:`accept` for signaling, whose browser client (y-webrtc) opens a bare address: such a
+    connection names its caller in its first message, ``{"type": "auth", "token": ...}``, within
+    :data:`FIRST_MESSAGE_S`. Returns the caller and a first message that was something else, which
+    only a server without a token lets through."""
+    if _credentials(socket) is not None:
+        who = await accept(socket)
+        return None if who is None else (who, None)
+    await _open(socket)
+    text: str | None = None
+    try:
+        async with asyncio.timeout(FIRST_MESSAGE_S):
+            received = await socket.receive()
+        if received["type"] == "websocket.disconnect":
+            return None
+        text = received.get("text")
+    except TimeoutError:
+        pass
+    header: str | None = None
+    try:
+        message = json.loads(text or "")
+    except (ValueError, RecursionError):
+        message = None
+    if isinstance(message, dict) and message.get("type") == "auth":
+        header, text = f"Bearer {message.get('token')}", None
+    resolve: Resolve = socket.app.state.resolve
+    who = resolve(header, _host(socket))
+    if who is None:
+        await socket.close(code=4401)
+        return None
+    return who, text
 
 
 def own(who: Principal, account_id: str) -> None:

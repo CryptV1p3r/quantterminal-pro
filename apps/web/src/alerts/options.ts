@@ -82,11 +82,15 @@ function numbered(name: string, seen: Map<string, number>): string {
   return n === 1 ? name : `${name} ${n}`;
 }
 
-/** The lines and areas of `drawings`. With `bars`, a line says where it is now. */
+/**
+ * The lines and areas of `drawings`. With `bars`, a line says where it is now. Drawings of a chart
+ * room are left out: any co-editor can move or delete them, and so fire or silence the alert.
+ */
 export function drawingOptions(drawings: readonly Drawing[], log: boolean, bars: readonly NormalizedBar[] | null = null, format: (price: number) => string = String): { lines: DrawingOption[]; zones: DrawingOption[] } {
   const [lines, zones]: [DrawingOption[], DrawingOption[]] = [[], []];
   const names = new Map<string, number>();
   for (const drawing of drawings) {
+    if (drawing.room !== undefined) continue;
     const drawn = linesOfDrawing(drawing);
     if (drawn.length === 0) continue;
     const own = numbered(DRAWING_LABELS[drawing.kind], names);

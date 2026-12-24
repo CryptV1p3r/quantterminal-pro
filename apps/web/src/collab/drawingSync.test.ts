@@ -12,13 +12,19 @@ class Browser {
   readonly sync: DrawingSync;
   writable = true;
 
-  constructor(readonly room: string) {
+  skipped = 0;
+
+  constructor(
+    readonly room: string,
+    limit?: number,
+  ) {
     this.sync = new DrawingSync(this.doc.getMap('drawings'), {
       select: (d) => d.room === room,
       materialize: (s) => ({ id: s.id, kind: s.kind, anchors: s.anchors, instrument: s.chart, paneId: 'p0', room, ...(s.text === undefined ? {} : { text: s.text }) }),
       apply: (change) => this.dispatch({ type: 'merge-drawings', upsert: change.upsert, remove: change.remove }, false),
       writable: () => this.writable,
       keepPane: false,
+      ...(limit === undefined ? {} : { limit, onSkipped: (count) => (this.skipped = count) }),
     });
   }
 
@@ -124,7 +130,34 @@ describe('DrawingSync', () => {
     expect(viewer.ids()).toEqual(['mine', 'shared']);
   });
 
+  it('takes a limited number of drawings from a room, and the rest as room frees up', () => {
+    const map = new Y.Doc();
+    for (let i = 0; i < 5; i += 1) map.getMap('drawings').set(`t${i}`, shareOf(trend(`t${i}`), false));
+    const b = new Browser('r1', 3);
+    link(map, b.doc);
+    b.settle();
+    expect(b.ids()).toHaveLength(3);
+    expect(b.skipped).toBe(2);
+    // The skipped ones stay in the document: they are not deleted for the others.
+    expect(map.getMap('drawings').size).toBe(5);
+    // A drawing that is shown can still change.
+    const shown = b.ids()[0] ?? '';
+    map.getMap('drawings').set(shown, shareOf(trend(shown, 7), false));
+    expect(b.state.drawings.find((d) => d.id === shown)?.anchors[0]?.price).toBe(7);
+    map.getMap('drawings').delete(shown);
+    b.settle();
+    expect(b.ids()).toHaveLength(3);
+    expect(b.skipped).toBe(1);
+    // The user's own deletion frees a place too.
+    b.dispatch({ type: 'delete-drawing', id: b.ids()[0] ?? '' });
+    b.settle();
+    expect(b.ids()).toHaveLength(3);
+    expect(b.skipped).toBe(0);
+    expect(map.getMap('drawings').size).toBe(3);
+  });
+
   it('refuses stored values that are not drawings', () => {
+    expect(parseShared('x', { id: 'x', kind: 'trendline', chart: 'A'.repeat(1_000), anchors: trend('x').anchors })).toBeNull();
     expect(parseShared('x', { id: 'x', kind: 'trendline', chart: 'A@b', anchors: [{ time: 1, price: Number.NaN }] })).toBeNull();
     expect(parseShared('x', { id: 'y', kind: 'trendline', chart: 'A@b', anchors: [{ time: 1, price: 2 }] })).toBeNull();
     expect(parseShared('x', { id: 'x', kind: 'circle', chart: 'A@b', anchors: [{ time: 1, price: 2 }] })).toBeNull();

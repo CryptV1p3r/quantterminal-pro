@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 
 import { SCREENSHOT_DIR } from './fixtures.ts';
-import { signInOms } from './shell.ts';
+import { signInOms, signOutOms } from './shell.ts';
 
 const ROOT = join(import.meta.dirname, '..', '..', '..');
 const ORIGIN = 'http://127.0.0.1:4173';
@@ -180,4 +180,20 @@ test('compiles an English rule to a tree and arms an Alert → Bracket order on 
   await expect(page.getByTestId('smart-alert')).toHaveAttribute('data-armed', 'true');
   await page.getByTestId('alerts-panel').evaluate((el) => el.scrollTo(0, 0));
   await page.screenshot({ path: `${SCREENSHOT_DIR}/alert-to-bracket.png` });
+
+  // A chart that changes under the form does not take the alert along: the user has to say so.
+  await page.getByTestId('alert-rule').fill('alert me if close crosses above 70000');
+  await expect(page.getByTestId('alert-create')).toBeEnabled();
+  const other = reclaimBars().map((bar) => ({ ...bar, symbol: 'ETHUSDT' }));
+  await page.getByTestId('file-input').setInputFiles({ name: 'eth.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(other)) });
+  await expect(page.getByTestId('alert-moved')).toContainText('This alert is for BTCUSDT@binance 1h');
+  await expect(page.getByTestId('alert-create')).toBeDisabled();
+  await page.getByTestId('alert-take-chart').click();
+  await expect(page.getByTestId('alert-moved')).toHaveCount(0);
+  await expect(page.getByTestId('alert-create')).toBeEnabled();
+
+  // Signed out, nothing of the account stays on the page.
+  await signOutOms(page);
+  await expect(page.getByTestId('smart-alert')).toHaveCount(0);
+  await expect(page.getByTestId('smart-alert-event')).toHaveCount(0);
 });

@@ -4,7 +4,7 @@ written by the server, and WebRTC signaling for y-webrtc and voice huddles.
 **Documents.** Every shared document is a Yjs CRDT that the OMS keeps in memory with
 :mod:`pycrdt` (the Rust ``yrs`` port of Yjs) and persists as an update log in its SQLite
 database. Browsers connect with ``WebsocketProvider(url + "/v1/collab", name, doc,
-{params: {token}})``. Three kinds of documents exist:
+{protocols})``, the token among the protocols. Three kinds of documents exist:
 
 * ``room:<id>``: a chart room (symbol, timeframe, shared drawings). Members with the ``edit``
   role write to it; updates from ``view`` members are dropped, so a viewer can follow every
@@ -12,7 +12,9 @@ database. Browsers connect with ``WebsocketProvider(url + "/v1/collab", name, do
 * ``room:<id>:comments``: the room's comment threads, anchored to an exact ``(price, ts)``
   point. Every client reads it and no client writes it: threads and replies go through the
   REST routes, which stamp the author from the caller's token, so a comment can never be
-  attributed to someone else.
+  attributed to someone else. Its ``access`` map says when a member's access last changed: a
+  WebRTC link between two browsers is out of the server's reach, so the browsers that stay
+  read it and end their links with whoever left.
 * ``workspace:<user>``: a user's own offline queue (paper orders and alerts made while the
   browser was offline), reconciled by :mod:`quantterminal_oms.workspace`.
 
@@ -22,10 +24,11 @@ identity and role and lets a connection speak only for the awareness client ids 
 so nobody can appear under another name.
 
 **Signaling.** ``/v1/collab/signal`` speaks the y-webrtc signaling protocol (``subscribe``,
-``unsubscribe``, ``publish``, ``ping``). Only ``edit`` members may join a room's y-webrtc
-topic ``room:<id>`` (a WebRTC peer can write to the document directly, bypassing the role
-check), while every member may join the voice huddle topic ``huddle:<id>``; the server stamps
-each huddle message with its sender. Audio itself flows peer to peer.
+``unsubscribe``, ``publish``, ``ping``), after an ``auth`` message with the token. Only
+``edit`` members may join a room's y-webrtc topic ``room:<id>`` (a WebRTC peer can write to the
+document directly, bypassing the role check), while every member may join the voice huddle topic
+``huddle:<id>``; the server stamps each huddle message with its sender. Audio itself flows peer
+to peer.
 """
 
 from __future__ import annotations
@@ -44,7 +47,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import WebSocket
-from pycrdt import Array, Doc, Map
+from pycrdt import Array, Doc, Map, merge_updates
 from pydantic import BaseModel, ConfigDict
 
 from .identity import ADMIN_ID, Identity, Principal, UnknownUserError
@@ -64,6 +67,8 @@ MAX_SIGNAL_BYTES = 256 << 10
 COMPACT_AFTER = 200
 MAX_COMMENT_CHARS = 2_000
 MAX_ROOM_NAME = 80
+MAX_ROOM_DRAWINGS = 2_000
+"""Every member's browser draws all of a room's drawings (the web app stops at the same number)."""
 
 _ROOM_ID = re.compile(r"^[a-z0-9]{16}$")
 _DOC = re.compile(r"^(room):([a-z0-9]{16})(:comments)?$|^(workspace):([A-Za-z0-9_]{1,40})$")
@@ -396,6 +401,7 @@ class Collab:
                 (room_id, user_id, role, self.clock()),
             )
         self._reassess(f"room:{room_id}")
+        self._announce(room_id, user_id, ended=False)
         return self.room(principal, room_id)
 
     def remove_member(self, principal: Principal, room_id: str, user_id: str) -> Room:
@@ -410,7 +416,27 @@ class Collab:
                 "DELETE FROM room_members WHERE room_id = ? AND user_id = ?", (room_id, user_id)
             )
         self._reassess(f"room:{room_id}")
+        self._announce(room_id, user_id, ended=True)
         return self.room(principal, room_id)
+
+    def _announce(self, room_id: str, user_id: str, *, ended: bool) -> None:
+        """Tells the browsers in a room that a member's access changed. ``ended`` says that every
+        connection of that member was closed; ``change`` makes each announcement a new value."""
+        with self._lock:
+            row = self._con.execute(
+                "SELECT role FROM room_members WHERE room_id = ? AND user_id = ?",
+                (room_id, user_id),
+            ).fetchone()
+        entry = {
+            "role": None if row is None else row[0],
+            "ended": ended,
+            "change": secrets.token_hex(4),
+        }
+
+        def change(doc: Doc[Any]) -> None:
+            doc.get("access", type=Map)[user_id] = entry
+
+        self.write(f"room:{room_id}:comments", change)
 
     def _reassess(self, prefix: str) -> None:
         """Applies a membership change to open connections: a demoted editor becomes read-only
@@ -443,6 +469,12 @@ class Collab:
                 for peers in self._topics.values():
                     peers.discard(signal_peer)
                 signal_peer.stop()
+        with self._lock:
+            member_of = self._con.execute(
+                "SELECT room_id FROM room_members WHERE user_id = ?", (user_id,)
+            ).fetchall()
+        for (room_id,) in member_of:
+            self._announce(room_id, user_id, ended=True)
 
     # -- access ------------------------------------------------------------------------------------
 
@@ -553,13 +585,31 @@ class Collab:
         # deletions: they add nothing to a state vector, so a drawing someone deleted would stay
         # on everyone else's chart and come back on the next load.
         changes: list[bytes] = []
+        added: list[str] = []
+        drawings = live.doc.get("drawings", type=Map)
         subscription = live.doc.observe(lambda event: changes.append(event.update))
+        watch = drawings.observe(
+            lambda event: added.extend(k for k, c in event.keys.items() if c["action"] == "add")
+        )
         try:
             live.doc.apply_update(update)
         except Exception as error:  # yrs reports malformed updates with several error types
             raise CollabError(f"malformed update: {error}") from None
+        else:
+            surplus = len(drawings) - MAX_ROOM_DRAWINGS
+            if surplus > 0 and added and live.name.startswith("room:"):
+                # An update cannot be refused in part, so what is over the limit is deleted
+                # again: the others get both at once, and the sender gets the deletion.
+                taken = len(changes)
+                with live.doc.transaction():
+                    for key in added[-surplus:]:
+                        del drawings[key]
+                for deletion in changes[taken:]:
+                    peer.send(sync_message(SYNC_UPDATE, deletion))
+                changes = [merge_updates(*changes)]
         finally:
             live.doc.unobserve(subscription)
+            drawings.unobserve(watch)
         for change in changes:
             self._commit(live, change, peer)
 
@@ -799,8 +849,11 @@ class Collab:
             return role is not None
         return False
 
-    async def signal(self, socket: WebSocket, principal: Principal) -> None:
-        """Runs one y-webrtc signaling connection (the socket is accepted)."""
+    async def signal(
+        self, socket: WebSocket, principal: Principal, first: str | None = None
+    ) -> None:
+        """Runs one y-webrtc signaling connection (the socket is accepted, and ``first`` is a
+        message already read from it)."""
         peer = _SignalPeer(principal=principal, socket=socket)
         self._signal_peers.add(peer)
         subscribed: set[str] = set()
@@ -814,10 +867,13 @@ class Collab:
         sender = asyncio.create_task(pump())
         try:
             while True:
-                received = await socket.receive()
-                if peer.closed or received["type"] == "websocket.disconnect":
-                    break
-                text = received.get("text")
+                text = first
+                first = None
+                if text is None:
+                    received = await socket.receive()
+                    if peer.closed or received["type"] == "websocket.disconnect":
+                        break
+                    text = received.get("text")
                 if text is None or len(text) > MAX_SIGNAL_BYTES:
                     continue
                 try:

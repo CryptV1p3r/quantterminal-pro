@@ -6,19 +6,21 @@
  * * `room:<id>` holds `meta` (the room's instrument and timeframe) and `drawings` (a flat map
  *   keyed by drawing id, see {@link DrawingSync}). The server drops updates from viewers.
  * * `room:<id>:comments` is written by the server only (threads go through REST so their author
- *   is the caller's token, never a claim); the browser just follows it.
+ *   is the caller's token, never a claim); the browser just follows it. Its `access` map says who
+ *   lost the room, which ends the direct links of this browser ({@link DirectLinks}).
  * * Presence rides on the WebSocket's awareness channel, where the server stamps each state
  *   with the sender's identity and role. WebRTC peers get an awareness instance of their own
  *   that is never displayed, so nobody can appear under another name through a direct link.
  */
 
-import { Awareness } from 'y-protocols/awareness';
-import { WebrtcProvider } from 'y-webrtc';
 import { WebsocketProvider } from 'y-websocket';
 import * as Y from 'yjs';
 
+import { omsSocketBase, socketProtocols } from '../oms/socket.ts';
 import type { OmsConnection } from '../screener/omsAlerts.ts';
-import { omsSocketBase, signalingUrl, type CommentThread, type Me, type Role, type Room } from './api.ts';
+import { watchAccess, type AccessChange } from './access.ts';
+import type { CommentThread, Me, Role, Room } from './api.ts';
+import { DirectLinks } from './direct.ts';
 
 /** Where a user's pointer is on a chart. */
 export interface Cursor {
@@ -86,8 +88,10 @@ export class RoomSession {
   private readonly commentsDoc = new Y.Doc();
   private readonly socket: WebsocketProvider;
   private readonly commentSocket: WebsocketProvider;
-  private readonly webrtc: WebrtcProvider | null;
+  private readonly direct: DirectLinks | null;
+  private readonly access: ReturnType<typeof watchAccess>;
   private readonly listeners = new Set<() => void>();
+  private readonly accessListeners = new Set<(change: AccessChange) => void>();
   private status: RoomStatus = { socket: 'connecting', synced: false, directPeers: 0 };
   private presence: Presence[] = [];
   private threadList: CommentThread[] = [];
@@ -99,26 +103,25 @@ export class RoomSession {
     this.drawings = this.doc.getMap('drawings');
     this.meta = this.doc.getMap('meta');
     const base = omsSocketBase(conn, '/v1/collab');
-    const params = { token: conn.token };
+    const protocols = socketProtocols(conn);
     // No BroadcastChannel: another tab of this origin is not a member of the room.
-    this.socket = new WebsocketProvider(base, room.doc, this.doc, { params, disableBc: true });
+    this.socket = new WebsocketProvider(base, room.doc, this.doc, { protocols, disableBc: true });
     this.socket.awareness.setLocalState({ cursor: null, color: colorOf(me.user_id) });
-    this.commentSocket = new WebsocketProvider(base, room.comments_doc, this.commentsDoc, { params, disableBc: true });
+    this.commentSocket = new WebsocketProvider(base, room.comments_doc, this.commentsDoc, { protocols, disableBc: true });
     this.commentSocket.awareness.setLocalState(null);
     // Only co-editors may link directly: a WebRTC peer writes to the document past the server's role check.
-    this.webrtc =
-      room.role === 'edit'
-        ? new WebrtcProvider(room.doc, this.doc, {
-            signaling: [signalingUrl(conn)],
-            awareness: new Awareness(this.doc),
-            peerOpts: { config: { iceServers: options.iceServers ?? [] } },
-          })
-        : null;
+    this.direct = room.role === 'edit' ? new DirectLinks(conn, room.doc, this.doc, (directPeers) => this.update({ directPeers }), options.iceServers) : null;
+    this.access = watchAccess(this.commentsDoc.getMap('access'), (changes) => this.accessChanged(changes));
+    // Direct links wait until this browser can hear who loses the room.
+    this.commentSocket.once('sync', () => {
+      if (this.destroyed) return;
+      this.access.start();
+      this.direct?.open();
+    });
 
     this.socket.on('status', ({ status }) => this.update({ socket: status }));
     this.socket.on('sync', (synced) => this.update({ synced }));
     this.socket.awareness.on('change', () => this.refreshPresence());
-    this.webrtc?.on('peers', ({ webrtcPeers }) => this.update({ directPeers: webrtcPeers.length }));
     const threads = this.commentsDoc.getMap('threads');
     threads.observeDeep(() => {
       this.threadList = threadsOf(threads);
@@ -136,6 +139,24 @@ export class RoomSession {
     return () => {
       this.listeners.delete(listener);
     };
+  }
+
+  /** Hears whose access to the room changed (this user's own too). */
+  onAccess(listener: (change: AccessChange) => void): () => void {
+    this.accessListeners.add(listener);
+    return () => {
+      this.accessListeners.delete(listener);
+    };
+  }
+
+  private accessChanged(changes: readonly AccessChange[]): void {
+    if (this.destroyed) return;
+    // The links do not say whose they are: all of them end, and those who may still signal find each other again.
+    if (changes.some((c) => c.ended || c.role !== 'edit')) {
+      if (changes.some((c) => c.userId === this.me.user_id && c.role !== 'edit')) this.direct?.close();
+      else this.direct?.open();
+    }
+    for (const change of changes) for (const listener of this.accessListeners) listener(change);
   }
 
   private emit(): void {
@@ -216,8 +237,10 @@ export class RoomSession {
     if (this.destroyed) return;
     this.destroyed = true;
     this.listeners.clear();
+    this.accessListeners.clear();
+    this.access.stop();
     this.socket.awareness.setLocalState(null);
-    this.webrtc?.destroy();
+    this.direct?.close();
     this.socket.destroy();
     this.commentSocket.destroy();
     this.doc.destroy();

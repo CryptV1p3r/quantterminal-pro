@@ -2,7 +2,7 @@ import { type Browser, expect, type Page, test } from '@playwright/test';
 
 import { SCREENSHOT_DIR } from './fixtures.ts';
 import { type Oms, type OmsUser, startOms } from './oms.ts';
-import { signInOms } from './shell.ts';
+import { signInOms, signOutOms } from './shell.ts';
 
 /**
  * The accountability feed on a real OMS: a call is published from a live paper bracket, the
@@ -155,6 +155,16 @@ test('publishes calls linked to paper brackets, screens hype, resolves them and 
   }
   await a.getByTestId('social-tab-feed').click();
   await a.screenshot({ path: `${SCREENSHOT_DIR}/social-ledger.png` });
+
+  // The next person at this browser sees nothing of Alice's: not her calls, not her draft.
+  await a.getByTestId('social-tab-publish').click();
+  await a.getByTestId('social-text').fill('A draft of mine');
+  await signOutOms(a);
+  await expect(a.getByTestId('social-signal')).toHaveCount(0);
+  await signInOms(a, oms.url, bob.token);
+  await expect(a.getByTestId('social-me')).toContainText('bob');
+  await expect(a.getByTestId('social-text')).toHaveValue('');
+  await expect(a.getByTestId('social-bracket').locator('option[value="pump-1"]')).toHaveCount(0);
   await a.context().close();
   await b.context().close();
 });

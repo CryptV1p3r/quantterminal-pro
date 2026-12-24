@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import os
+import socket
+import sys
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 import uvicorn
+import websockets
 
 from quantterminal_oms.api import create_app
 from quantterminal_oms.server import (
@@ -252,6 +255,51 @@ async def test_serves_the_api_for_a_configured_venue(tmp_path: Path) -> None:
     finally:
         uv.should_exit = True
         await task
+
+
+@pytest.mark.anyio
+async def test_a_token_in_an_address_does_not_reach_the_log(tmp_path: Path) -> None:
+    token = "example-0123456789-token"
+    config = tmp_path / "oms.toml"
+    config.write_text(
+        f"""
+[server]
+database = "{tmp_path / "oms.sqlite"}"
+token_env = "QT_TEST_TOKEN"
+
+[venues.paper]
+kind = "paper"
+instruments = {{ "BTC-USDT" = {{ tick_size = 0.1, lot_size = 0.001 }} }}
+"""
+    )
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    log = tmp_path / "oms.log"
+    with log.open("wb") as out:
+        server = await asyncio.create_subprocess_exec(
+            *(sys.executable, "-m", "quantterminal_oms.server"),
+            *("--config", str(config), "--port", str(port)),
+            env={**os.environ, "QT_TEST_TOKEN": token},
+            stdout=out,
+            stderr=out,
+        )
+        try:
+            url = f"ws://127.0.0.1:{port}/v1/stream?token={token}"
+            async with asyncio.timeout(30):
+                while True:
+                    try:
+                        async with websockets.connect(url, proxy=None) as stream:
+                            await stream.ping()
+                        break
+                    except OSError:
+                        await asyncio.sleep(0.1)
+        finally:
+            server.terminate()
+            await server.wait()
+    text = log.read_text()
+    assert "/v1/stream?token=[redacted]" in text
+    assert token not in text
 
 
 def test_the_example_configuration_matches_the_documented_one() -> None:

@@ -31,6 +31,9 @@ export interface AlertHit {
   text: string;
 }
 
+/** Texts of one script that are told for one bar: past them it is not listened to until the next. */
+export const MOST_SAID = 100;
+
 export interface AlertRound {
   run: ScriptRun;
   /** The bars it ran on, oldest first. */
@@ -60,14 +63,14 @@ export function lookAt(name: string, moment: AlertMoment, round: AlertRound, bef
     name === ALERT_CALLS
       ? run.messages.filter((m) => m.level === 'alert' && m.bar === i).map((m) => m.text)
       : run.alerts.filter((a) => a.title === name && a.bars.includes(i)).map((a) => a.message);
-  if (before === null) return { look: { time: at.ts_open, said: textsOf(newest) }, hits: [] };
+  if (before === null) return { look: { time: at.ts_open, said: textsOf(newest).slice(0, MOST_SAID) }, hits: [] };
   for (let i = newest; i >= 0; i--) {
     const bar = bars[i];
     if (bar === undefined || bar.ts_open < before.time) break;
     const texts = textsOf(i);
     const said = bar.ts_open === before.time ? before.said : [];
     // A condition has one text a bar, whatever its placeholders make of it.
-    const fresh = name === ALERT_CALLS ? texts.filter((t) => !said.includes(t)) : said.length > 0 ? [] : texts;
+    const fresh = name === ALERT_CALLS ? texts.filter((t) => !said.includes(t)).slice(0, Math.max(0, MOST_SAID - said.length)) : said.length > 0 ? [] : texts;
     if (fresh.length > 0) {
       const look = i === newest ? { time: at.ts_open, said: [...said, ...fresh] } : { time: at.ts_open, said: [] };
       return { look, hits: fresh.map((text) => ({ bar, at: i, text })) };
@@ -76,10 +79,14 @@ export function lookAt(name: string, moment: AlertMoment, round: AlertRound, bef
   return { look: { time: at.ts_open, said: at.ts_open === before.time ? before.said : [] }, hits: [] };
 }
 
+/** Characters of a message, before and after its placeholders are filled in. */
+const LONGEST_TEMPLATE = 4_096;
+const LONGEST_MESSAGE = 1_000;
+
 /** The text of an alert with its placeholders filled in; the condition's name when it has none. */
 export function alertMessage(name: string, hit: AlertHit, run: ScriptRun): string {
   const { bar, at } = hit;
-  if (name === ALERT_CALLS) return hit.text;
+  if (name === ALERT_CALLS) return hit.text.slice(0, LONGEST_MESSAGE);
   const iso = (ms: number) => new Date(ms).toISOString().replace('.000Z', 'Z');
   const plain: Record<string, string> = {
     open: String(bar.open),
@@ -97,13 +104,47 @@ export function alertMessage(name: string, hit: AlertHit, run: ScriptRun): strin
     const value = plot?.numbers[0]?.[at];
     return value === undefined || Number.isNaN(value) ? 'na' : String(Number(value.toPrecision(12)));
   };
-  const text = hit.text.replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (whole, key: string) => {
-    if (key in plain) return plain[key] ?? whole;
+  const text = hit.text.slice(0, LONGEST_TEMPLATE).replace(/\{\{([^{}]{1,200})\}\}/g, (whole, inside: string) => {
+    const key = inside.trim();
+    if (Object.hasOwn(plain, key)) return plain[key] ?? whole;
     const numbered = /^plot_(\d+)$/.exec(key);
     if (numbered !== null) return valueOf(run.plots[Number(numbered[1])]);
     const named = /^plot\(["'](.*)["']\)$/.exec(key);
     if (named !== null) return valueOf(run.plots.find((p) => p.title === named[1]));
     return whole;
   });
-  return text.trim() === '' ? name : text;
+  return text.trim() === '' ? name : text.slice(0, LONGEST_MESSAGE);
+}
+
+/** Texts of one script in one notice; the others are counted. */
+export const MOST_AT_ONCE = 3;
+/** Time between two notices of one script: what rings sooner is told with the next. */
+export const QUIET_MS = 5_000;
+
+/** What one script on one chart has to say. Scripts are other people's, and one that rings without an end must not bury the page or the rest of the alerts. */
+export class ScriptRings {
+  private last = Number.NEGATIVE_INFINITY;
+  private waiting: string[] = [];
+  private left = 0;
+
+  add(texts: readonly string[]): void {
+    const taken = texts.slice(0, MOST_AT_ONCE - this.waiting.length);
+    this.waiting.push(...taken);
+    this.left += texts.length - taken.length;
+  }
+
+  /** What is to be told now, if anything: the texts, and how many more there were. */
+  due(now: number): { texts: string[]; left: number } | null {
+    if (this.waiting.length === 0 || now - this.last < QUIET_MS) return null;
+    const out = { texts: this.waiting, left: this.left };
+    this.last = now;
+    this.waiting = [];
+    this.left = 0;
+    return out;
+  }
+
+  /** Milliseconds until something is to be told, `null` when nothing waits. */
+  wait(now: number): number | null {
+    return this.waiting.length === 0 ? null : Math.max(0, QUIET_MS - (now - this.last));
+  }
 }

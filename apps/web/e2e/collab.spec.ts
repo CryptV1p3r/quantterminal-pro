@@ -194,6 +194,23 @@ test('shares a chart room: cursors, co-drawing with roles, pinned comments and a
 
   await a.getByTestId('huddle-leave').click();
   await expect(b.getByTestId('huddle-peer')).toHaveCount(0, { timeout: 20_000 });
+
+  // Alice removes Bob: the links between the two browsers end, not only those to the server.
+  await a.getByTestId('huddle-join').click();
+  for (const page of [a, b]) {
+    await expect(page.getByTestId('huddle-peer')).toHaveAttribute('data-connection', 'connected', { timeout: 30_000 });
+    await expect(page.getByTestId('collab-status')).toHaveAttribute('data-direct', '1', { timeout: 30_000 });
+  }
+  await a.locator(`[data-testid="collab-member"][data-user="${bob.id}"]`).getByRole('button', { name: 'Remove' }).click();
+  await expect(a.getByTestId('huddle-peer')).toHaveCount(0, { timeout: 20_000 });
+  await expect(a.getByTestId('collab-status')).toHaveAttribute('data-direct', '0', { timeout: 20_000 });
+  await expect(b.getByTestId('huddle-peer')).toHaveCount(0, { timeout: 20_000 });
+  // What Alice draws from here on stays with her.
+  await pickTool(a, 'trendline');
+  await drag(a, [0.2, 0.8], [0.4, 0.6]);
+  await expect(pane(a)).toHaveAttribute('data-drawings', '3');
+  await b.waitForTimeout(1_000);
+  await expect(pane(b)).not.toHaveAttribute('data-drawings', '3');
   await a.context().close();
   await b.context().close();
 });

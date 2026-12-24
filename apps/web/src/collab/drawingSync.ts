@@ -48,10 +48,18 @@ export interface DrawingSyncOptions {
   writable: () => boolean;
   /** Whether stored drawings keep their pane (workspace) or not (room). */
   keepPane: boolean;
+  /** The most drawings to take from a document that others write. */
+  limit?: number;
+  /** Hears how many are left out. */
+  onSkipped?: (count: number) => void;
 }
+
+/** Drawings a page takes from a chart room. The OMS keeps to the same number (`MAX_ROOM_DRAWINGS`). */
+export const MAX_ROOM_DRAWINGS = 2_000;
 
 const KINDS = new Set<string>(DRAWING_KINDS);
 const MAX_TEXT = 500;
+const MAX_CHART = 200;
 
 const finite = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
 
@@ -59,7 +67,7 @@ const finite = (x: unknown): x is number => typeof x === 'number' && Number.isFi
 export function parseShared(id: string, value: unknown): SharedDrawing | null {
   if (typeof value !== 'object' || value === null) return null;
   const v = value as Record<string, unknown>;
-  if (v.id !== id || typeof v.kind !== 'string' || !KINDS.has(v.kind) || typeof v.chart !== 'string' || v.chart === '') return null;
+  if (v.id !== id || typeof v.kind !== 'string' || !KINDS.has(v.kind) || typeof v.chart !== 'string' || v.chart === '' || v.chart.length > MAX_CHART) return null;
   const [fewest, most] = anchorBounds(v.kind as DrawingKind);
   if (!Array.isArray(v.anchors) || v.anchors.length < fewest || v.anchors.length > most) return null;
   const anchors: Anchor[] = [];
@@ -114,6 +122,9 @@ export class MapSync<T extends { id: string }, S> {
   private last = new Map<string, string>();
   private readonly observer: (event: Y.YMapEvent<unknown>, transaction: Y.Transaction) => void;
   private readonly origin = {};
+  /** With a limit: the records shown here, and those left out for now. */
+  private readonly taken = new Set<string>();
+  private readonly skipped = new Set<string>();
 
   constructor(
     map: Y.Map<unknown>,
@@ -124,6 +135,8 @@ export class MapSync<T extends { id: string }, S> {
       materialize: (stored: S) => T;
       apply: (change: { upsert: T[]; remove: string[] }) => void;
       writable: () => boolean;
+      limit?: number | undefined;
+      onSkipped?: ((count: number) => void) | undefined;
     },
   ) {
     this.map = map;
@@ -141,11 +154,26 @@ export class MapSync<T extends { id: string }, S> {
 
   private applyKeys(keys: readonly string[]): void {
     const change: { upsert: T[]; remove: string[] } = { upsert: [], remove: [] };
-    for (const id of keys) {
+    const { limit = Infinity } = this.codec;
+    const before = this.skipped.size;
+    const take = (id: string) => {
+      if (!this.taken.has(id) && this.taken.size >= limit && this.map.has(id)) return void this.skipped.add(id);
       const stored = this.map.has(id) ? this.codec.parse(id, this.map.get(id)) : null;
-      if (stored === null) change.remove.push(id);
-      else change.upsert.push(this.codec.materialize(stored));
+      this.skipped.delete(id);
+      if (stored === null) {
+        this.taken.delete(id);
+        change.remove.push(id);
+      } else {
+        this.taken.add(id);
+        change.upsert.push(this.codec.materialize(stored));
+      }
+    };
+    for (const id of keys) take(id);
+    for (const id of [...this.skipped]) {
+      if (this.taken.size >= limit) break;
+      take(id);
     }
+    if (this.skipped.size !== before) this.codec.onSkipped?.(this.skipped.size);
     if (change.upsert.length > 0 || change.remove.length > 0) this.codec.apply(change);
   }
 
@@ -164,7 +192,14 @@ export class MapSync<T extends { id: string }, S> {
     const current = new Map([...stored].map(([id, s]) => [id, JSON.stringify(s)]));
     const previous = this.last;
     this.last = current;
-    if (!this.codec.writable()) return;
+    for (const id of current.keys()) this.taken.add(id);
+    let freed = false;
+    for (const id of previous.keys()) if (!current.has(id)) freed = this.taken.delete(id) || freed;
+    if (this.codec.writable()) this.write(stored, current, previous);
+    if (freed && this.skipped.size > 0) this.applyKeys([]);
+  }
+
+  private write(stored: ReadonlyMap<string, S>, current: ReadonlyMap<string, string>, previous: ReadonlyMap<string, string>): void {
     const write = () => {
       for (const [id, key] of current) {
         if (previous.get(id) === key) continue;
@@ -194,6 +229,8 @@ export class DrawingSync extends MapSync<Drawing, SharedDrawing> {
       materialize: options.materialize,
       apply: options.apply,
       writable: options.writable,
+      limit: options.limit,
+      onSkipped: options.onSkipped,
     });
   }
 }

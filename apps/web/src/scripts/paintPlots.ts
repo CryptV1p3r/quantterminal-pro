@@ -345,19 +345,19 @@ function paintShapes(plot: ShapePlot, count: number, f: Frame, stacks: Stacks): 
       }
       if (text === null) continue;
       ctx.fillStyle = ink === 0 ? PALETTE.ink : css(ink);
-      writeText(ctx, text, box.x, box.y + 2, box.width, 'center');
+      writeText(ctx, text, box.x, box.y + 2, box.width, 'center', f.height);
       continue;
     }
     const markTop = textFirst && text !== null ? top + text.height : top;
     if (seen(color)) {
       ctx.fillStyle = css(color);
       if (char === null) paintMark(ctx, plot.shape, x, markTop + size / 2, size);
-      else writeText(ctx, char, x - char.width / 2, markTop, char.width, 'center');
+      else writeText(ctx, char, x - char.width / 2, markTop, char.width, 'center', f.height);
     }
     const tint = ink === 0 ? color : ink;
     if (text === null || !seen(tint)) continue;
     ctx.fillStyle = css(tint);
-    writeText(ctx, text, x - text.width / 2, textFirst ? top : markTop + markHeight, text.width, 'center');
+    writeText(ctx, text, x - text.width / 2, textFirst ? top : markTop + markHeight, text.width, 'center', f.height);
   }
 }
 

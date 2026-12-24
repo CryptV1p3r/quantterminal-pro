@@ -37,6 +37,7 @@ import {
 } from '@quantterminal/sdk/certificates';
 
 import { toBarArrays } from '../indicators/series.ts';
+import { checkPayload, readCurves, readPipeline, readReport, type PipelineFile } from './runFiles.ts';
 
 export const SNAPSHOT_FILE = 'snapshot.parquet';
 
@@ -53,7 +54,7 @@ export interface RunView {
   request: string;
   plan: AgentPlan;
   steps: StepRecord[];
-  data: DataSummary;
+  data: Pick<DataSummary, 'symbol' | 'venue' | 'timeframe' | 'snapshot_sha256' | 'bars' | 'first_ts' | 'last_ts'>;
   detection: Detection;
   strategy: {
     name: string;
@@ -70,6 +71,8 @@ export interface RunView {
   certificate: SignedCertificate | null;
   /** The certificate checked against the files (`null`: no certificate, a backtest-only run). */
   verification: { ok: true; result: RunVerification } | { ok: false; error: string } | null;
+  /** Whose key signed a certificate that holds: this browser's, or one it does not know. `null` when nothing vouches for the run. */
+  signer: 'own' | 'other' | null;
   files: RunFile[];
 }
 
@@ -122,18 +125,6 @@ export function equityCsv(ts: readonly number[], equity: readonly number[], draw
   const lines = ['ts_open,ts_open_ms,equity,drawdown'];
   ts.forEach((t, i) => lines.push(`${new Date(t).toISOString()},${t},${equity[i] ?? ''},${drawdown[i] ?? ''}`));
   return `${lines.join('\n')}\n`;
-}
-
-function parseEquityCsv(text: string): RunView['curves'] {
-  const curves: RunView['curves'] = { ts: [], equity: [], drawdown: [] };
-  for (const line of text.split('\n').slice(1)) {
-    if (line === '') continue;
-    const [, ms, eq, dd] = line.split(',');
-    curves.ts.push(Number(ms));
-    curves.equity.push(Number(eq));
-    curves.drawdown.push(Number(dd));
-  }
-  return curves;
 }
 
 const strategyHash = (spec: string): string => strategyInfo(spec).strategy_hash;
@@ -247,12 +238,14 @@ async function assemble(
     report,
     certificate,
     verification: null,
+    signer: null,
     files,
   };
-  return { ...view, verification: await verifyView(view) };
+  const verification = await verifyView(view);
+  return { ...view, verification, signer: verification?.ok === true ? 'own' : null };
 }
 
-async function verifyView(view: RunView): Promise<RunView['verification']> {
+async function verifyView(view: Pick<RunView, 'certificate' | 'files'>): Promise<RunView['verification']> {
   if (view.certificate === null) return null;
   const file = (name: string) => view.files.find((f) => f.name === name);
   const snapshot = file(SNAPSHOT_FILE);
@@ -271,6 +264,7 @@ async function verifyView(view: RunView): Promise<RunView['verification']> {
       },
       { strategyHash },
     );
+    checkPayload(result.payload);
     return { ok: true, result };
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) };
@@ -285,11 +279,38 @@ const TYPES: Record<string, string> = {
   '.svg': 'image/svg+xml',
 };
 
+/** Drawdown from the running peak, a fraction `<= 0`. */
+function drawdownOf(equity: readonly number[]): number[] {
+  let peak = Number.NEGATIVE_INFINITY;
+  return equity.map((e) => {
+    peak = Math.max(peak, e);
+    return peak > 0 ? e / peak - 1 : 0;
+  });
+}
+
+/** Where `pipeline.json` and `equity.csv`, which no certificate covers, contradict the files that one does. */
+function contradiction(pipeline: PipelineFile, curves: RunView['curves'], report: ValidationReport, { payload }: RunVerification): string | null {
+  const { data, strategy } = payload;
+  if (report.strategy_hash !== strategy.strategy_hash || report.passed !== payload.passed || report.bars !== data.bars) return 'validation.json and the certificate are not of one run';
+  for (const name of ['symbol', 'venue', 'timeframe', 'bars', 'first_ts', 'last_ts', 'snapshot_sha256'] as const) {
+    if (pipeline.data[name] !== data[name]) return `pipeline.json has another ${name} than the certificate`;
+  }
+  if (pipeline.strategy.strategy_hash !== strategy.strategy_hash) return 'pipeline.json has another strategy_hash than the certificate';
+  for (const name of ['final_equity', 'total_return', 'sharpe', 'max_drawdown', 'trade_count', 'win_rate', 'profit_factor'] as const) {
+    if (pipeline.metrics[name] !== report.backtest[name]) return `pipeline.json has another ${name} than the certified report`;
+  }
+  const rising = curves.ts.every((t, i) => i === 0 || t > (curves.ts[i - 1] ?? 0));
+  if (curves.ts.length !== data.bars || curves.ts[0] !== data.first_ts || curves.ts.at(-1) !== data.last_ts || !rising) return 'equity.csv has other bars than the certificate';
+  return report.equity.some(([bar, equity]) => curves.equity[bar] !== equity) ? 'equity.csv has another equity than the certified report' : null;
+}
+
 /**
  * A run directory written by the Python SDK, the MCP server or this page, from its files (any
- * order; the folder picker or a multi-file selection). Verifies the certificate against them.
+ * order; the folder picker or a multi-file selection). Verifies the certificate against them. The
+ * figures of a certified run come from what the certificate covers, not from `pipeline.json` and
+ * `equity.csv`, which anyone may have changed on the way. `ownKey` is this browser's public key.
  */
-export async function importRun(selected: readonly File[]): Promise<RunView> {
+export async function importRun(selected: readonly File[], ownKey: string | null): Promise<RunView> {
   const files: RunFile[] = await Promise.all(
     selected.map(async (f) => {
       const name = f.name.split('/').pop() ?? f.name;
@@ -307,17 +328,9 @@ export async function importRun(selected: readonly File[]): Promise<RunView> {
   if (pipelineText === null || equityText === null || specText === null) {
     throw new Error('choose the files of a run directory: pipeline.json, equity.csv and strategy.json at least');
   }
-  const pipeline = JSON.parse(pipelineText) as {
-    request: string;
-    plan: AgentPlan;
-    steps: StepRecord[];
-    data: DataSummary;
-    detection: Detection;
-    strategy: { name: string; strategy_hash: string; rules: string[]; config: BacktestConfig };
-    metrics: Metrics;
-    heatmap: Heatmap | null;
-  };
+  const pipeline = readPipeline(pipelineText);
   const reportText = text('validation.json');
+  const report = reportText === null ? null : readReport(reportText);
   const certificateText = text('certificate.json');
   let certificate: SignedCertificate | null = null;
   if (certificateText !== null) {
@@ -336,12 +349,27 @@ export async function importRun(selected: readonly File[]): Promise<RunView> {
     detection: pipeline.detection,
     strategy: { ...pipeline.strategy, spec_json: specText, python: text('strategy.py') ?? '' },
     metrics: pipeline.metrics,
-    curves: parseEquityCsv(equityText),
+    curves: readCurves(equityText),
     heatmap: pipeline.heatmap,
-    report: reportText === null ? null : (JSON.parse(reportText) as ValidationReport),
+    report,
     certificate,
     verification: null,
+    signer: null,
     files,
   };
-  return { ...view, verification: await verifyView(view) };
+  const verification = await verifyView(view);
+  if (verification?.ok !== true || report === null) return { ...view, verification };
+  const { payload } = verification.result;
+  const equity = report.equity.map(([, e]) => e);
+  const certified: RunView = {
+    ...view,
+    request: payload.request,
+    data: payload.data,
+    strategy: { ...view.strategy, name: payload.strategy.name, strategy_hash: payload.strategy.strategy_hash, config: report.config.backtest },
+    metrics: report.backtest,
+    curves: { ts: report.equity.map(([bar]) => view.curves.ts[bar] ?? Number.NaN), equity, drawdown: drawdownOf(equity) },
+  };
+  const wrong = contradiction(pipeline, view.curves, report, verification.result);
+  if (wrong !== null) return { ...certified, verification: { ok: false, error: wrong } };
+  return { ...certified, verification, signer: certificate?.public_key === ownKey ? 'own' : 'other' };
 }

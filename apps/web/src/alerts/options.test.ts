@@ -111,4 +111,11 @@ describe('the lines of drawings', () => {
     expect(alertText(alertOf(clause ?? {}), String)).toBe('X crosses the trend line');
     expect(drawingClause(drawing('text', 'note', at(1, 1)), false)).toBeNull();
   });
+
+  it('leaves out drawings of a chart room, which others can move and delete', () => {
+    const shared = { ...line, id: 'shared', room: 'r1' };
+    expect(drawingOptions([shared, line, { ...box, room: 'r1' }], false).lines.map((o) => o.ref.drawing)).toEqual(['one']);
+    expect(drawingOptions([{ ...box, room: 'r1' }], false).zones).toEqual([]);
+    expect(drawingClause(shared, false)).toBeNull();
+  });
 });

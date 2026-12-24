@@ -38,6 +38,10 @@ paths:
   commits as `pending` before the send, so a bar never sends twice and a crash never re-sends
   late. Live venues need `[alerts] live_actions = true`.
 * R multiples on the ledger use the bracket's `realized_pnl`, which is already net of fees.
+* A browser's WebSocket carries the token as the subprotocol `qt.bearer.<base64url>` beside `qt.v1` (`src/oms/socket.ts`,
+  `auth.py`), never in the address, which servers and proxies log. `?token=` still works for programs, and the log masks it.
+* The text a wallet signs for a Hyperliquid track record is checked by the web app word for word (`src/marketplace/challenge.ts`):
+  change it in `challenge_message` and there together.
 * The OMS `/health` route needs the bearer token like every other route (start.sh and the E2E
   helpers send it); curl reads the header from a `-K <(…)` config so a token never appears on a
   command line.

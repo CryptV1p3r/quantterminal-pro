@@ -4,6 +4,7 @@ against a real uvicorn server (Starlette's TestClient needs httpx 2)."""
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
@@ -18,6 +19,8 @@ from fastapi import WebSocket
 from pycrdt import Doc, Map
 from test_api import BOOK, BRACKET, TOKEN, make_engine
 
+from quantterminal_oms import auth as auth_module
+from quantterminal_oms import collab as collab_module
 from quantterminal_oms.api import create_app
 from quantterminal_oms.collab import (
     MESSAGE_AWARENESS,
@@ -26,6 +29,7 @@ from quantterminal_oms.collab import (
     SYNC_STEP2,
     SYNC_UPDATE,
     Collab,
+    Peer,
     Reader,
     awareness_message,
     parse_awareness,
@@ -257,6 +261,56 @@ async def test_the_stream_ends_when_the_users_access_changes(
             assert b.state is websockets.State.OPEN
 
 
+def bearer_protocol(token: str) -> str:
+    return "qt.bearer." + base64.urlsafe_b64encode(token.encode()).decode().rstrip("=")
+
+
+@pytest.mark.parametrize("path", ["stream", "collab/signal", "collab/workspace:{user_id}"])
+async def test_a_socket_takes_the_token_as_a_subprotocol(tmp_path: Path, path: str) -> None:
+    async with running(tmp_path) as (http, port, _, _):
+        alice, token = await user(http, "alice", ["acct"])
+        url = f"ws://127.0.0.1:{port}/v1/{path.format(user_id=alice)}"
+        offered = [websockets.Subprotocol("qt.v1"), websockets.Subprotocol(bearer_protocol(token))]
+        async with websockets.connect(url, proxy=None, subprotocols=offered) as socket:
+            # The answer names the plain protocol, never the one that carries the token.
+            assert socket.subprotocol == "qt.v1"
+            await socket.ping()
+        for wrong in (bearer_protocol("qtu_example-wrong"), "qt.bearer.%%%"):
+            refused = [websockets.Subprotocol("qt.v1"), websockets.Subprotocol(wrong)]
+            with pytest.raises(websockets.InvalidStatus):
+                async with websockets.connect(url, proxy=None, subprotocols=refused):
+                    pass
+
+
+async def test_signaling_takes_the_token_as_its_first_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with running(tmp_path) as (http, port, _, _):
+        _, token = await user(http, "alice", [])
+        created = await http.post("/v1/rooms", json={"name": "BTC"}, headers=auth(token))
+        topic = f"room:{created.json()['room_id']}"
+        url = f"ws://127.0.0.1:{port}/v1/collab/signal"
+        async with websockets.connect(url, proxy=None) as socket:
+            await socket.send(json.dumps({"type": "auth", "token": token}))
+            await socket.send(json.dumps({"type": "subscribe", "topics": [topic]}))
+            await socket.send(json.dumps({"type": "publish", "topic": topic, "data": "x"}))
+            got = json.loads(await asyncio.wait_for(socket.recv(), 5))
+            assert got["data"] == "x"
+            assert got["sender"]["name"] == "alice"
+        for first in (
+            json.dumps({"type": "auth", "token": "qtu_example-wrong"}),
+            json.dumps({"type": "auth"}),
+            json.dumps({"type": "subscribe", "topics": [topic]}),
+            "not json",
+        ):
+            async with websockets.connect(url, proxy=None) as socket:
+                await socket.send(first)
+                assert await until_closed(socket) == ([], 4401)
+        monkeypatch.setattr(auth_module, "FIRST_MESSAGE_S", 0.2)
+        async with websockets.connect(url, proxy=None) as socket:
+            assert await until_closed(socket) == ([], 4401)
+
+
 async def settled(engine: Engine) -> None:
     for _ in range(3):
         for venue in engine.venues.values():
@@ -275,8 +329,8 @@ async def test_a_user_revoked_during_the_handshake_gets_no_connection(
         alice, token = await user(http, "alice", ["acct"])
         accept = WebSocket.accept
 
-        async def then_disabled(socket: WebSocket) -> None:
-            await accept(socket)
+        async def then_disabled(socket: WebSocket, subprotocol: str | None = None) -> None:
+            await accept(socket, subprotocol)
             collab.identity.set_disabled(alice, True)
 
         monkeypatch.setattr(WebSocket, "accept", then_disabled)
@@ -572,6 +626,95 @@ async def test_rooms_and_signaling_end_when_the_users_access_changes(
             assert b_doc.updates == seen
             assert b_doc.socket.close_code == 4401
             assert not a_doc.task.done()
+
+
+async def test_members_learn_of_every_change_of_access(tmp_path: Path) -> None:
+    """Browsers linked over WebRTC end those links themselves, so they have to hear of it."""
+    async with running(tmp_path) as (http, port, _, collab):
+        _, alice_token = await user(http, "alice", [])
+        bob, _ = await user(http, "bob", [])
+        eve, _ = await user(http, "eve", [])
+        room_id = (
+            await http.post("/v1/rooms", json={"name": "r"}, headers=auth(alice_token))
+        ).json()["room_id"]
+        member = f"/v1/rooms/{room_id}/members/{bob}"
+        comments = f"room:{room_id}:comments"
+        async with YClient.connect(port, comments, alice_token) as alice:
+
+            def access() -> dict[str, Any]:
+                return alice.doc.get("access", type=Map).to_py() or {}
+
+            async def changed(before: Any) -> dict[str, Any]:
+                await eventually(lambda: access().get(bob) != before)
+                entry: dict[str, Any] = access()[bob]
+                return entry
+
+            assert access() == {}
+            await http.put(member, json={"role": "edit"}, headers=auth(alice_token))
+            edit = await changed(None)
+            assert (edit["role"], edit["ended"]) == ("edit", False)
+            await http.put(member, json={"role": "view"}, headers=auth(alice_token))
+            view = await changed(edit)
+            assert (view["role"], view["ended"]) == ("view", False)
+            collab.identity.rotate(bob)
+            rotated = await changed(view)
+            assert (rotated["role"], rotated["ended"]) == ("view", True)
+            collab.identity.rotate(bob)
+            again = await changed(rotated)  # the same change twice is told twice
+            await http.delete(member, headers=auth(alice_token))
+            removed = await changed(again)
+            assert (removed["role"], removed["ended"]) == (None, True)
+            collab.identity.rotate(eve)  # not a member: the room hears nothing
+            await asyncio.sleep(0.1)
+            assert set(access()) == {bob}
+
+
+async def test_a_room_holds_a_limited_number_of_drawings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(collab_module, "MAX_ROOM_DRAWINGS", 3)
+    identity = Identity(tmp_path / "oms.sqlite")
+    collab = Collab(tmp_path / "oms.sqlite", identity, clock=lambda: 1)
+    _, token = identity.create("bob", [], 1)
+    who = identity.resolve(token)
+    assert who is not None
+    room = collab.create_room(who, "r")
+    live = collab._load(room.doc)
+    peer = Peer(principal=who, role="edit", readonly=False)
+    browser: Doc[Any] = Doc()
+    drawings = browser.get("drawings", type=Map)
+
+    def send(change: Callable[[], None]) -> None:
+        before = browser.get_state()
+        change()
+        collab.handle(live, peer, sync_message(SYNC_UPDATE, browser.get_update(before)))
+
+    def stored() -> set[str]:
+        return set(live.doc.get("drawings", type=Map).to_py() or {})
+
+    for name in ("a", "b", "c"):
+        send(lambda name=name: drawings.__setitem__(name, 1))  # type: ignore[misc]
+    send(lambda: drawings.__setitem__("a", 2))  # a full room can still be edited
+    watcher = Peer(principal=who, role="view", readonly=True)
+    live.peers |= {peer, watcher}
+    follower: Doc[Any] = Doc()
+    follower.apply_update(live.doc.get_update())
+
+    def received(by: Peer, doc: Doc[Any]) -> set[str]:
+        assert not by.outbox.empty()
+        while not by.outbox.empty():
+            reader = Reader(by.outbox.get_nowait())
+            assert (reader.var_uint(), reader.var_uint()) == (MESSAGE_SYNC, SYNC_UPDATE)
+            doc.apply_update(reader.var_bytes())
+        return set(doc.get("drawings", type=Map).to_py() or {})
+
+    send(lambda: drawings.__setitem__("d", 1))
+    assert stored() == {"a", "b", "c"}
+    assert received(watcher, follower) == {"a", "b", "c"}
+    assert received(peer, browser) == {"a", "b", "c"}  # its own drawing is taken back
+    assert set(collab.document(room.doc).get("drawings", type=Map).to_py() or {}) == {"a", "b", "c"}
+    collab.close()
+    identity.close()
 
 
 class HeldSocket:

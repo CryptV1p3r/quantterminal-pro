@@ -9,7 +9,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { OmsSession } from '../oms/session.tsx';
-import { OmsError, omsBase, omsRequest } from '../screener/omsAlerts.ts';
+import { omsSocketBase, socketProtocols } from '../oms/socket.ts';
+import { OmsError, omsRequest } from '../screener/omsAlerts.ts';
 import { defaultExits, linesOf, moveProblem, moveRequest, newsOf, placedText, qtyText, withBracket, withFills, type BracketRow, type FillRow, type OrderLine, type Side } from './orders.ts';
 import { defaultQty, loadQuantities, readQty, saveQuantities, withQty, type Quantities } from './quantity.ts';
 
@@ -226,10 +227,7 @@ export function useOrders(session: OmsSession, notice: (text: string) => void, o
       if (news) void refresh();
     };
     const open = () => {
-      const url = new URL(`${omsBase(oms.url)}/v1/stream`);
-      url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
-      url.searchParams.set('token', oms.token);
-      socket = new WebSocket(url);
+      socket = new WebSocket(omsSocketBase(oms, '/v1/stream'), socketProtocols(oms));
       socket.onopen = () => {
         wait = RETRY_MS.first;
         setStreaming(true);

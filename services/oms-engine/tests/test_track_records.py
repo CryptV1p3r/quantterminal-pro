@@ -268,7 +268,12 @@ async def test_hyperliquid_ownership_is_proven_by_a_wallet_signature(desk: Desk)
         return "0x" + bytes(signed.signature).hex()
 
     ch = await challenge(alice, wallet.address)
-    assert wallet.address.lower() in ch["message"]
+    lines = ch["message"].split("\n")
+    assert lines[1:4] == [
+        f"Account: {wallet.address.lower()}",
+        f"User: {(await desk.http.get('/v1/me', headers=alice)).json()['user_id']}",
+        f"Server: {desk.records.attestor.key_id}",
+    ]
     assert "does not authorize any transaction" in ch["message"]
     # Signed by another wallet: refused, and the challenge is spent.
     wrong = await desk.http.post(

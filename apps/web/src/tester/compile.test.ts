@@ -5,7 +5,8 @@ import { loadQuantCoreSync, strategyInfo, strategySamples } from '@quantterminal
 import { beforeAll, describe, expect, it } from 'vitest';
 
 import { specToSource } from './codegen.ts';
-import { StrategySourceError, compileTypeScript, parseJson } from './compile.ts';
+import { parseJson } from './compile.ts';
+import { runTypeScript } from './testing.ts';
 
 beforeAll(() => {
   const wasm = fileURLToPath(new URL('../../../../packages/quant-wasm/pkg/quant_core_bg.wasm', import.meta.url));
@@ -13,10 +14,10 @@ beforeAll(() => {
 });
 
 describe('strategy sources', () => {
-  it('round-trips every sample through generated TypeScript to the same hash', () => {
+  it('round-trips every sample through generated TypeScript to the same hash', async () => {
     for (const sample of strategySamples()) {
       const source = specToSource(sample.spec, 'typescript');
-      const compiled = strategyInfo(compileTypeScript(source));
+      const compiled = strategyInfo(await runTypeScript(source));
       expect(compiled.canonical).toBe(strategyInfo(sample.spec).canonical);
       expect(compiled.strategy_hash).toBe(sample.strategy_hash);
     }
@@ -36,11 +37,6 @@ describe('strategy sources', () => {
   });
 
   it('reports source errors plainly', () => {
-    expect(() => compileTypeScript('export default 42;')).toThrow(StrategySourceError);
-    expect(() => compileTypeScript("import fs from 'node:fs'; export default { name: String(fs) };")).toThrow(/only '@quantterminal\/strategy'/);
-    expect(() => compileTypeScript('export default strategy({')).toThrow(/TypeScript/);
-    expect(() => compileTypeScript("throw new Error('boom')")).toThrow(/boom/);
-    expect(compileTypeScript("export const spec = { name: 'X' };")).toEqual({ name: 'X' });
     expect(() => parseJson('[1]')).toThrow(/object/);
     expect(() => parseJson('{')).toThrow(/JSON/);
   });
