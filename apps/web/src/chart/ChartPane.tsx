@@ -1,5 +1,5 @@
 import { volumeProfile, type IndicatorSeries } from '@quantterminal/quant-wasm';
-import { timeframeDurationMs, type NormalizedBar } from '@quantterminal/sdk';
+import type { NormalizedBar } from '@quantterminal/sdk';
 import {
   CandlestickSeries,
   ColorType,
@@ -68,6 +68,7 @@ import { EMPTY_SCENE, type OverlayLine, type SessionScene } from '../sessions/mo
 import { SessionLayer } from '../sessions/primitive.ts';
 import type { LiveTap } from '../live/store.ts';
 import type { OrderLine } from '../trade/orders.ts';
+import { barEnd, spanOf } from '../workspace/barSpan.ts';
 import { indexAtOrBefore, type SyncHub } from '../workspace/sync.ts';
 import { hasRisen, priceDecimals, toCandles, toChartTime, toVolume } from './adapters.ts';
 import { groupedPriceFormat, priceFormatter } from './priceFormat.ts';
@@ -472,7 +473,7 @@ export function ChartPane({
   const times = useMemo(() => bars.map((bar) => bar.ts_open), [bars]);
   const stepMs = useMemo(() => {
     const first = bars[0];
-    return (first && timeframeDurationMs(first.timeframe)) ?? 60_000;
+    return first === undefined ? 60_000 : spanOf(first.timeframe);
   }, [bars]);
   const index = useMemo(() => (times.length > 0 ? new TimeIndex(times, stepMs) : null), [times, stepMs]);
   const ownDecimals = useMemo(() => priceDecimals(bars), [bars]);
@@ -614,9 +615,9 @@ export function ChartPane({
   const paintCountdown = () => {
     const handles = handlesRef.current;
     if (handles === null) return;
-    const { settings: look, stepMs: step, chartType: type, liveOn: on } = live.current;
+    const { settings: look, chartType: type, liveOn: on } = live.current;
     const bar = look.countdown && !isPriceDriven(type) ? newestBar() : null;
-    const text = bar === null ? null : countdownText(bar.ts_open + step, Date.now());
+    const text = bar === null ? null : countdownText(barEnd(bar.ts_open, bar.timeframe), Date.now());
     const color = bar === null ? look.upColor : ((on ? null : handles.display?.labelColor(bar.close)) ?? newestColor(bar));
     handles.labels.setScene({ countdown: bar === null || text === null ? null : { price: bar.close, text, color } });
   };
@@ -1258,7 +1259,7 @@ export function ChartPane({
     const placed: SeriesMarker<Time>[] = [];
     for (const marker of [...markers].sort((a, b) => a.time - b.time)) {
       const bar = bars[indexAtOrBefore(times, marker.time)];
-      if (bar === undefined || marker.time >= bar.ts_open + stepMs) continue;
+      if (bar === undefined || marker.time >= barEnd(bar.ts_open, bar.timeframe)) continue;
       placed.push({
         time: toChartTime(bar.ts_open),
         position: marker.position,

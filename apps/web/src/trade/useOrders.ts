@@ -3,13 +3,15 @@
  * OMS sends every change over its stream, and the lists are read again now and then in case one
  * was missed. Moving or closing a line shows at once and goes back if the OMS refuses; anything
  * that reaches a real account, and closing a position or turning it around, is asked about first.
+ * On a simulated venue the Sell and Buy buttons of a chart send a market order at once.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { OmsSession } from '../oms/session.tsx';
 import { OmsError, omsBase, omsRequest } from '../screener/omsAlerts.ts';
-import { linesOf, moveProblem, moveRequest, newsOf, placedText, qtyText, withBracket, withFills, type BracketRow, type FillRow, type OrderLine } from './orders.ts';
+import { defaultExits, linesOf, moveProblem, moveRequest, newsOf, placedText, qtyText, withBracket, withFills, type BracketRow, type FillRow, type OrderLine, type Side } from './orders.ts';
+import { defaultQty, loadQuantities, readQty, saveQuantities, withQty, type Quantities } from './quantity.ts';
 
 /** `PortfolioPosition` as the OMS returns it. */
 export interface PositionRow {
@@ -35,8 +37,24 @@ export interface OrderQuestion {
 export interface Orders {
   account: string;
   setAccount: (account: string) => void;
+  /** The venue new orders go to. */
+  venue: string;
+  setVenue: (venue: string) => void;
   /** Signed in: brackets can be sent. */
   ready: boolean;
+  /** The OMS answers, so an order sent now is placed. */
+  connected: boolean;
+  /** Orders to the venue trade no real money, so a chart may send them without asking. */
+  simulated: boolean;
+  /** The quantity of the next order in a market, as typed; `price` sets the first one. */
+  qtyOf: (symbol: string, price: number | null) => string;
+  setQty: (symbol: string, text: string) => void;
+  /**
+   * Sends a market order with the default stop and target around `price`, the live price of the
+   * market; `null` asks the OMS for it. One order at a time: `placing` until it is answered.
+   */
+  place: (symbol: string, side: Side, qty: string, price: number | null) => void;
+  placing: boolean;
   brackets: readonly BracketRow[];
   positions: readonly PositionRow[];
   /** What the account traded, newest first. */
@@ -82,6 +100,9 @@ const isBracket = (value: unknown): value is BracketRow => typeof value === 'obj
 export function useOrders(session: OmsSession, notice: (text: string) => void, onFill: () => void): Orders {
   const { connection: oms, status, venues } = session;
   const [account, setAccountState] = useState(storedAccount);
+  const [venue, setVenue] = useState('paper');
+  const [quantities, setQuantities] = useState<Quantities>(loadQuantities);
+  const [placing, setPlacing] = useState(false);
   const [brackets, setBrackets] = useState<readonly BracketRow[]>([]);
   const [positions, setPositions] = useState<readonly PositionRow[]>([]);
   const [fills, setFills] = useState<readonly FillRow[]>([]);
@@ -259,7 +280,8 @@ export function useOrders(session: OmsSession, notice: (text: string) => void, o
   );
   const busy = useMemo((): ReadonlySet<string> => (moved.size === 0 && closing.size === 0 ? NONE : new Set([...moved.keys(), ...closing])), [moved, closing]);
 
-  const real = (line: OrderLine) => (venues === null ? line.venue !== 'paper' : !venues.simulated.includes(line.venue));
+  const isReal = (name: string) => (venues === null ? name !== 'paper' : !venues.simulated.includes(name));
+  const real = (line: OrderLine) => isReal(line.venue);
   const latestLines = useRef(lines);
   latestLines.current = lines;
 
@@ -344,6 +366,33 @@ export function useOrders(session: OmsSession, notice: (text: string) => void, o
     });
   };
 
+  const qtyOf = useCallback((symbol: string, price: number | null) => quantities[symbol] ?? defaultQty(price), [quantities]);
+  const setQty = useCallback((symbol: string, text: string) => setQuantities((all) => withQty(all, symbol, text)), []);
+  useEffect(() => saveQuantities(quantities), [quantities]);
+
+  const underway = useRef(false);
+  const place = async (symbol: string, side: Side, text: string, price: number | null) => {
+    const qty = readQty(text);
+    if (qty === null || underway.current || isReal(venue)) return;
+    underway.current = true;
+    setPlacing(true);
+    try {
+      const at = price ?? (await omsRequest<{ mid_price: number }>(oms, 'POST', '/v1/preview', { venue, account_id: account, symbol, side, qty })).mid_price;
+      const { target, stop } = defaultExits(side, at);
+      const row = await omsRequest<BracketRow>(oms, 'POST', '/v1/brackets', {
+        ...{ account_id: account, venue, symbol, side, entry_type: 'MARKET', entry_price: at, qty },
+        ...{ take_profit_legs: [{ target_price: target, qty_fraction: 1 }], stop_loss_leg: { stop_price: stop } },
+      });
+      take(row);
+      // The stream may have told of the fill already.
+      say.current(placedText(known.current.find((r) => r.order.order_id === row.order.order_id) ?? row));
+    } catch (e) {
+      say.current(`The ${side === 'BUY' ? 'buy' : 'sell'} order was not placed: ${message(e)}`);
+    }
+    underway.current = false;
+    setPlacing(false);
+  };
+
   const answer = (yes: boolean) => {
     if (asked === null) return;
     setAsked(null);
@@ -351,5 +400,9 @@ export function useOrders(session: OmsSession, notice: (text: string) => void, o
     else asked.drop();
   };
 
-  return { account, setAccount, ready, brackets, positions, fills, lines, busy, error, refresh, move, close, reverse, question: asked?.question ?? null, answer };
+  return {
+    ...{ account, setAccount, venue, setVenue, ready, connected: ready && status === 'connected' && error === null, simulated: !isReal(venue) },
+    ...{ qtyOf, setQty, place: (...order) => void place(...order), placing },
+    ...{ brackets, positions, fills, lines, busy, error, refresh, move, close, reverse, question: asked?.question ?? null, answer },
+  };
 }

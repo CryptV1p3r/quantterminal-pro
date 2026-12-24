@@ -2,10 +2,9 @@ import { CalendarSearch, Plus, Star, X } from 'lucide-react';
 import { useState } from 'react';
 
 import { RANGES, type RangeId } from '../shell/BottomBar.tsx';
+import { intervalGroups, intervalLabel, intervalName, isListed } from '../shell/intervalGroups.ts';
 import type { IntervalBook } from '../shell/intervals.ts';
-import { intervalName } from '../shell/QuickDialogs.tsx';
 import { cn } from '../ui/cn.ts';
-import { intervalGroups, isListed } from './intervalGroups.ts';
 import { chip, ChipRow, GroupLabel, Sheet } from './Sheet.tsx';
 import { readFlag, writeFlag } from './storage.ts';
 import { useLongPress } from './useLongPress.ts';
@@ -133,7 +132,7 @@ function IntervalChip({ tf, chosen, starred, enabled, onPick, onStar }: { tf: st
       className={cn(chip(chosen), 'tnum relative')}
       {...press}
     >
-      {tf}
+      {intervalLabel(tf)}
       {starred && <span className={cn('absolute top-1.5 right-1.5 size-1.5 rounded-full', chosen ? 'bg-canvas' : 'bg-warn')} />}
     </button>
   );

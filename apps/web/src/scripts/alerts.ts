@@ -5,9 +5,10 @@
  */
 
 import type { ScriptRun } from '@quantterminal/quant-wasm';
-import { timeframeDurationMs, type NormalizedBar } from '@quantterminal/sdk';
+import type { NormalizedBar } from '@quantterminal/sdk';
 
 import type { AlertMoment } from '../indicators/instance.ts';
+import { barEnd } from '../workspace/barSpan.ts';
 
 /** Stands for every `alert()` call of a script, next to the titles of its conditions. */
 export const ALERT_CALLS = '$alert()';
@@ -43,7 +44,7 @@ function newestFor({ bars, now }: Pick<AlertRound, 'bars' | 'now'>, moment: Aler
   const last = bars.length - 1;
   const bar = bars[last];
   if (bar === undefined || moment === 'now') return last;
-  return now >= bar.ts_open + (timeframeDurationMs(bar.timeframe) ?? 60_000) ? last : last - 1;
+  return now >= barEnd(bar.ts_open, bar.timeframe) ? last : last - 1;
 }
 
 /**

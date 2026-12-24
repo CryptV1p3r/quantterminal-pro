@@ -5,11 +5,12 @@
  * lake reported about it. Nothing here fetches.
  */
 
-import { timeframeDurationMs, type BarSeriesSummary, type NormalizedBar } from '@quantterminal/sdk';
+import type { BarSeriesSummary, NormalizedBar } from '@quantterminal/sdk';
 import type { LiveMarketInfo } from '@quantterminal/sdk/live';
 import { createContext, useContext, useEffect, useState } from 'react';
 
 import type { LiveTap } from '../live/store.ts';
+import { barEnd } from '../workspace/barSpan.ts';
 
 export const DAY_MS = 86_400_000;
 
@@ -125,8 +126,6 @@ export function performance(bars: readonly NormalizedBar[], price: number | null
 /** A market list this much older than a price no longer says what the price was a day before. */
 const LIST_STALE_MS = 30 * 60_000;
 
-const closesAt = (openMs: number, timeframe: string): number => openMs + (timeframeDurationMs(timeframe) ?? 0);
-
 /**
  * The quote of `instrument`: a live tick, or the newer of the venue's market list and the stored
  * bars. Price and 24 h reference come from the same time, so an old bar is never compared with
@@ -139,7 +138,7 @@ export function quoteOf(source: QuoteSource, instrument: string): Quote {
   const bars = source.barsOf(instrument);
   const summary = bars === null ? source.summaryOf(instrument) : null;
   const newest = bars?.at(-1) ?? null;
-  const storedAt = newest !== null ? closesAt(newest.ts_open, newest.timeframe) : summary !== null ? closesAt(summary.lastMs, summary.timeframe) : null;
+  const storedAt = newest !== null ? barEnd(newest.ts_open, newest.timeframe) : summary !== null ? barEnd(summary.lastMs, summary.timeframe) : null;
   const listedAt = market === null || market.price === null ? null : source.listedAt(market.venue);
   const listed = tick === null && listedAt !== null && (storedAt === null || listedAt >= storedAt);
   const price = tick?.close ?? (listed ? market?.price : null) ?? newest?.close ?? summary?.lastClose ?? market?.price ?? null;

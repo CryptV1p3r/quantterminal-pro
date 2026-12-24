@@ -107,10 +107,10 @@ test('an order from the chart is dragged, filled and closed on the chart', async
   expect(lower).toBeLessThan(stop);
   expect((await bracketsOf('drag'))[0]?.order.stop_loss_leg.stop_price).toBe(lower);
 
-  // The entry, anywhere along its line: the stop and the target come along.
+  // The entry, anywhere along its line that the Sell and Buy buttons leave free: the stop and the target come along.
   const before = { entry: await priceOf(tag(page, 'entry')), target: await priceOf(tag(page, 'target')) };
   const line = await middle(tag(page, 'entry'));
-  await dragBy(page, { x: pane.x + 200, y: line.y }, 12);
+  await dragBy(page, { x: pane.x + 400, y: line.y }, 12);
   await page.screenshot({ path: `${SCREENSHOT_DIR}/chart-orders-dragging.png` });
   await page.mouse.up();
   await expect(tag(page, 'entry')).toHaveAttribute('data-busy', 'false');
@@ -364,4 +364,64 @@ test.describe('on a phone', () => {
     await tag(page, 'entry').getByTestId('order-close').tap();
     await expect(page.getByTestId('order-tag')).toHaveCount(0);
   });
+});
+
+test('the Sell and Buy buttons on the chart trade at once, and a buy and a sell are two positions', async ({ page }) => {
+  await book(last);
+  await open(page, 'quick');
+  const quick = page.getByTestId('quick-order');
+
+  // Signed out they keep their quiet look and open the ticket.
+  await expect(quick).toHaveAttribute('data-state', 'off');
+  await expect(page.getByTestId('quick-qty')).toHaveCount(0);
+  await page.screenshot({ path: `${SCREENSHOT_DIR}/quick-order-signed-out.png` });
+  await page.getByTestId('quick-sell').click();
+  await expect(page.getByTestId('trade-side-sell')).toHaveAttribute('aria-checked', 'true');
+
+  await signInOms(page, oms.url, oms.token);
+  await expect(quick).toHaveAttribute('data-state', 'instant');
+  const qty = page.getByTestId('quick-qty');
+  await expect(qty).toHaveValue('0.01');
+  await qty.fill('0.02');
+  // The ticket and the buttons share the quantity.
+  await expect(page.getByTestId('trade-qty')).toHaveValue('0.02');
+  await qty.press('Enter');
+
+  await page.getByTestId('quick-buy').click();
+  await expect(page.getByTestId('alert-toast')).toHaveText(/^Bought 0.02 BTC-USDT at/);
+  await expect(tag(page, 'position')).toHaveCount(1);
+  // The space bar must not press the button again.
+  await page.keyboard.press('Space');
+  await page.getByTestId('quick-sell').click();
+  await expect(page.getByTestId('alert-toast')).toHaveText(/^Sold 0.02 BTC-USDT at/);
+  await expect(tag(page, 'position')).toHaveCount(2);
+  await expect(page.getByTestId('trade-positions').locator('tbody tr')).toHaveCount(2);
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: `${SCREENSHOT_DIR}/quick-order-two-positions.png` });
+
+  // Both hold, each with a stop and a target of its own on its own side.
+  const held = await bracketsOf('quick');
+  expect(held.map((b) => [b.order.side, b.position, b.terminal]).sort()).toEqual([['BUY', 0.02, false], ['SELL', 0.02, false]]);
+  for (const { order } of held) {
+    const way = order.side === 'BUY' ? 1 : -1;
+    expect((order.take_profit_legs[0]?.target_price ?? 0) * way).toBeGreaterThan(last * way);
+    expect(order.stop_loss_leg.stop_price * way).toBeLessThan(last * way);
+  }
+
+  // The market falls to the long's stop: the short stays open.
+  await book(last * 0.994);
+  await oms.trade('BTC-USDT', tick(last * 0.994));
+  await expect(tag(page, 'position')).toHaveCount(1);
+  await book(last);
+  await oms.trade('BTC-USDT', tick(last), 'BUY');
+  const left = await bracketsOf('quick');
+  expect(left.map((b) => [b.order.side, b.position])).toEqual([['SELL', 0.02]]);
+
+  // A quantity that is no number sends nothing.
+  await qty.fill('0,');
+  await expect(page.getByTestId('quick-buy')).toBeDisabled();
+  await qty.fill('0.02');
+  await page.getByTestId('oms-menu').click();
+  await page.getByTestId('oms-sign-out').click();
+  await expect(quick).toHaveAttribute('data-state', 'off');
 });

@@ -15,8 +15,11 @@ It is fed real (or replayed) market data, :meth:`PaperVenue.on_book` and
   the price, or the opposite side of the book crossing it, fills it completely.
 * **Stops** trigger on trades at or through the trigger, then execute as market (``STOP_MARKET``)
   or rest as limit (``STOP_LIMIT``) orders.
-* **Reduce-only** orders are refused with no position to reduce and trimmed to the position when
-  they execute.
+* **Two positions per market.** A long and a short stand side by side, as in the hedge mode of
+  an exchange: an entry only ever opens or adds to the position of its own side, so a sell never
+  closes a long, and the stops and targets of both keep working.
+* **Reduce-only** orders close the position of the other side. They are refused with nothing to
+  reduce and trimmed to the position when they execute.
 * **Live prices.** A venue that follows a :class:`PriceSource` (``live = true``) knows every
   market of the source, streams the ones it needs, and lets a market order wait for the first
   book instead of refusing it.
@@ -70,6 +73,7 @@ from .base import (
 
 EPS = 1e-12
 Clock = Callable[[], int]
+PositionSide = Literal["LONG", "SHORT"]
 HistorySource = Callable[[str, str, int], Awaitable[list[NormalizedBar]]]
 
 
@@ -145,6 +149,7 @@ class _Order:
 @dataclass
 class _Position:
     qty: float = 0.0
+    """Negative for a short."""
     avg: float = 0.0
     realized: float = 0.0
     fees: float = 0.0
@@ -178,7 +183,7 @@ class PaperVenue(Venue):
         self._history = history_source
         self._sink: Sink | None = None
         self._orders: dict[str, _Order] = {}
-        self._positions: dict[tuple[str, str], _Position] = {}
+        self._positions: dict[tuple[str, str, PositionSide], _Position] = {}
         self._books: dict[str, OrderBook] = {}
         self._last: dict[str, float] = {}
         self._seq = 0
@@ -196,7 +201,8 @@ class PaperVenue(Venue):
     def in_use(self) -> set[str]:
         """Symbols with a working order or an open position."""
         orders = {o.symbol for o in self._orders.values() if o.status in ("PENDING", "OPEN")}
-        return orders | {symbol for (_, symbol), p in self._positions.items() if abs(p.qty) > EPS}
+        held = {symbol for (_, symbol, _), p in self._positions.items() if abs(p.qty) > EPS}
+        return orders | held
 
     # -- lifecycle --------------------------------------------------------------------------------
 
@@ -331,14 +337,14 @@ class PaperVenue(Venue):
 
     async def positions(self, account_id: str) -> list[PortfolioPosition]:
         out = []
-        for (account, symbol), p in sorted(self._positions.items()):
+        for (account, symbol, side), p in sorted(self._positions.items(), key=lambda kv: kv[0]):
             if account != account_id or (abs(p.qty) <= EPS and p.realized == 0):
                 continue
             mark = self._mark(symbol) or p.avg
             qty = 0.0 if abs(p.qty) <= EPS else p.qty
             out.append(
                 PortfolioPosition(
-                    position_id=f"{account}:{self.name}:{symbol}",
+                    position_id=f"{account}:{self.name}:{symbol}:{side.lower()}",
                     account_id=account,
                     venue=self.name,
                     asset_class=self.config.asset_class,
@@ -459,11 +465,11 @@ class PaperVenue(Venue):
                 last >= order.trigger_price if order.side == "BUY" else last <= order.trigger_price
             ):
                 return "stop would trigger immediately"
-        position = self._position(order.account_id, order.symbol).qty
-        if order.reduce_only:
-            closing = position < -EPS if order.side == "BUY" else position > EPS
-            if not closing:
-                return "reduce-only order would increase the position"
+        position = self._position(
+            order.account_id, order.symbol, self._holds(order.side, order.reduce_only)
+        ).qty
+        if order.reduce_only and abs(position) <= EPS:
+            return "reduce-only: no position to reduce"
         if self.config.spot and order.side == "SELL":
             reserved = sum(
                 o.remaining
@@ -576,9 +582,9 @@ class PaperVenue(Venue):
     def _fill(
         self, o: _Order, qty: float, price: float, liquidity: Liquidity, ts: int
     ) -> list[Event]:
-        position = self._position(o.account_id, o.symbol)
+        position = self._position(o.account_id, o.symbol, self._holds(o.side, o.reduce_only))
         if o.reduce_only:
-            closable = -position.qty if o.side == "BUY" else position.qty
+            closable = abs(position.qty)
             if closable <= EPS:
                 o.status, o.reason = "CANCELLED", "reduce-only: no position left to reduce"
                 return [OrderCancelled(ts=ts, client_id=o.client_id, reason=o.reason)]
@@ -605,11 +611,9 @@ class PaperVenue(Venue):
             o.status = "FILLED"
         _book_fill(position, 1 if o.side == "BUY" else -1, qty, price, fee)
         events: list[Event] = [fill]
-        if o.reduce_only and o.live:
-            left = -position.qty if o.side == "BUY" else position.qty
-            if left <= EPS:
-                o.status, o.reason = "CANCELLED", "reduce-only: position closed"
-                events.append(OrderCancelled(ts=ts, client_id=o.client_id, reason=o.reason))
+        if o.reduce_only and o.live and abs(position.qty) <= EPS:
+            o.status, o.reason = "CANCELLED", "reduce-only: position closed"
+            events.append(OrderCancelled(ts=ts, client_id=o.client_id, reason=o.reason))
         return events
 
     # -- helpers ----------------------------------------------------------------------------------
@@ -617,8 +621,12 @@ class PaperVenue(Venue):
     def _working(self, symbol: str) -> list[_Order]:
         return [o for o in self._orders.values() if o.symbol == symbol and o.live]
 
-    def _position(self, account_id: str, symbol: str) -> _Position:
-        return self._positions.setdefault((account_id, symbol), _Position())
+    def _holds(self, side: Side, reduce_only: bool) -> PositionSide:
+        """The position an order opens, adds to or closes. A spot account only ever owns coins."""
+        return "LONG" if self.config.spot or (side == "BUY") != reduce_only else "SHORT"
+
+    def _position(self, account_id: str, symbol: str, side: PositionSide) -> _Position:
+        return self._positions.setdefault((account_id, symbol, side), _Position())
 
     def _visible(self, symbol: str, side: Side, price: float) -> float:
         book = self._books.get(symbol)
@@ -661,7 +669,8 @@ class PaperVenue(Venue):
             "seq": self._seq,
             "orders": [asdict(o) for o in self._orders.values()],
             "positions": [
-                {"account_id": a, "symbol": s, **asdict(p)} for (a, s), p in self._positions.items()
+                {"account_id": a, "symbol": s, "side": side, **asdict(p)}
+                for (a, s, side), p in self._positions.items()
             ],
             "last": self._last,
             "instruments": [spec.model_dump() for spec in self._learned.values()],
@@ -684,18 +693,30 @@ class PaperVenue(Venue):
             if o.status == "PENDING":
                 o.status = "OPEN"  # it had reached the venue's books when the process stopped
             self._orders[o.client_id] = o
-        for raw in state["positions"]:
-            account, symbol = raw.pop("account_id"), raw.pop("symbol")
-            self._positions[(account, symbol)] = _Position(**raw)
+        if all("side" in raw for raw in state["positions"]):
+            for raw in state["positions"]:
+                key = (raw.pop("account_id"), raw.pop("symbol"), raw.pop("side"))
+                self._positions[key] = _Position(**raw)
+        else:
+            self._separate_sides()
         self._last = {str(k): float(v) for k, v in state["last"].items()}
         for raw in state.get("instruments", []):
             spec = InstrumentSpec.model_validate(raw)
             self._learned[spec.symbol] = spec
             self._instruments.setdefault(spec.symbol, spec)
 
+    def _separate_sides(self) -> None:
+        """Works the positions out again from the fills, for a file from when a long and a short
+        in one market were set off against each other."""
+        fills = [(o, OrderFilled.model_validate(f)) for o in self._orders.values() for f in o.fills]
+        for o, f in sorted(fills, key=lambda of: int(of[1].trade_id.rpartition("-t")[2])):
+            position = self._position(o.account_id, o.symbol, self._holds(o.side, o.reduce_only))
+            _book_fill(position, 1 if o.side == "BUY" else -1, f.qty, f.price, f.fee)
+
 
 def _book_fill(p: _Position, sign: int, qty: float, price: float, fee: float) -> None:
-    """Average-cost position accounting: realizes PnL on the part that closes."""
+    """Average-cost position accounting: realizes PnL on the part that closes. An order that
+    closes is never larger than the position, so a position never changes its side."""
     signed = sign * qty
     p.fees += fee
     if p.qty == 0 or (p.qty > 0) == (signed > 0):
@@ -708,8 +729,6 @@ def _book_fill(p: _Position, sign: int, qty: float, price: float, fee: float) ->
     p.qty += signed
     if abs(p.qty) <= EPS:
         p.qty, p.avg = 0.0, 0.0
-    elif (p.qty > 0) == (signed > 0):
-        p.avg = price  # flipped: the remainder opened at this price
 
 
 def _slip(side: Side, price: float, bps: float) -> float:

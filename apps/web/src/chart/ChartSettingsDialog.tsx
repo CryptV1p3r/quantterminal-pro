@@ -7,7 +7,7 @@ import { DEFAULT_NOTICES, notices, setNotices, useNotices, type NoticeSettings }
 import { cn } from '../ui/cn.ts';
 import { PALETTE } from '../ui/palette.ts';
 import { PHONE_CHIP, PHONE_CHIP_ROW } from '../ui/phone.ts';
-import { Dialog, DialogContent } from '../ui/primitives.tsx';
+import { SettingsWindow } from '../ui/SettingsWindow.tsx';
 import { ColorField, FIELD, FieldRow, LineField, NumberField, SelectRow, SwitchField, SwitchRow } from '../ui/style.tsx';
 import type { TemplateBook } from '../workspace/templateBook.ts';
 import { DATE_FORMATS, dateText } from './dateStyle.ts';
@@ -38,19 +38,26 @@ interface ChartSettingsDialogProps {
   settings: ChartSettings;
   templates: TemplateBook;
   onChange: (settings: ChartSettings) => void;
-  /** The active chart's type and the brick, range or box size in use. */
+  /** The active chart, its type and the brick, range or box size in use. */
+  paneId: string;
   chartType: ChartType;
   synthetic: SyntheticOptions;
   /** The size the chart is drawn with: worked out from the bars while none is set, larger than the one set when that is too small. */
   drawnStep: number;
-  onSynthetic: (change: Partial<SyntheticOptions>) => void;
+  onSynthetic: (paneId: string, change: Partial<SyntheticOptions>) => void;
   onClose: () => void;
 }
 
 /** How every chart in the workspace looks, and what it shows of orders and alerts. Changes show at once; Cancel puts back what was there. */
-export function ChartSettingsDialog({ settings, templates, onChange, chartType, synthetic, drawnStep, onSynthetic, onClose }: ChartSettingsDialogProps) {
+export function ChartSettingsDialog({ settings, templates, onChange, paneId, chartType, synthetic, drawnStep, onSynthetic, onClose }: ChartSettingsDialogProps) {
   const noticing = useNotices();
-  const [before] = useState(() => ({ settings, synthetic, notices: notices() }));
+  const [before] = useState(() => ({ settings, notices: notices() }));
+  /** The sizes from before this window changed them, by chart: it goes on with the chart that is clicked while it is open. */
+  const sizesBefore = useRef(new Map<string, SyntheticOptions>());
+  const setSize = (change: Partial<SyntheticOptions>) => {
+    if (!sizesBefore.current.has(paneId)) sizesBefore.current.set(paneId, synthetic);
+    onSynthetic(paneId, change);
+  };
   /** The fill sound from before this dialog changed it. */
   const soundBefore = useRef<{ sound: OwnSound | null } | null>(null);
   const noteSound = () => {
@@ -76,198 +83,196 @@ export function ChartSettingsDialog({ settings, templates, onChange, chartType, 
   const today = partsAt(Date.now(), 'UTC');
   const step = synthetic.step ?? drawnStep;
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent title="Chart settings" dim={false} data-testid="chart-settings" className="h-[min(520px,76vh)] w-[min(640px,calc(100vw-2rem))] phone:h-[58dvh]">
-        <div className="flex min-h-0 flex-1 phone:flex-col">
-          <nav aria-label="Settings" className={cn('flex w-40 shrink-0 flex-col gap-0.5 px-2', PHONE_CHIP_ROW)}>
-            {SECTIONS.map((s) => (
-              <button
-                key={s.id}
-                type="button"
-                data-testid={`settings-section-${s.id}`}
-                aria-pressed={section === s.id}
-                className={cn('h-8 rounded-md px-2.5 text-left text-[14px] text-ink-muted hover:bg-panel-hover hover:text-ink aria-pressed:bg-edge-strong aria-pressed:text-ink', PHONE_CHIP)}
-                onClick={() => setSection(s.id)}
+    <SettingsWindow title="Chart settings" kind="chart" data-testid="chart-settings" className="h-[min(520px,76vh)] w-[min(640px,calc(100vw-2rem))] phone:h-[58dvh]" onClose={onClose}>
+      <div className="flex min-h-0 flex-1 phone:flex-col">
+        <nav aria-label="Settings" className={cn('flex w-40 shrink-0 flex-col gap-0.5 px-2', PHONE_CHIP_ROW)}>
+          {SECTIONS.map((s) => (
+            <button
+              key={s.id}
+              type="button"
+              data-testid={`settings-section-${s.id}`}
+              aria-pressed={section === s.id}
+              className={cn('h-8 rounded-md px-2.5 text-left text-[14px] text-ink-muted hover:bg-panel-hover hover:text-ink aria-pressed:bg-edge-strong aria-pressed:text-ink', PHONE_CHIP)}
+              onClick={() => setSection(s.id)}
+            >
+              {s.label}
+            </button>
+          ))}
+        </nav>
+        <div className="min-w-0 flex-1 overflow-y-auto pr-3 pb-2 phone:px-3">
+          {section === 'bars' && (
+            <>
+              {flagWith('bodies', 'Body', <>{color('upColor', 'Rising color')}{color('downColor', 'Falling color')}</>)}
+              {flagWith('borders', 'Borders', <>{follower('borderUpColor', 'Rising border', rising.borderColor)}{follower('borderDownColor', 'Falling border', falling.borderColor)}</>)}
+              {flagWith('wicks', 'Wicks', <>{follower('wickUpColor', 'Rising wick', rising.wickColor)}{follower('wickDownColor', 'Falling wick', falling.wickColor)}</>)}
+              <SwitchRow label="Color by the close before" hint="Otherwise by the bar's own open and close" testId="setting-colorBy" on={settings.colorBy === 'previous'} onChange={(on) => set({ colorBy: on ? 'previous' : 'open' })} />
+              {flag('volume', 'Volume')}
+              <FieldRow label="Decimals">
+                <select aria-label="Decimals" data-testid="setting-decimals" className={cn(FIELD, 'w-36')} value={settings.decimals ?? ''} onChange={(e) => set({ decimals: e.target.value === '' ? null : Number(e.target.value) })}>
+                  <option value="">Automatic</option>
+                  {[0, 1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
+                    <option key={n} value={n}>
+                      {n}
+                    </option>
+                  ))}
+                </select>
+              </FieldRow>
+              {isPriceDriven(chartType) && (
+                <>
+                  {chartType !== 'line_break' && (
+                    <FieldRow label={`${CHART_TYPE_LABELS[chartType]} size`} hint={synthetic.step === null ? 'Chosen from the typical bar' : drawnStep > synthetic.step ? `Too small to draw, shown with ${drawnStep}` : 'In price'}>
+                      {synthetic.step !== null && (
+                        <button type="button" className="h-7 rounded-md px-2 text-[13px] text-ink-muted hover:bg-panel-hover hover:text-ink" onClick={() => setSize({ step: null })}>
+                          Automatic
+                        </button>
+                      )}
+                      <NumberField label="Size" testId="setting-step" value={step} min={1e-9} max={1e12} step={roundStep(step / 10)} onChange={(v) => setSize({ step: v })} />
+                    </FieldRow>
+                  )}
+                  {chartType === 'line_break' && (
+                    <FieldRow label="Lines to break">
+                      <NumberField label="Lines to break" testId="setting-lines" value={synthetic.lines} min={1} max={50} step={1} onChange={(v) => setSize({ lines: Math.round(v) })} />
+                    </FieldRow>
+                  )}
+                  {chartType === 'point_figure' && (
+                    <FieldRow label="Boxes to reverse">
+                      <NumberField label="Boxes to reverse" testId="setting-reversal" value={synthetic.reversal} min={1} max={50} step={1} onChange={(v) => setSize({ reversal: Math.round(v) })} />
+                    </FieldRow>
+                  )}
+                </>
+              )}
+            </>
+          )}
+          {section === 'legend' && (
+            <>
+              {flag('legendTitle', 'Symbol and interval')}
+              {flag('legendValues', 'Open, high, low and close')}
+              {flag('legendChange', 'Change from the bar before')}
+              {flag('legendVolume', 'Volume')}
+              {flag('indicatorInputs', 'Indicator inputs')}
+              {flag('indicatorValues', 'Indicator values')}
+            </>
+          )}
+          {section === 'scales' && (
+            <>
+              {flag('priceLine', 'Line at the newest price')}
+              {flag('nameLabel', 'Name of the market', 'Beside the newest price')}
+              {flag('percentLabel', 'Change over 24 hours', 'Beside the newest price')}
+              {flag('countdown', "Time to the bar's close")}
+              {flagWith('bidAsk', 'Bid and ask', <>{color('bidColor', 'Bid color')}{color('askColor', 'Ask color')}</>)}
+              {flag('highLow', 'High and low on screen')}
+              {flag('indicatorLabels', 'Newest indicator values')}
+              {flag('plusButton', 'Plus button at the crosshair', 'Adds an alert, an order or a line at that price')}
+              <FieldRow label="Text on both scales">
+                {color('scaleColor', 'Text color')}
+                <NumberField label="Text size" testId="setting-scaleSize" value={settings.scaleSize} min={SCALE_SIZES.least} max={SCALE_SIZES.most} step={1} className="w-20" onChange={(size) => set({ scaleSize: Math.round(size) })} />
+              </FieldRow>
+            </>
+          )}
+          {section === 'time' && (
+            <>
+              {flagWith('dayBreaks', 'Lines between days', <>{color('dayBreakColor', 'Color of the lines between days')}<LineField label="Style of the lines between days" testId="setting-dayBreakDash" dash={settings.dayBreakDash} onChange={({ dash }) => dash !== undefined && set({ dayBreakDash: dash })} /></>)}
+              <SelectRow label="Date" testId="setting-dateFormat" value={settings.dateFormat} options={DATE_FORMATS.map((f) => [f, dateText(today, f)])} onChange={(dateFormat) => set({ dateFormat })} />
+              {flag('weekday', 'Day of the week before the date')}
+              <SelectRow label="Hours" testId="setting-hours12" value={settings.hours12 ? '12' : '24'} options={[['24', '24 hours'], ['12', 'AM and PM']]} onChange={(hours) => set({ hours12: hours === '12' })} />
+              <FieldRow label="Space on the right, bars">
+                <NumberField label="Space on the right" testId="setting-marginRight" value={settings.marginRight} min={0} max={100} step={1} className="w-20" onChange={(marginRight) => set({ marginRight })} />
+              </FieldRow>
+            </>
+          )}
+          {section === 'canvas' && (
+            <>
+              <SelectRow
+                label="Background"
+                testId="setting-backgroundKind"
+                value={settings.backgroundTo === null ? 'plain' : 'gradient'}
+                options={[['plain', 'One color'], ['gradient', 'Gradient']]}
+                onChange={(kind) => set({ backgroundTo: kind === 'plain' ? null : PALETTE.raised })}
               >
-                {s.label}
-              </button>
-            ))}
-          </nav>
-          <div className="min-w-0 flex-1 overflow-y-auto pr-3 pb-2 phone:px-3">
-            {section === 'bars' && (
-              <>
-                {flagWith('bodies', 'Body', <>{color('upColor', 'Rising color')}{color('downColor', 'Falling color')}</>)}
-                {flagWith('borders', 'Borders', <>{follower('borderUpColor', 'Rising border', rising.borderColor)}{follower('borderDownColor', 'Falling border', falling.borderColor)}</>)}
-                {flagWith('wicks', 'Wicks', <>{follower('wickUpColor', 'Rising wick', rising.wickColor)}{follower('wickDownColor', 'Falling wick', falling.wickColor)}</>)}
-                <SwitchRow label="Color by the close before" hint="Otherwise by the bar's own open and close" testId="setting-colorBy" on={settings.colorBy === 'previous'} onChange={(on) => set({ colorBy: on ? 'previous' : 'open' })} />
-                {flag('volume', 'Volume')}
-                <FieldRow label="Decimals">
-                  <select aria-label="Decimals" data-testid="setting-decimals" className={cn(FIELD, 'w-36')} value={settings.decimals ?? ''} onChange={(e) => set({ decimals: e.target.value === '' ? null : Number(e.target.value) })}>
-                    <option value="">Automatic</option>
-                    {[0, 1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
-                      <option key={n} value={n}>
-                        {n}
-                      </option>
-                    ))}
-                  </select>
-                </FieldRow>
-                {isPriceDriven(chartType) && (
-                  <>
-                    {chartType !== 'line_break' && (
-                      <FieldRow label={`${CHART_TYPE_LABELS[chartType]} size`} hint={synthetic.step === null ? 'Chosen from the typical bar' : drawnStep > synthetic.step ? `Too small to draw, shown with ${drawnStep}` : 'In price'}>
-                        {synthetic.step !== null && (
-                          <button type="button" className="h-7 rounded-md px-2 text-[13px] text-ink-muted hover:bg-panel-hover hover:text-ink" onClick={() => onSynthetic({ step: null })}>
-                            Automatic
-                          </button>
-                        )}
-                        <NumberField label="Size" testId="setting-step" value={step} min={1e-9} max={1e12} step={roundStep(step / 10)} onChange={(v) => onSynthetic({ step: v })} />
-                      </FieldRow>
-                    )}
-                    {chartType === 'line_break' && (
-                      <FieldRow label="Lines to break">
-                        <NumberField label="Lines to break" testId="setting-lines" value={synthetic.lines} min={1} max={50} step={1} onChange={(v) => onSynthetic({ lines: Math.round(v) })} />
-                      </FieldRow>
-                    )}
-                    {chartType === 'point_figure' && (
-                      <FieldRow label="Boxes to reverse">
-                        <NumberField label="Boxes to reverse" testId="setting-reversal" value={synthetic.reversal} min={1} max={50} step={1} onChange={(v) => onSynthetic({ reversal: Math.round(v) })} />
-                      </FieldRow>
-                    )}
-                  </>
-                )}
-              </>
-            )}
-            {section === 'legend' && (
-              <>
-                {flag('legendTitle', 'Symbol and interval')}
-                {flag('legendValues', 'Open, high, low and close')}
-                {flag('legendChange', 'Change from the bar before')}
-                {flag('legendVolume', 'Volume')}
-                {flag('indicatorInputs', 'Indicator inputs')}
-                {flag('indicatorValues', 'Indicator values')}
-              </>
-            )}
-            {section === 'scales' && (
-              <>
-                {flag('priceLine', 'Line at the newest price')}
-                {flag('nameLabel', 'Name of the market', 'Beside the newest price')}
-                {flag('percentLabel', 'Change over 24 hours', 'Beside the newest price')}
-                {flag('countdown', "Time to the bar's close")}
-                {flagWith('bidAsk', 'Bid and ask', <>{color('bidColor', 'Bid color')}{color('askColor', 'Ask color')}</>)}
-                {flag('highLow', 'High and low on screen')}
-                {flag('indicatorLabels', 'Newest indicator values')}
-                {flag('plusButton', 'Plus button at the crosshair', 'Adds an alert, an order or a line at that price')}
-                <FieldRow label="Text on both scales">
-                  {color('scaleColor', 'Text color')}
-                  <NumberField label="Text size" testId="setting-scaleSize" value={settings.scaleSize} min={SCALE_SIZES.least} max={SCALE_SIZES.most} step={1} className="w-20" onChange={(size) => set({ scaleSize: Math.round(size) })} />
-                </FieldRow>
-              </>
-            )}
-            {section === 'time' && (
-              <>
-                {flagWith('dayBreaks', 'Lines between days', <>{color('dayBreakColor', 'Color of the lines between days')}<LineField label="Style of the lines between days" testId="setting-dayBreakDash" dash={settings.dayBreakDash} onChange={({ dash }) => dash !== undefined && set({ dayBreakDash: dash })} /></>)}
-                <SelectRow label="Date" testId="setting-dateFormat" value={settings.dateFormat} options={DATE_FORMATS.map((f) => [f, dateText(today, f)])} onChange={(dateFormat) => set({ dateFormat })} />
-                {flag('weekday', 'Day of the week before the date')}
-                <SelectRow label="Hours" testId="setting-hours12" value={settings.hours12 ? '12' : '24'} options={[['24', '24 hours'], ['12', 'AM and PM']]} onChange={(hours) => set({ hours12: hours === '12' })} />
-                <FieldRow label="Space on the right, bars">
-                  <NumberField label="Space on the right" testId="setting-marginRight" value={settings.marginRight} min={0} max={100} step={1} className="w-20" onChange={(marginRight) => set({ marginRight })} />
-                </FieldRow>
-              </>
-            )}
-            {section === 'canvas' && (
-              <>
-                <SelectRow
-                  label="Background"
-                  testId="setting-backgroundKind"
-                  value={settings.backgroundTo === null ? 'plain' : 'gradient'}
-                  options={[['plain', 'One color'], ['gradient', 'Gradient']]}
-                  onChange={(kind) => set({ backgroundTo: kind === 'plain' ? null : PALETTE.raised })}
-                >
-                  {color('background', settings.backgroundTo === null ? 'Background color' : 'Color at the top')}
-                  {settings.backgroundTo !== null && <ColorField label="Color at the bottom" testId="setting-backgroundTo" value={settings.backgroundTo} onChange={(backgroundTo) => set({ backgroundTo })} />}
-                </SelectRow>
-                <SelectRow label="Grid lines" testId="setting-grid" value={settings.grid} options={GRID_OPTIONS} onChange={(grid) => set({ grid })}>
-                  {color('gridColor', 'Grid color', { opacity: { label: 'Opacity', value: settings.gridOpacity, max: 1, onChange: (gridOpacity) => set({ gridOpacity }) } })}
-                  <LineField label="Style of the grid lines" testId="setting-gridDash" dash={settings.gridDash} onChange={({ dash }) => dash !== undefined && set({ gridDash: dash })} />
-                </SelectRow>
-                <FieldRow label="Crosshair">
-                  {color('crosshairColor', 'Crosshair color')}
-                  <LineField
-                    label="Style of the crosshair"
-                    testId="setting-crosshairLine"
-                    width={settings.crosshairWidth}
-                    dash={settings.crosshairDash}
-                    onChange={({ width = settings.crosshairWidth, dash = settings.crosshairDash }) => set({ crosshairWidth: width, crosshairDash: dash })}
-                  />
-                </FieldRow>
-                {flag('watermark', 'Symbol behind the bars')}
-                <FieldRow label="Space above, %">
-                  <NumberField label="Space above" value={settings.marginTop} min={0} max={40} step={1} className="w-20" onChange={(marginTop) => set({ marginTop })} />
-                </FieldRow>
-                <FieldRow label="Space below, %">
-                  <NumberField label="Space below" value={settings.marginBottom} min={0} max={40} step={1} className="w-20" onChange={(marginBottom) => set({ marginBottom })} />
-                </FieldRow>
-              </>
-            )}
-            {section === 'trading' && (
-              <>
-                {flag('orders', 'Waiting orders', 'With their stop and targets')}
-                {flag('positions', 'Open positions', 'With their stop and targets')}
-                {flag('reverseButton', 'Button that turns a position around')}
-                <SelectRow label="Profit on positions" testId="setting-positionProfit" value={settings.positionProfit} options={PROFIT_OPTIONS} onChange={(positionProfit) => set({ positionProfit })} />
-                <SelectRow label="Profit at stops and targets" testId="setting-exitProfit" value={settings.exitProfit} options={PROFIT_OPTIONS} onChange={(exitProfit) => set({ exitProfit })} />
-                {flag('fills', 'Arrows where orders filled')}
-                {flag('fillLabels', 'Quantity and price beside the arrows')}
-                <SwitchField label="Sound when an order fills" testId="setting-fillSound" on={noticing.fillSound} onChange={(fillSound) => setNotices({ fillSound })}>
-                  <Volume label="Volume of the fill sound" testId="setting-fillVolume" field="fillVolume" value={noticing.fillVolume} play={fillChime} />
-                </SwitchField>
-                {noticing.fillSound && <OwnSoundRow volume={noticing.fillVolume} onBefore={noteSound} />}
-              </>
-            )}
-            {section === 'alerts' && (
-              <>
-                {flag('alertLines', 'Lines of alerts')}
-                <SwitchRow label="Messages stay until you close them" hint="Otherwise they go after six seconds" testId="setting-keepAlerts" on={noticing.keepAlerts} onChange={(keepAlerts) => setNotices({ keepAlerts })} />
-                <FieldRow label="Volume of the alert sound">
-                  <Volume label="Volume of the alert sound" testId="setting-alertVolume" field="alertVolume" value={noticing.alertVolume} play={chime} />
-                </FieldRow>
-              </>
-            )}
-          </div>
+                {color('background', settings.backgroundTo === null ? 'Background color' : 'Color at the top')}
+                {settings.backgroundTo !== null && <ColorField label="Color at the bottom" testId="setting-backgroundTo" value={settings.backgroundTo} onChange={(backgroundTo) => set({ backgroundTo })} />}
+              </SelectRow>
+              <SelectRow label="Grid lines" testId="setting-grid" value={settings.grid} options={GRID_OPTIONS} onChange={(grid) => set({ grid })}>
+                {color('gridColor', 'Grid color', { opacity: { label: 'Opacity', value: settings.gridOpacity, max: 1, onChange: (gridOpacity) => set({ gridOpacity }) } })}
+                <LineField label="Style of the grid lines" testId="setting-gridDash" dash={settings.gridDash} onChange={({ dash }) => dash !== undefined && set({ gridDash: dash })} />
+              </SelectRow>
+              <FieldRow label="Crosshair">
+                {color('crosshairColor', 'Crosshair color')}
+                <LineField
+                  label="Style of the crosshair"
+                  testId="setting-crosshairLine"
+                  width={settings.crosshairWidth}
+                  dash={settings.crosshairDash}
+                  onChange={({ width = settings.crosshairWidth, dash = settings.crosshairDash }) => set({ crosshairWidth: width, crosshairDash: dash })}
+                />
+              </FieldRow>
+              {flag('watermark', 'Symbol behind the bars')}
+              <FieldRow label="Space above, %">
+                <NumberField label="Space above" value={settings.marginTop} min={0} max={40} step={1} className="w-20" onChange={(marginTop) => set({ marginTop })} />
+              </FieldRow>
+              <FieldRow label="Space below, %">
+                <NumberField label="Space below" value={settings.marginBottom} min={0} max={40} step={1} className="w-20" onChange={(marginBottom) => set({ marginBottom })} />
+              </FieldRow>
+            </>
+          )}
+          {section === 'trading' && (
+            <>
+              {flag('orders', 'Waiting orders', 'With their stop and targets')}
+              {flag('positions', 'Open positions', 'With their stop and targets')}
+              {flag('reverseButton', 'Button that turns a position around')}
+              <SelectRow label="Profit on positions" testId="setting-positionProfit" value={settings.positionProfit} options={PROFIT_OPTIONS} onChange={(positionProfit) => set({ positionProfit })} />
+              <SelectRow label="Profit at stops and targets" testId="setting-exitProfit" value={settings.exitProfit} options={PROFIT_OPTIONS} onChange={(exitProfit) => set({ exitProfit })} />
+              {flag('fills', 'Arrows where orders filled')}
+              {flag('fillLabels', 'Quantity and price beside the arrows')}
+              <SwitchField label="Sound when an order fills" testId="setting-fillSound" on={noticing.fillSound} onChange={(fillSound) => setNotices({ fillSound })}>
+                <Volume label="Volume of the fill sound" testId="setting-fillVolume" field="fillVolume" value={noticing.fillVolume} play={fillChime} />
+              </SwitchField>
+              {noticing.fillSound && <OwnSoundRow volume={noticing.fillVolume} onBefore={noteSound} />}
+            </>
+          )}
+          {section === 'alerts' && (
+            <>
+              {flag('alertLines', 'Lines of alerts')}
+              <SwitchRow label="Messages stay until you close them" hint="Otherwise they go after six seconds" testId="setting-keepAlerts" on={noticing.keepAlerts} onChange={(keepAlerts) => setNotices({ keepAlerts })} />
+              <FieldRow label="Volume of the alert sound">
+                <Volume label="Volume of the alert sound" testId="setting-alertVolume" field="alertVolume" value={noticing.alertVolume} play={chime} />
+              </FieldRow>
+            </>
+          )}
         </div>
-        <div className="flex h-13 shrink-0 items-center gap-2 px-4 phone:h-16">
-          <TemplateMenu
-            book={templates}
-            settings={settings}
-            onChange={onChange}
-            onReset={() => {
-              onChange(DEFAULT_CHART_SETTINGS);
-              setNotices(DEFAULT_NOTICES);
-              noteSound();
-              void keepFillSound(null);
-            }}
-          />
-          <div className="flex-1" />
-          <button
-            type="button"
-            data-testid="settings-cancel"
-            className="h-8 rounded-md bg-panel-hover px-3 text-[14px] hover:bg-edge-strong"
-            onClick={() => {
-              onChange(before.settings);
-              setNotices(before.notices);
-              if (soundBefore.current !== null) void keepFillSound(soundBefore.current.sound);
-              if (JSON.stringify(before.synthetic) !== JSON.stringify(synthetic)) onSynthetic(before.synthetic);
-              onClose();
-            }}
-          >
-            Cancel
-          </button>
-          <button type="button" data-testid="settings-done" className="h-8 rounded-md bg-ink px-3.5 text-[14px] font-medium text-canvas hover:bg-accent-strong" onClick={onClose}>
-            Done
-          </button>
-        </div>
-      </DialogContent>
-    </Dialog>
+      </div>
+      <div className="flex h-13 shrink-0 items-center gap-2 px-4 phone:h-16">
+        <TemplateMenu
+          book={templates}
+          settings={settings}
+          onChange={onChange}
+          onReset={() => {
+            onChange(DEFAULT_CHART_SETTINGS);
+            setNotices(DEFAULT_NOTICES);
+            noteSound();
+            void keepFillSound(null);
+          }}
+        />
+        <div className="flex-1" />
+        <button
+          type="button"
+          data-testid="settings-cancel"
+          className="h-8 rounded-md bg-panel-hover px-3 text-[14px] hover:bg-edge-strong"
+          onClick={() => {
+            onChange(before.settings);
+            setNotices(before.notices);
+            if (soundBefore.current !== null) void keepFillSound(soundBefore.current.sound);
+            for (const [pane, sizes] of sizesBefore.current) onSynthetic(pane, sizes);
+            onClose();
+          }}
+        >
+          Cancel
+        </button>
+        <button type="button" data-testid="settings-done" className="h-8 rounded-md bg-ink px-3.5 text-[14px] font-medium text-canvas hover:bg-accent-strong" onClick={onClose}>
+          Done
+        </button>
+      </div>
+    </SettingsWindow>
   );
 }
 

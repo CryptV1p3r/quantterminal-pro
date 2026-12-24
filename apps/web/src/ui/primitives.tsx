@@ -75,8 +75,16 @@ export function DialogContent({
   title,
   description,
   dim = true,
+  bar,
   ...props
-}: ComponentProps<typeof DialogPrimitive.Content> & { title: string; description?: string; /** `false` keeps the page visible behind it: settings that show on the chart as they change. */ dim?: boolean }) {
+}: ComponentProps<typeof DialogPrimitive.Content> & {
+  title: string;
+  description?: string;
+  /** `false` keeps the page visible behind it: settings that show on the chart as they change. */
+  dim?: boolean;
+  /** More for the title bar: the handle of a window that can be moved. */
+  bar?: ComponentProps<'div'> | undefined;
+}) {
   return (
     <DialogPrimitive.Portal>
       <DialogPrimitive.Overlay className={cn('fixed inset-0 z-[60]', dim ? 'bg-black/55' : 'bg-transparent')} />
@@ -89,7 +97,7 @@ export function DialogContent({
         )}
         {...props}
       >
-        <div className="flex h-12 shrink-0 items-center gap-2 pr-2.5 pl-4 phone:h-14 phone:pl-5">
+        <div {...bar} className={cn('flex h-12 shrink-0 items-center gap-2 pr-2.5 pl-4 phone:h-14 phone:pl-5', bar?.className)}>
           <DialogPrimitive.Title className="text-sm font-semibold text-ink phone:text-[18px]">{title}</DialogPrimitive.Title>
           {description === undefined ? (
             <DialogPrimitive.Description className="sr-only">{title}</DialogPrimitive.Description>

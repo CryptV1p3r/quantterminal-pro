@@ -5,12 +5,9 @@ import {
   CirclePlus,
   ClipboardCopy,
   Download,
-  Plus,
   Redo2,
   Rewind,
-  Star,
   Undo2,
-  X,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
 
@@ -20,18 +17,12 @@ import { PairMark } from '../coins/PairMark.tsx';
 import { cn } from '../ui/cn.ts';
 import { Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuShortcut, MenuTrigger, Tip } from '../ui/primitives.tsx';
 import { CHART_TYPE_GROUPS, CHART_TYPE_LABELS, type ChartType } from '../chart/types.ts';
-import type { IntervalBook } from './intervals.ts';
+import { intervalLabel } from './intervalGroups.ts';
+import { IntervalMenu, type IntervalChoice } from './IntervalMenu.tsx';
 import { ChartTypeIcon } from './toolIcons.tsx';
 
 const BUTTON = 'flex h-8 items-center gap-1.5 rounded-md px-2 text-[14px] text-ink hover:bg-panel-hover disabled:pointer-events-none disabled:opacity-40 data-[state=open]:bg-panel-hover';
 const ICON_BUTTON = 'grid size-8 place-items-center rounded-md text-ink-muted hover:bg-panel-hover hover:text-ink disabled:pointer-events-none disabled:opacity-35 data-[state=open]:bg-panel-hover';
-
-const UNIT_GROUPS: Record<string, string> = { s: 'Seconds', m: 'Minutes', h: 'Hours', d: 'Days', w: 'Weeks', M: 'Months' };
-
-/** `30s` → Seconds, `1m` → Minutes, `4h` → Hours, `1d` → Days, `1w` → Weeks, `1M` → Months. */
-function unitOf(tf: string): string {
-  return UNIT_GROUPS[tf.at(-1) ?? ''] ?? 'Other';
-}
 
 export const BADGE_TEXT: Record<Badge, string> = {
   off: 'Live data off',
@@ -68,13 +59,7 @@ interface TopToolbarProps {
   compareChoices: readonly string[];
   compare: readonly string[];
   onCompare: (instrument: string, on: boolean) => void;
-  timeframe: string | null;
-  /** Timeframes of loaded bars and of the live venue's streams. */
-  timeframes: readonly { tf: string; live: boolean; loaded: boolean }[];
-  onTimeframe: (tf: string) => void;
-  /** Starred and hand-made intervals. */
-  intervals: IntervalBook;
-  onCustomInterval: () => void;
+  interval: IntervalChoice;
   chartType: ChartType;
   onChartType: (type: ChartType) => void;
   indicatorsReady: boolean;
@@ -104,11 +89,10 @@ interface TopToolbarProps {
 export function TopToolbar(p: TopToolbarProps) {
   const symbol = p.instrument?.split('@')[0] ?? null;
   const venue = p.instrument?.split('@')[1] ?? null;
-  const groups = new Map<string, typeof p.timeframes>();
-  for (const t of p.timeframes) groups.set(unitOf(t.tf), [...(groups.get(unitOf(t.tf)) ?? []), t]);
-  const starred = p.intervals.favorites.filter((tf) => p.timeframes.some((t) => t.tf === tf));
+  const { timeframe } = p.interval;
+  const starred = p.interval.book.favorites.filter(p.interval.available);
   /** The strip already says which interval is on, where it fits. */
-  const onStrip = p.timeframe !== null && starred.includes(p.timeframe);
+  const onStrip = timeframe !== null && starred.includes(timeframe);
   const latency = p.live.badge === 'live' && p.live.latencyMs !== null ? Math.max(0, Math.round(p.live.latencyMs)) : null;
   return (
     <div data-testid="toolbar" role="toolbar" aria-label="Chart toolbar" className="@container/toolbar flex h-[46px] shrink-0 items-center gap-0.5 border-b border-panel-edge px-2">
@@ -179,68 +163,19 @@ export function TopToolbar(p: TopToolbarProps) {
               key={tf}
               type="button"
               data-testid={`favorite-interval-${tf}`}
-              aria-pressed={tf === p.timeframe}
+              aria-pressed={tf === timeframe}
               className="tnum h-8 rounded-md px-2 text-[14px] text-ink-muted hover:bg-panel-hover hover:text-ink aria-pressed:bg-panel-raised aria-pressed:font-medium aria-pressed:text-ink"
-              onClick={() => p.onTimeframe(tf)}
+              onClick={() => p.interval.onPick(tf)}
             >
-              {tf}
+              {intervalLabel(tf)}
             </button>
           ))}
         </div>
       )}
-      <Menu modal={false}>
-        <Tip label="Interval">
-          <MenuTrigger asChild>
-            <button type="button" data-testid="timeframe-button" data-timeframe={p.timeframe ?? ''} aria-label="Interval" className={cn(BUTTON, 'tnum min-w-10 justify-center font-medium', onStrip && '@[1100px]/toolbar:min-w-0 @[1100px]/toolbar:px-1')} disabled={p.timeframes.length === 0}>
-              <span className={cn(onStrip && '@[1100px]/toolbar:hidden')}>{p.timeframe ?? '—'}</span>
-              {onStrip && <ChevronDown className="hidden size-4 text-ink-muted @[1100px]/toolbar:block" />}
-            </button>
-          </MenuTrigger>
-        </Tip>
-        <MenuContent className="min-w-52">
-          <MenuRadioGroup value={p.timeframe ?? ''} onValueChange={p.onTimeframe}>
-            {[...groups].map(([unit, list], i) => (
-              <div key={unit}>
-                {i > 0 && <MenuSeparator />}
-                <MenuLabel>{unit}</MenuLabel>
-                {list.map((t) => (
-                  <MenuRadioItem
-                    key={t.tf}
-                    value={t.tf}
-                    data-testid={`timeframe-option-${t.tf}`}
-                    className="group tnum data-[state=checked]:bg-edge-strong data-[state=checked]:font-medium"
-                  >
-                    <span className="flex-1">{t.tf}</span>
-                    {t.live && <span className="text-[12px] text-up">live</span>}
-                    {!t.live && t.loaded && <span className="text-[12px] text-ink-faint">lake</span>}
-                    {p.intervals.custom.includes(t.tf) && (
-                      <button
-                        type="button"
-                        data-testid={`interval-remove-${t.tf}`}
-                        aria-label={`Remove ${t.tf}`}
-                        className="grid size-6 place-items-center rounded text-ink-muted opacity-0 group-hover:opacity-100 hover:bg-edge-strong hover:text-ink focus-visible:opacity-100"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          p.intervals.remove(t.tf);
-                        }}
-                      >
-                        <X className="size-3.5!" />
-                      </button>
-                    )}
-                    <IntervalStar tf={t.tf} on={p.intervals.favorites.includes(t.tf)} onStar={p.intervals.star} />
-                  </MenuRadioItem>
-                ))}
-              </div>
-            ))}
-          </MenuRadioGroup>
-          <MenuSeparator />
-          <MenuItem data-testid="interval-custom" onSelect={p.onCustomInterval}>
-            <Plus />
-            Other interval
-            <MenuShortcut>Type a number</MenuShortcut>
-          </MenuItem>
-        </MenuContent>
-      </Menu>
+      <IntervalMenu choice={p.interval} className={cn(BUTTON, 'tnum min-w-10 justify-center font-medium', onStrip && '@[1100px]/toolbar:min-w-0 @[1100px]/toolbar:px-1')}>
+        <span className={cn(onStrip && '@[1100px]/toolbar:hidden')}>{timeframe === null ? '—' : intervalLabel(timeframe)}</span>
+        {onStrip && <ChevronDown className="hidden size-4 text-ink-muted @[1100px]/toolbar:block" />}
+      </IntervalMenu>
       <Menu modal={false}>
         <Tip label={CHART_TYPE_LABELS[p.chartType]}>
           <MenuTrigger asChild>
@@ -329,23 +264,4 @@ export function TopToolbar(p: TopToolbarProps) {
 
 function Sep() {
   return <span aria-hidden="true" className="w-3 shrink-0" />;
-}
-
-function IntervalStar({ tf, on, onStar }: { tf: string; on: boolean; onStar: (tf: string, on: boolean) => void }) {
-  return (
-    <button
-      type="button"
-      data-testid={`interval-star-${tf}`}
-      aria-pressed={on}
-      aria-label={on ? `Take ${tf} off the toolbar` : `Keep ${tf} on the toolbar`}
-      title={on ? 'Take off the toolbar' : 'Keep on the toolbar'}
-      className={cn('grid size-6 place-items-center rounded hover:bg-edge-strong focus-visible:opacity-100', on ? 'text-warn' : 'text-ink-faint opacity-0 group-hover:opacity-100')}
-      onClick={(e) => {
-        e.stopPropagation();
-        onStar(tf, !on);
-      }}
-    >
-      <Star className={cn('size-3.5!', on && 'fill-warn text-warn!')} strokeWidth={1.75} />
-    </button>
-  );
 }

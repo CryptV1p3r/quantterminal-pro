@@ -83,7 +83,7 @@ async def test_a_long_becomes_a_short_with_its_exits_mirrored(
     short = engine.get(order["order_id"])
     assert (short.state, short.open_qty) == ("BRACKETS_ACTIVE", 1.0)
     positions = (await http.get("/v1/accounts/acct/positions", headers=AUTH)).json()
-    assert [p["net_qty"] for p in positions] == [-1.0]
+    assert [p["net_qty"] for p in positions if p["net_qty"]] == [-1.0]
 
     # And back again: a short becomes a long.
     again = await http.post(f"/v1/brackets/{order['order_id']}/reverse", headers=AUTH)
@@ -91,7 +91,7 @@ async def test_a_long_becomes_a_short_with_its_exits_mirrored(
     assert (back["side"], back["stop_loss_leg"]["stop_price"]) == ("BUY", 95.0)
     await settle(engine, paper)
     positions = (await http.get("/v1/accounts/acct/positions", headers=AUTH)).json()
-    assert [p["net_qty"] for p in positions] == [1.0]
+    assert [p["net_qty"] for p in positions if p["net_qty"]] == [1.0]
 
     rows = await fills(http)
     assert [(f["role"], f["side"], f["price"]) for f in rows] == [

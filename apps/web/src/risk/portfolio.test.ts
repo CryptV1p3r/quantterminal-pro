@@ -136,6 +136,11 @@ describe('risk cockpit inputs', () => {
     expect(unmatched).toEqual(['AAPL@ibkr']);
   });
 
+  it('leaves out a market held long and short in the same size', () => {
+    const { rows } = holdingsFromPositions([position('SPY', 'ibkr', 0.3, 499), position('SPY', 'ibkr', -0.1, 499), position('SPY', 'ibkr', -0.2, 499), position('TLT', 'ibkr', 2, 91)], source);
+    expect(rows.map((r) => [r.instrument, r.quantity])).toEqual([['TLT@nasdaq', 2]]);
+  });
+
   it('builds custom scenarios from percentages and basis points', () => {
     const s = customScenario(1, '', { BTC: -30, SPY: null }, 50);
     expect(s).toMatchObject({ id: 'custom_1', kind: 'custom', shocks: { BTC: -0.3 }, rates_bp: 50, name: 'Custom: BTC -30.0%, yields +50 bp' });

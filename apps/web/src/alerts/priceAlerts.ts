@@ -5,7 +5,7 @@
  * the alert.
  */
 
-import { timeframeDurationMs, type NormalizedBar } from '@quantterminal/sdk';
+import { isValidTimeframe, type NormalizedBar } from '@quantterminal/sdk';
 
 import { readInstance, type ParamValue } from '../indicators/instance.ts';
 
@@ -323,7 +323,7 @@ export function readAlerts(raw: string | null): PriceAlert[] {
         instrument: v.instrument,
         ...clause,
         more,
-        timeframe: typeof v.timeframe === 'string' && timeframeDurationMs(v.timeframe) !== undefined ? v.timeframe : null,
+        timeframe: typeof v.timeframe === 'string' && isValidTimeframe(v.timeframe) ? v.timeframe : null,
         atClose: v.atClose === true,
         message: typeof v.message === 'string' ? v.message.slice(0, 200) : '',
         once: v.once !== false,

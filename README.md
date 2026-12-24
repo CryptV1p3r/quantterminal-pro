@@ -90,6 +90,11 @@ once is known to others: cancel it at the exchange, then make a new one.
   coloring by the close before, the grid, the crosshair, a plain or gradient background, the text on the scales, the
   market's name, its change in percent and the bid and ask beside the price, lines between days, the date format and
   AM/PM. **Template** at the bottom keeps a look under a name and switches between the ones you kept.
+  Drag this window, or the settings of an indicator or a drawing, by its title to see the chart behind it: every change
+  shows at once, and the chart can be moved and zoomed while the window is open.
+* **Intervals:** the arrow beside the intervals opens the menu, from one second to twelve months. A green dot means that the
+  interval is live, a grey one that it is not. Type an interval to find or add it (`7m`, `2h`), click a star to keep it on the
+  toolbar, and press the pencil to remove the ones you added.
 * The workspace comes back as you left it. `Ctrl+S` saves it as a named layout.
 * `Alt+A` sets an alert at the pointer: a level, a price channel, or a move in percent, once or every time, for as long
   as you say, with a sound. The bell of a selected drawing sets one on its line or area, and the alert follows when you
@@ -104,6 +109,9 @@ once is known to others: cancel it at the exchange, then make a new one.
   market and the same size opened the other way, with the stop and the targets at the same distances. An arrow marks
   every fill, with a sound. The chart settings under **Trading** hide any of it, show profit in money, percent or both, and
   take a sound file of your own for fills, which stays in your browser.
+* **Sell and Buy** at the top left of the chart light up red and blue once the OMS is connected. One press places a paper
+  trade at the market in the quantity between them, with a stop 0.5 % and a target 1 % away that you can drag. A buy and a
+  sell on the same market are two positions side by side. On a real account the buttons open the order ticket first.
 * **Replay** plays the past back: click the bar to start after, or take a date, the first bar or a random one. `Shift`
   with the arrow keys plays, pauses and steps, and paper orders fill on the replayed prices.
 * The **Strategy Tester** reports the account beside buying and holding, drawdowns, results by month, quarter, year and

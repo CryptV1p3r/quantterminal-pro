@@ -3,6 +3,7 @@ import { useMemo } from 'react';
 
 import { latestRatings, ratingWord } from '../indicators/ratings.ts';
 import { cn } from '../ui/cn.ts';
+import { intervalLabel } from './intervalGroups.ts';
 
 const toneOf = (value: number) => (value > 0.1 ? 'text-up' : value < -0.1 ? 'text-down' : 'text-ink-muted');
 
@@ -29,7 +30,7 @@ export function Technicals({ bars, timeframe }: TechnicalsProps) {
   return (
     <div data-testid="inspector-technicals" data-rating={word} className="mt-3" title="26 common indicators vote buy, sell or neutral on the newest bar. A summary of indicators, not advice.">
       <div className="mb-1.5 flex items-baseline justify-between text-[12px] text-ink-faint">
-        <span>Technicals on {timeframe}</span>
+        <span>Technicals on {intervalLabel(timeframe)}</span>
         <span className={cn('text-[13.5px] font-medium', toneOf(ratings.overall))}>{word}</span>
       </div>
       <div className="relative flex gap-0.5">

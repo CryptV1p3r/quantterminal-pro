@@ -4,9 +4,10 @@
  * the lake are listed whether or not their bars are in memory; `stored` gives the one to read.
  */
 
-import { summarizeBars, timeframeDurationMs, type BarSeriesSummary, type NormalizedBar } from '@quantterminal/sdk';
+import { summarizeBars, type BarSeriesSummary, type NormalizedBar } from '@quantterminal/sdk';
 
 import { isStored, type CatalogSeries, type StoredSeries } from '../data/lakeSeries.ts';
+import { byDuration, spanOf } from './barSpan.ts';
 import { TIMEFRAMES, canResample, resample } from './resample.ts';
 import type { Available } from './state.ts';
 
@@ -23,8 +24,6 @@ export interface ResolvedBars {
   /** The timeframe the bars were aggregated from, when resampled. */
   resampledFrom: string | null;
 }
-
-const duration = (tf: string) => timeframeDurationMs(tf) ?? Number.POSITIVE_INFINITY;
 
 /** Resampled bars per source array, so catalogs rebuilt for other series (live ticks) reuse them. */
 const resampled = new WeakMap<readonly NormalizedBar[], Map<string, NormalizedBar[]>>();
@@ -75,7 +74,7 @@ export class SeriesCatalog {
       list.push({ series: s, timeframe: id.timeframe });
       this.byInstrument.set(instrumentOf(id), list);
     }
-    for (const list of this.byInstrument.values()) list.sort((a, b) => duration(a.timeframe) - duration(b.timeframe));
+    for (const list of this.byInstrument.values()) list.sort((a, b) => byDuration(a.timeframe, b.timeframe));
   }
 
   /** Instruments, sorted. */
@@ -96,7 +95,7 @@ export class SeriesCatalog {
     const native = (this.byInstrument.get(instrument) ?? []).map((e) => e.timeframe);
     const out = new Set(native);
     for (const tf of TIMEFRAMES) if (native.some((n) => canResample(n, tf))) out.add(tf);
-    return [...out].sort((a, b) => duration(a) - duration(b));
+    return [...out].sort(byDuration);
   }
 
   /** The native series of `timeframe` (the finest when `null`), or the coarsest that aggregates into it. */
@@ -116,7 +115,7 @@ export class SeriesCatalog {
   nearest(instrument: string, timeframe: string): string | null {
     if (this.has(instrument, timeframe)) return timeframe;
     const offered = this.timeframes(instrument);
-    return offered.find((tf) => duration(tf) > duration(timeframe)) ?? offered.at(-1) ?? null;
+    return offered.find((tf) => spanOf(tf) > spanOf(timeframe)) ?? offered.at(-1) ?? null;
   }
 
   /** The lake series behind `instrument` in `timeframe`; `null` when there is none or it is not the lake's. */
