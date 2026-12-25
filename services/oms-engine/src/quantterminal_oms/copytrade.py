@@ -681,11 +681,12 @@ class CopyRouter:
             return
         expected = preview.expected_avg_price
         if order.entry_type != "MARKET":
-            # A limit (or stop-limit) copy never fills worse than its limit price.
-            if order.side == "BUY":
-                expected = min(expected, order.entry_price)
-            else:
-                expected = max(expected, order.entry_price)
+            # A limit (or stop-limit) copy never fills worse than its limit price. The entry
+            # price of a stop-limit is its trigger; the policy may allow a limit beyond it.
+            limit = order.entry_price
+            if order.entry_type == "STOP_LIMIT" and leader.policy.entry_limit_price is not None:
+                limit = leader.policy.entry_limit_price
+            expected = min(expected, limit) if order.side == "BUY" else max(expected, limit)
         mid = preview.mid_price
         if mid == 0:
             reason = "no market price to measure slippage from"

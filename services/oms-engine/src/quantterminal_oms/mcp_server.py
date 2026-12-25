@@ -21,6 +21,7 @@ import functools
 import os
 from collections.abc import Awaitable, Callable
 from typing import Any, Final, Literal, ParamSpec, TypeVar
+from urllib.parse import quote
 
 import httpx
 from mcp.server.mcpserver import MCPServer
@@ -69,6 +70,13 @@ def _detail(response: httpx.Response) -> str:
     if isinstance(detail, dict) and "message" in detail:
         return f"{detail['message']} (at {detail.get('start')}..{detail.get('end')})"
     return str(detail)[:1_000]
+
+
+def _segment(value: str) -> str:
+    """An id as one segment of an address, so that it can name nothing but that id."""
+    if value in ("", ".", "..") or "/" in value:
+        raise ValueError(f"{value!r} is not an id")
+    return quote(value, safe="")
 
 
 def build_server(
@@ -135,7 +143,7 @@ def build_server(
             )
 
     async def check_alert_action(alert_id: str, doing: str) -> dict[str, Any]:
-        alert: dict[str, Any] = await call("GET", f"/v1/smart-alerts/{alert_id}")
+        alert: dict[str, Any] = await call("GET", f"/v1/smart-alerts/{_segment(alert_id)}")
         action = alert.get("action")
         if action is not None:
             await check_venue(str(action["venue"]), doing)
@@ -162,7 +170,7 @@ def build_server(
     @tool(_READ)
     async def get_bracket(order_id: str) -> dict[str, Any]:
         """One bracket with its venue orders."""
-        found: dict[str, Any] = await call("GET", f"/v1/brackets/{order_id}")
+        found: dict[str, Any] = await call("GET", f"/v1/brackets/{_segment(order_id)}")
         return found
 
     @tool(_READ)
@@ -170,7 +178,7 @@ def build_server(
         """Open positions of an account (canonical PortfolioPosition rows)."""
         params = {"venue": venue} if venue else {}
         found: list[dict[str, Any]] = await call(
-            "GET", f"/v1/accounts/{account_id}/positions", params=params
+            "GET", f"/v1/accounts/{_segment(account_id)}/positions", params=params
         )
         return found
 
@@ -238,19 +246,21 @@ def build_server(
     @tool(_DESTRUCTIVE)
     async def cancel_bracket(order_id: str) -> dict[str, Any]:
         """Cancels a bracket: unfilled orders are cancelled; a filled position stays open."""
-        found: dict[str, Any] = await call("POST", f"/v1/brackets/{order_id}/cancel")
+        found: dict[str, Any] = await call("POST", f"/v1/brackets/{_segment(order_id)}/cancel")
         return found
 
     @tool(_DESTRUCTIVE)
     async def flatten_bracket(order_id: str) -> dict[str, Any]:
         """Cancels a bracket's orders and closes its position at market."""
-        found: dict[str, Any] = await call("POST", f"/v1/brackets/{order_id}/flatten")
+        found: dict[str, Any] = await call("POST", f"/v1/brackets/{_segment(order_id)}/flatten")
         return found
 
     @tool(_READ)
     async def graduation_status(strategy_hash: str) -> dict[str, Any]:
         """Whether a strategy may trade live: its latest six-check validation on the OMS."""
-        found: dict[str, Any] = await call("GET", f"/v1/strategies/graduations/{strategy_hash}")
+        found: dict[str, Any] = await call(
+            "GET", f"/v1/strategies/graduations/{_segment(strategy_hash)}"
+        )
         return found
 
     @tool(_READ)
@@ -309,7 +319,11 @@ def build_server(
     @tool(_READ)
     async def smart_alert_events(alert_id: str | None = None, limit: int = 20) -> list[Any]:
         """The latest fires, errors and recoveries (with any bracket each fire sent)."""
-        path = f"/v1/smart-alerts/{alert_id}/events" if alert_id else "/v1/smart-alerts/events"
+        path = (
+            f"/v1/smart-alerts/{_segment(alert_id)}/events"
+            if alert_id
+            else "/v1/smart-alerts/events"
+        )
         found: list[Any] = await call("GET", path, params={"limit": max(1, min(limit, 1_000))})
         return found
 
@@ -319,7 +333,7 @@ def build_server(
         latest bar, the OMS sends the bracket."""
         alert = await check_alert_action(alert_id, "running an alert with an armed bracket")
         del alert
-        found: dict[str, Any] = await call("POST", f"/v1/smart-alerts/{alert_id}/run")
+        found: dict[str, Any] = await call("POST", f"/v1/smart-alerts/{_segment(alert_id)}/run")
         return found
 
     @tool(_WRITE)
@@ -328,14 +342,14 @@ def build_server(
         if armed:
             await check_alert_action(alert_id, "arming a bracket")
         found: dict[str, Any] = await call(
-            "POST", f"/v1/smart-alerts/{alert_id}/arm", json={"armed": armed}
+            "POST", f"/v1/smart-alerts/{_segment(alert_id)}/arm", json={"armed": armed}
         )
         return found
 
     @tool(_DESTRUCTIVE)
     async def delete_smart_alert(alert_id: str) -> dict[str, str]:
         """Deletes an alert and its events (brackets it already sent stay in the OMS)."""
-        await call("DELETE", f"/v1/smart-alerts/{alert_id}")
+        await call("DELETE", f"/v1/smart-alerts/{_segment(alert_id)}")
         return {"deleted": alert_id}
 
     return server

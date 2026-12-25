@@ -113,6 +113,37 @@ async def test_tools_are_listed_with_their_risk(
     assert annotations["flatten_bracket"].destructive_hint
 
 
+BY_ID = {
+    "get_bracket": "order_id",
+    "cancel_bracket": "order_id",
+    "flatten_bracket": "order_id",
+    "positions": "account_id",
+    "graduation_status": "strategy_hash",
+    "smart_alert_events": "alert_id",
+    "run_smart_alert": "alert_id",
+    "arm_smart_alert": "alert_id",
+    "delete_smart_alert": "alert_id",
+}
+
+
+@pytest.mark.parametrize("tool", BY_ID)
+async def test_an_id_stays_one_segment_of_the_address(tool: str) -> None:
+    sent: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(request.url.raw_path.decode())
+        return httpx.Response(404, json={"detail": "unknown"})
+
+    server = build_server("http://oms", TOKEN, transport=httpx.MockTransport(answer))
+    async with Client(server) as client:
+        for wrong in ("../health", "b1/orders?", "a/b", "..", "."):
+            assert "is not an id" in await error_of(client, tool, **{BY_ID[tool]: wrong})
+        assert sent == []
+        await error_of(client, tool, **{BY_ID[tool]: "%2e%2e?a#b c"})
+    assert len(sent) == 1
+    assert "/%252e%252e%3Fa%23b%20c" in sent[0]
+
+
 async def test_paper_brackets_and_the_live_guard(
     oms: tuple[httpx.ASGITransport, Engine, Path],
 ) -> None:

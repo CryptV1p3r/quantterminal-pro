@@ -21,8 +21,9 @@ Hyperliquid reports cumulative P&L, so its returns ignore deposits and withdrawa
 returned (the Flex token travels in a query string by IBKR's design, so a filter on the
 ``httpx`` logger redacts it, and upstream errors are reported without URLs). A record keeps
 the series it measured, the SHA-256 of that series, the metrics and the signed envelope; it is
-immutable (SQLite triggers refuse updates and deletes). A creator can attach their records to
-their marketplace listings as the listing's verified live track record.
+immutable (SQLite triggers refuse updates and deletes). It names the account and its balances, so
+only its owner and the administrator read it, until the owner attaches it to a marketplace listing
+as the listing's verified live track record.
 """
 
 from __future__ import annotations
@@ -502,6 +503,16 @@ class TrackRecords:
             )
         return [self.record(r[0], series=False) for r in rows]
 
+    def readable(self, who: Principal, record_id: str) -> dict[str, Any]:
+        """A record names the account and what is in it: only its owner, the administrator and,
+        once its owner links it to a listing, everyone reads it. Raises ``KeyError``."""
+        view = self.record(record_id)
+        if not (who.admin or view["user_id"] == who.user_id) and not self._read(
+            "SELECT 1 FROM tr_links WHERE record_id = ? LIMIT 1", (record_id,)
+        ):
+            raise KeyError(record_id)
+        return view
+
     # -- Hyperliquid -------------------------------------------------------------------------------
 
     def challenge(self, who: Principal, body: ChallengeIn) -> dict[str, Any]:
@@ -726,13 +737,18 @@ class TrackRecords:
             return await guard(records.ibkr(who, body))
 
         @router.get("/v1/track-records")
-        async def listing(user_id: str | None = None) -> list[dict[str, Any]]:
-            return records.records(user_id)
+        async def listing(who: Caller, user_id: str | None = None) -> list[dict[str, Any]]:
+            """The caller's own records; the administrator's list has everyone's."""
+            if who.admin:
+                return records.records(user_id)
+            if user_id not in (None, who.user_id):
+                raise HTTPException(403, "a user's track records are theirs to show on a listing")
+            return records.records(who.user_id)
 
         @router.get("/v1/track-records/{record_id}")
-        async def one(record_id: str) -> dict[str, Any]:
+        async def one(record_id: str, who: Caller) -> dict[str, Any]:
             try:
-                return records.record(record_id)
+                return records.readable(who, record_id)
             except KeyError:
                 raise HTTPException(404, f"unknown track record {record_id}") from None
 

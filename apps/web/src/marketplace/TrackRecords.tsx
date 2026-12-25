@@ -186,6 +186,7 @@ export function TrackRecords({ ctx }: { ctx: MarketContext }) {
         <span className="text-ink-muted">This page sends your credentials once over your OMS connection, then clears them. The OMS does not store or log them, and it refuses keys that can trade or withdraw.</span>
       </div>
       <div data-testid="track-records" className="flex flex-col gap-1.5 overflow-auto">
+        <span className="text-ink-muted">Only you and the server's administrator see your records. Linking one to a listing shows its account and balances to everyone who can open the listing.</span>
         {records.length === 0 && <span className="text-ink-muted">No verified track records yet.</span>}
         {records.map(({ view, ok }) => {
           const m = view.record.metrics;

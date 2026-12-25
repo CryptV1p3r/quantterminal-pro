@@ -72,3 +72,11 @@ paths:
   The client id in a stream message only decides whether the message is held until that answer arrives.
 * Copy router: whether the follower still holds the account is read again at every copy, and until the leader's entry fills its price
   is only what the leader wrote down, so the market's own price counts too for the size of a copy and for its slippage.
+* Copy router: the entry price of a stop-limit is its trigger. The worst price it can fill at is `policy.entry_limit_price`.
+* Ledger: `draft` screens a call on a thread (it may read the lake) and `record` publishes it on the event loop, where the bracket
+  cannot change in between. A new way to move an order of a published call goes through the engine's guard (`_keep_published_call`).
+* OMS MCP server: an id goes into an address only through `_segment`; httpx resolves `..` in a path before it sends it.
+* Paper venue: `Venue` code runs inside the price feed, which serves every account, so an error with one order must not leave it.
+  `_too_large` keeps values finite, `_emit` and `PaperFeed._deliver` go on with the next event or market, `_run` connects again.
+* Paper venue: an ended order is forgotten an hour after its end or, if it ended before a restart, an hour after that start. The engine
+  has asked about it by then; forgetting it by its own time would lose a fill that the engine had not stored before a long stop.

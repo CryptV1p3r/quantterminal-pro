@@ -4,10 +4,11 @@ to the OMS execution ticket behind them, resolved from what that ticket actually
 **Publication.** A call is published from a bracket the author owns (``POST
 /v1/social/signals`` with its ``order_id`` and a thesis). The numbers come from the bracket,
 never from the author: the direction from its side, the entry from its limit (or the average
-fill), the stop from its initial stop and the target from its take-profit legs weighted by
-quantity. A bracket can back one call only, and only while it is live and before its entry
-has filled for more than ``max_fill_age_s``: an author cannot wait for a trade to work and
-then claim it. Once published, the bracket's entry can no longer be moved.
+fill), the stop from where it stands (once the entry has filled, not nearer than where it
+started) and the target from its take-profit legs weighted by quantity. A bracket can back one
+call only, and only while it is live and before its entry has filled for more than
+``max_fill_age_s``: an author cannot wait for a trade to work and then claim it. Once published,
+the bracket's entry can no longer be moved, and its stop no farther away than its readers saw it.
 
 **Screening.** Before publication the Rust core screens the call for spam and
 pump-and-dump patterns (:func:`quantterminal.social.screen`, with the author's recent posts,
@@ -16,10 +17,10 @@ bars). ``block`` refuses the call (422 with the findings); ``flag`` publishes it
 findings shown next to it.
 
 **Resolution.** When the bracket finishes, the call resolves on its own: the realized R
-multiple is the bracket's net P&L (``realized_pnl``, fees already deducted) over its initial
-risk, ``realized_pnl / (entry_filled * |entry_avg - initial_stop|)``, and a bracket cancelled
-before any fill resolves at 0 R. The author's reputation (mean R, Sortino and Calmar of the R
-series, shrunk for short records and decayed toward neutral with inactivity; see
+multiple is the bracket's net P&L (``realized_pnl``, fees already deducted) over the risk it was
+published with, ``realized_pnl / (entry_filled * |entry_avg - stop_price|)``, and a bracket
+cancelled before any fill resolves at 0 R. The author's reputation (mean R, Sortino and Calmar
+of the R series, shrunk for short records and decayed toward neutral with inactivity; see
 :func:`quantterminal.social.reputation`) and the call's Sharpe contribution are computed at
 that moment.
 
@@ -51,10 +52,11 @@ from quantterminal import VerifiedSignal, social
 
 from .attest import Attestor, canonical, verify
 from .auth import Caller, own
-from .domain import EntryMoveRequested
+from .domain import EntryMoveRequested, StopMoveRequested
 from .engine import Engine, UserRequest
 from .identity import ADMIN_ID, Identity, Principal, UnknownUserError
 from .machine import InvalidRequestError, ManagedBracket
+from .numeric import to_step
 
 GENESIS = "0" * 64
 HOUR_MS = 3_600_000
@@ -161,16 +163,42 @@ def weighted_target(b: ManagedBracket) -> float:
     return sum(leg.target_price * leg.qty_fraction for leg in legs) / total
 
 
+def call_stop(b: ManagedBracket) -> float:
+    """The stop a call shows: the one in force, or where it started if it has moved nearer since
+    the entry filled, because that is the risk the trade took."""
+    stop = b.order.stop_loss_leg.stop_price
+    if b.progress.entry_filled <= 0:
+        return stop
+    farther = min if b.order.side == "BUY" else max
+    return farther(stop, b.progress.initial_stop)
+
+
 def realized_r(b: ManagedBracket, planned_entry: float, planned_stop: float) -> float:
-    """The bracket's realized R multiple (0 when the entry never filled)."""
+    """The realized R multiple of a bracket published with ``planned_stop`` (0 when the entry
+    never filled)."""
     p = b.progress
     if p.entry_filled <= 0:
         return 0.0
     entry = p.entry_avg if p.entry_avg is not None else planned_entry
-    risk = abs(entry - p.initial_stop)
+    risk = abs(entry - planned_stop)
     if not risk > 0:
         risk = abs(planned_entry - planned_stop)
     return p.realized_pnl / (p.entry_filled * risk)
+
+
+@dataclass(frozen=True)
+class Draft:
+    """A call that passed the screen, and what the screen saw of its bracket."""
+
+    who: Principal
+    body: PublishIn
+    report: dict[str, Any]
+    levels: tuple[float, float, float]
+
+
+def levels(b: ManagedBracket) -> tuple[float, float, float]:
+    """Entry, stop and target as the bracket has them."""
+    return (b.order.entry_price, b.order.stop_loss_leg.stop_price, weighted_target(b))
 
 
 MarketSource = Callable[[str, str], dict[str, list[float]] | None]
@@ -234,14 +262,29 @@ class SignalLedger:
             )
         self._unlisten: Callable[[], None] | None = None
         self._listeners: list[Callable[[dict[str, Any]], None]] = []
-        engine.guard(self._keep_published_entry)
+        engine.guard(self._keep_published_call)
 
-    def _keep_published_entry(self, request: UserRequest) -> None:
-        """The entry of a published call stays where its readers saw it."""
-        if isinstance(request, EntryMoveRequested) and self._read(
-            "SELECT 1 FROM signals WHERE linked_execution_id = ?", (request.order_id,)
-        ):
+    def _keep_published_call(self, request: UserRequest) -> None:
+        """The entry of a published call stays where its readers saw it, and the stop goes no
+        farther away: the call is measured by that risk."""
+        if not isinstance(request, EntryMoveRequested | StopMoveRequested):
+            return
+        rows = self._read(
+            "SELECT signal_id FROM signals WHERE linked_execution_id = ?", (request.order_id,)
+        )
+        if not rows:
+            return
+        if isinstance(request, EntryMoveRequested):
             raise InvalidRequestError("this order backs a published call, so its entry cannot move")
+        b = self.engine.get(request.order_id)
+        published = float(self._publication(rows[0][0])["signal"]["stop_price"])
+        farther = min if b.order.side == "BUY" else max
+        limit = farther(published, b.order.stop_loss_leg.stop_price)
+        price = to_step(request.stop_price, b.spec.tick_size)
+        if price != limit and farther(price, limit) == price:
+            raise InvalidRequestError(
+                f"this order backs a published call, so its stop cannot go beyond {limit:g}"
+            )
 
     def close(self) -> None:
         with self._lock:
@@ -416,7 +459,7 @@ class SignalLedger:
             "text": text,
             "direction": direction_of(b),
             "entry_price": entry,
-            "stop_price": b.progress.initial_stop,
+            "stop_price": call_stop(b),
             "target_price": weighted_target(b),
             "recent_texts": recent,
             "posts_last_hour": hour,
@@ -452,8 +495,8 @@ class SignalLedger:
         )
         return report
 
-    def publish(self, who: Principal, body: PublishIn) -> dict[str, Any]:
-        """Publishes a call backed by bracket ``body.order_id``; raises
+    def draft(self, who: Principal, body: PublishIn) -> Draft:
+        """Checks and screens a call, which may read bars from the lake; raises
         :class:`PublicationError` or :class:`ScreenBlockedError`."""
         now = self.engine.clock()
         b = self._bracket(who, body.order_id)
@@ -463,6 +506,19 @@ class SignalLedger:
         )
         if report["verdict"] == "block":
             raise ScreenBlockedError(report)
+        return Draft(who, body, report, levels(b))
+
+    def record(self, draft: Draft) -> dict[str, Any]:
+        """Publishes a draft backed by its bracket. Runs on the event loop, like the engine, so
+        the bracket cannot change between the last look at it and the publication."""
+        who, body, report = draft.who, draft.body, draft.report
+        now = self.engine.clock()
+        b = self._bracket(who, body.order_id)
+        self._check_publishable(b, now)
+        if levels(b) != draft.levels:
+            raise PublicationError(
+                f"bracket {b.order_id} changed while the call was checked: publish it again"
+            )
         reputation = self.reputation(who.user_id, now)
         strategy_hash = (
             b.strategy_hash or hashlib.sha256(f"discretionary:{who.user_id}".encode()).hexdigest()
@@ -478,7 +534,7 @@ class SignalLedger:
                 "direction": direction_of(b),
                 "entry_ts": now,
                 "entry_price": entry,
-                "stop_price": b.progress.initial_stop,
+                "stop_price": call_stop(b),
                 "target_price": weighted_target(b),
                 "linked_execution_id": b.order_id,
                 "reputation_score": reputation["score"],
@@ -523,10 +579,6 @@ class SignalLedger:
             )
             self._append(con, "publish", signal_id, payload, now)
         self._emit(signal_id)
-        # A bracket that finished between the read and the insert resolves now.
-        current = self.engine.get(b.order_id)
-        if current.terminal:
-            self._resolve(signal_id, current)
         return self.signal(signal_id)
 
     # -- resolution --------------------------------------------------------------------------------
@@ -586,7 +638,7 @@ class SignalLedger:
             "fees": b.progress.fees,
             "entry_filled": b.progress.entry_filled,
             "entry_avg": b.progress.entry_avg,
-            "initial_stop": b.progress.initial_stop,
+            "stop_price": published["stop_price"],
         }
         try:
             with self._transaction() as con:
@@ -736,7 +788,7 @@ class SignalLedger:
         @router.post("/v1/social/signals", status_code=201, response_model=None)
         async def publish(body: PublishIn, who: Caller) -> dict[str, Any] | JSONResponse:
             try:
-                return await asyncio.to_thread(ledger.publish, who, body)
+                return ledger.record(await asyncio.to_thread(ledger.draft, who, body))
             except PublicationError as e:
                 raise HTTPException(422, str(e)) from None
             except ScreenBlockedError as e:

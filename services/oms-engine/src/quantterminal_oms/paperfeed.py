@@ -464,6 +464,9 @@ class PaperFeed:
             except _ERRORS as error:
                 connection.last_error = f"{type(error).__name__}: {error}"
                 log.warning("paper prices from %s: %s", live, connection.last_error)
+            except Exception as error:  # the orders of every account wait for these prices
+                connection.last_error = f"{type(error).__name__}: {error}"
+                log.exception("paper prices from %s stopped and start again", live)
             finally:
                 self._forget(live)
             connection.state = "reconnecting"
@@ -592,7 +595,8 @@ class PaperFeed:
                     connection.parse_errors += 1
                     connection.last_error = f"parse: {error}"
             connection.last_frame_ms = self._clock()
-            await self._deliver(events)
+            for failure in await self._deliver(events):
+                connection.last_error = failure
             for event in events:
                 if isinstance(event, Notice) and event.kind == "error":
                     connection.last_error = event.detail
@@ -605,12 +609,14 @@ class PaperFeed:
                 return
             await asyncio.sleep(BATCH_S)
 
-    async def _deliver(self, events: Sequence[PriceEvent]) -> None:
-        """Gives the venues a batch: per market the trades in order, then the newest book."""
+    async def _deliver(self, events: Sequence[PriceEvent]) -> list[str]:
+        """Gives the venues a batch: per market the trades in order, then the newest book. What
+        fails in one market does not keep the prices from the others; returns the failures."""
         targets = self._wanted()
         now = self._clock()
         trades: dict[Market, list[TradeFrame]] = {}
         books: dict[Market, BookFrame] = {}
+        failures: list[str] = []
         for event in events:
             if isinstance(event, TradeFrame):
                 trades.setdefault(event.market, []).append(event)
@@ -626,14 +632,19 @@ class PaperFeed:
                 since = book.ts
                 made = [t for t in made if since is None or t.ts >= since - STALE_TRADE_MS]
             for venue, symbol in targets.get(market, []):
-                if made:
-                    await venue.on_trades(
-                        symbol, [PaperTrade(t.price, t.size, t.aggressor) for t in made], now
-                    )
-                if book is not None:
-                    await venue.on_book(symbol, OrderBook(book.bids, book.asks, now))
+                try:
+                    if made:
+                        await venue.on_trades(
+                            symbol, [PaperTrade(t.price, t.size, t.aggressor) for t in made], now
+                        )
+                    if book is not None:
+                        await venue.on_book(symbol, OrderBook(book.bids, book.asks, now))
+                except Exception as error:
+                    failures.append(f"{symbol}: {type(error).__name__}: {error}")
+                    log.exception("%s could not use the prices of %s", venue.name, symbol)
             if book is not None:
                 current.set()
+        return failures
 
     # -- status ------------------------------------------------------------------------------------
 
