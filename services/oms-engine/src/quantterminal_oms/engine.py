@@ -221,13 +221,14 @@ class Engine:
         self, order: BracketOrder, policy: BracketPolicy, *, strategy_hash: str | None = None
     ) -> ManagedBracket:
         """Accepts a new bracket. A bracket with a ``strategy_hash`` goes to a live venue only
-        if the graduation lock holds a current passing validation of that strategy (without a
-        lock, only to simulated venues); raises ``StrategyNotGraduatedError`` otherwise."""
+        if the graduation lock holds a current passing validation of that strategy on that
+        market (without a lock, only to simulated venues); raises ``StrategyNotGraduatedError``
+        otherwise."""
         venue = self._venue(order.venue)
         now = self.clock()
         if self.graduation is not None:
             self.graduation.require(
-                strategy_hash, order.account_id, simulated=venue.simulated, now=now
+                strategy_hash, order.account_id, order.symbol, simulated=venue.simulated, now=now
             )
         elif strategy_hash is not None and not venue.simulated:
             raise StrategyNotGraduatedError(

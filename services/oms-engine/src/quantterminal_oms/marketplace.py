@@ -24,10 +24,17 @@ high-water mark when settled. Every charge can be **disputed**: the creator refu
 rejects, the buyer may escalate a rejection, and the administrator resolves escalations.
 
 **Graduation pipeline.** A strategy listing starts at ``paper``; a passing badge moves it to
-``validated``; ``promote`` moves it to ``live`` once the creator's paper record of the strategy
-(terminal brackets carrying the module hash on simulated venues) is long and sound enough and
-a fresh six-check run on the server passes, which also opens the graduation lock for live
-brackets carrying the module hash. Copy trading into live venues needs ``live``.
+``validated``; ``promote`` moves it to ``live`` once the creator's paper record of the strategy is
+long and sound enough and a fresh six-check run on the server passes, which also opens the
+graduation lock for live brackets carrying the module hash. Copy trading into live venues needs
+``live``.
+
+**Paper record.** It holds the brackets of the leader account on simulated venues that the module
+itself signalled on the server's bars (:mod:`quantterminal_oms.signals`), so the lake has to keep
+up with the listing's audit series (``[live]``). Other orders with its hash are counted as left
+out. Every trade counts by its return on the amount traded, one after the other, and a position
+that is still open at its last price: the equity that a creator declares, which sizes copies,
+says nothing about the results.
 """
 
 from __future__ import annotations
@@ -35,6 +42,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import logging
 import secrets
 import sqlite3
 import threading
@@ -55,12 +63,20 @@ from .auth import Caller, own
 from .engine import Engine
 from .graduation import GraduationLock, fingerprint, periods_per_year
 from .identity import ADMIN_ID, Identity, Principal, UnknownUserError
+from .machine import ManagedBracket
+from .signals import NO_SIGNALS, SKEW_MS, Signals, Verdict, judge, read_signals
 from .workers import Workers, owner_of
+
+log = logging.getLogger(__name__)
 
 DAY_MS = 86_400_000
 MIN_TS_MS = -62_135_596_800_000
 MAX_TS_MS = 253_402_300_800_000
 MAX_MODULE_BYTES = 4 << 20
+REREAD_MS = 2_000
+"""How soon the bars of a listing are read again while they do not reach an order yet; a module
+that takes long waits ten times as long as it ran."""
+MAX_HELD_SIGNALS = 64
 
 Kind = Literal["indicator", "strategy"]
 Stage = Literal["paper", "validated", "live", "suspended"]
@@ -268,7 +284,8 @@ class MarketplaceSettings:
     """Audits and promotions read the latest bars up to this many."""
     max_fuel: int = 200_000_000_000
     """WebAssembly fuel of one audit, run or promotion (the six checks of a small strategy on
-    100,000 bars use about a tenth of the default)."""
+    100,000 bars use about a tenth of the default). One check of a leader's order may take a
+    hundredth of it."""
 
 
 BarSource = Callable[[str, str, str, int, int], pa.Table]
@@ -296,6 +313,9 @@ class Marketplace:
         self.attestor = attestor
         self.settings = settings or MarketplaceSettings()
         self.workers = Workers() if engine.graduation is None else engine.graduation.workers
+        self._checks = Workers(1)
+        """Checks of leader orders, so that a copy does not wait behind an audit."""
+        self._held: dict[str, tuple[int, Signals]] = {}
         self._bars = bars
         self._lock = threading.RLock()
         self._con = sqlite3.connect(str(path), isolation_level=None, check_same_thread=False)
@@ -309,6 +329,7 @@ class Marketplace:
 
     def close(self) -> None:
         self.workers.close()
+        self._checks.close()
         with self._lock:
             self._con.close()
 
@@ -974,39 +995,101 @@ class Marketplace:
             dispute, who, "resolve", "refunded" if refund else "denied", body.note, refund
         )
 
+    # -- the strategy's own orders -----------------------------------------------------------------
+
+    def _audited(self, listing_id: str) -> dict[str, Any]:
+        """The series that a listing was audited on."""
+        rows = self._read("SELECT envelope FROM mk_badges WHERE listing_id = ?", (listing_id,))
+        badge: dict[str, Any] = json.loads(json.loads(rows[0][0])["payload"])
+        data: dict[str, Any] = badge["data"]
+        return data
+
+    async def _signals(self, listing_id: str, ts: int) -> Signals:
+        """What a strategy did on the server's bars, read again when they end before ``ts``."""
+        now = self.engine.clock()
+        if listing_id in self._held:
+            again_at, held = self._held[listing_id]
+            if held.settled(ts) or now < again_at:
+                return held
+        data = self._audited(listing_id)
+        limits = {"fuel_total": self.settings.max_fuel // 100}
+
+        def read() -> Signals:
+            series = (data["symbol"], data["venue"], data["timeframe"])
+            bars = self._audit_bars(*series, MIN_TS_MS, MAX_TS_MS)
+            return read_signals(self.module(listing_id), bars, data["timeframe"], now, limits)
+
+        try:
+            signals = await self._checks.run(None, read)
+        except Exception:
+            log.exception("the signals of listing %s could not be read", listing_id)
+            signals = NO_SIGNALS
+        self._held.pop(listing_id, None)
+        if len(self._held) >= MAX_HELD_SIGNALS:
+            del self._held[next(iter(self._held))]
+        took = self.engine.clock() - now
+        self._held[listing_id] = (now + took + max(REREAD_MS, 10 * took), signals)
+        return signals
+
+    async def signalled(self, listing_id: str, leader: ManagedBracket) -> Verdict:
+        """Whether a leader's bracket is the listed strategy's own order."""
+        order = leader.order
+        signals = await self._signals(listing_id, order.created_at)
+        bar = signals.opened(order.side, order.created_at)
+        since = order.created_at if bar is None else min(bar - SKEW_MS, order.created_at)
+        sent = self.engine.store.brackets(order.account_id, limit=None, created_from=since)
+        same = [b for b in sent if b.strategy_hash == leader.strategy_hash]
+        return judge(signals, self._audited(listing_id)["symbol"], same)[leader.order_id]
+
     # -- graduation pipeline -----------------------------------------------------------------------
 
-    def paper_record(self, listing_id: str) -> dict[str, Any]:
-        """The creator's paper record of a strategy: terminal brackets carrying the module hash
-        on simulated venues, in the leader's account, as a track record."""
+    async def paper_record(self, listing_id: str) -> dict[str, Any]:
+        """How a strategy did on simulated venues, from the brackets of the leader's account that
+        it signalled itself."""
         row = self._row(listing_id)
-        module_hash = row[5]
-        leader_account = row[8]
-        equity = float(row[9] or 0.0)
-        brackets = [
-            b
-            for b in self.engine.store.brackets(account_id=leader_account, limit=None)
-            if b.strategy_hash == module_hash
-            and b.terminal
+        if row[2] != "strategy":
+            raise MarketplaceError("only strategies have a paper record")
+        sent = [
+            self.engine.get(b.order_id) if self.engine.is_active(b.order_id) else b
+            for b in self.engine.store.brackets(account_id=row[8], limit=None)
+            if b.strategy_hash == row[5]
             and (v := self.engine.venues.get(b.order.venue)) is not None
             and v.simulated
         ]
-        brackets.sort(key=lambda b: b.updated_at)
-        trades = [b for b in brackets if b.progress.entry_filled > 0]
-        points = [{"ts": int(row[10]), "equity": equity, "pnl": 0.0}]
-        cumulative = 0.0
-        for b in trades:
-            cumulative += b.progress.realized_pnl  # net of fees
-            ts = max(b.updated_at, points[-1]["ts"] + 1)
-            points.append({"ts": ts, "equity": equity + cumulative, "pnl": cumulative})
-        record: dict[str, Any] = {"trades": len(trades), "net_pnl": cumulative}
-        if len(points) >= 3 and all(p["equity"] > 0 for p in points):
-            record["track_record"] = social.track_record(points)
-            record["days"] = (points[-1]["ts"] - points[0]["ts"]) / DAY_MS
-        else:
-            record["track_record"] = None
-            record["days"] = 0.0
-        return record
+        verdicts: dict[str, Verdict] = {}
+        if sent:
+            signals = await self._signals(listing_id, max(b.order.created_at for b in sent))
+            verdicts = judge(signals, self._audited(listing_id)["symbol"], sent)
+        filled = [b for b in sent if b.progress.entry_filled > 0]
+        own = [b for b in filled if verdicts[b.order_id].reason is None]
+        own.sort(key=lambda b: (not b.terminal, b.updated_at))
+        start = int(row[10])
+        points = [{"ts": start, "equity": 100.0, "pnl": 0.0}]
+        net = drawdown = 0.0
+        peak = equity = 100.0
+        ended = start
+        for b in own:
+            pnl = b.progress.realized_pnl + b.unrealized_pnl  # net of fees
+            traded = abs(b.progress.entry_notional)
+            net += pnl
+            equity *= 1.0 + max(-1.0, pnl / traded) if traded > 0 else 1.0
+            peak = max(peak, equity)
+            drawdown = max(drawdown, 1.0 - equity / peak)
+            if b.terminal:
+                ended = max(ended, b.updated_at)
+            ts = max(b.updated_at, int(points[-1]["ts"]) + 1)
+            points.append({"ts": ts, "equity": equity, "pnl": equity - 100.0})
+        closed = sum(b.terminal for b in own)
+        return {
+            "trades": closed,
+            "open": len(own) - closed,
+            "left_out": len(filled) - len(own),
+            "net_pnl": net,
+            "total_return": equity / 100.0 - 1.0,
+            "max_drawdown": drawdown,
+            "days": (ended - start) / DAY_MS,
+            "track_record": social.track_record(points) if len(own) > 1 and equity > 0 else None,
+        }
 
     async def promote(self, who: Principal, listing_id: str) -> dict[str, Any]:
         """``validated`` → ``live``: the paper record must be long and sound enough, and a
@@ -1014,35 +1097,28 @@ class Marketplace:
         row = self._creator_or_admin(who, listing_id)
         if row[2] != "strategy":
             raise MarketplaceError("only strategies trade live")
+        paper = await self.paper_record(listing_id)
+        # From here to the graduation nothing else runs, so a suspension comes before or during it.
         stage = self.stage(listing_id)
         if stage != "validated":
             raise MarketplaceError(f"the listing is {stage}; it must be validated first")
         if not who.admin and self._graduation().revoked_by_the_administrator(row[5]):
             raise MarketplaceError("the administrator suspended this strategy and may promote it")
-        paper = self.paper_record(listing_id)
         s = self.settings
         problems = []
         if paper["trades"] < s.min_paper_trades:
             problems.append(f"{paper['trades']} paper trades (needs {s.min_paper_trades})")
         if paper["days"] < s.min_paper_days:
             problems.append(f"{paper['days']:.1f} paper days (needs {s.min_paper_days:g})")
-        track = paper["track_record"]
-        if track is not None and track["max_drawdown"] > s.max_paper_drawdown:
+        if paper["max_drawdown"] > s.max_paper_drawdown:
             problems.append(
-                f"paper drawdown {track['max_drawdown']:.1%} (limit {s.max_paper_drawdown:.0%})"
+                f"paper drawdown {paper['max_drawdown']:.1%} (limit {s.max_paper_drawdown:.0%})"
             )
-        if paper["net_pnl"] <= 0:
+        if paper["net_pnl"] <= 0 or paper["total_return"] <= 0:
             problems.append("the paper record is not profitable")
         if problems:
             raise MarketplaceError("not ready for live trading: " + "; ".join(problems))
-        badge = json.loads(
-            json.loads(
-                self._read("SELECT envelope FROM mk_badges WHERE listing_id = ?", (listing_id,))[0][
-                    0
-                ]
-            )["payload"]
-        )
-        data = badge["data"]
+        data = self._audited(listing_id)
         series = (data["symbol"], data["venue"], data["timeframe"])
         record = await self._graduation().graduate_module(
             self.module(listing_id),
@@ -1092,15 +1168,20 @@ class Marketplace:
     def routes(self, router: APIRouter) -> None:
         market = self
 
-        def guard(call: Callable[[], Any]) -> Any:
+        @contextmanager
+        def refusals() -> Iterator[None]:
             try:
-                return call()
+                yield
             except MarketplaceError as e:
                 raise HTTPException(422, str(e)) from None
             except ForbiddenError as e:
                 raise HTTPException(403, str(e)) from None
             except KeyError as e:
                 raise HTTPException(404, f"unknown {e.args[0]}") from None
+
+        def guard(call: Callable[[], Any]) -> Any:
+            with refusals():
+                return call()
 
         @router.post("/v1/marketplace/listings", status_code=201)
         async def create(body: ListingIn, who: Caller) -> dict[str, Any]:
@@ -1153,19 +1234,13 @@ class Marketplace:
 
         @router.get("/v1/marketplace/listings/{listing_id}/paper")
         async def paper(listing_id: str) -> dict[str, Any]:
-            result: dict[str, Any] = guard(lambda: market.paper_record(listing_id))
-            return result
+            with refusals():
+                return await market.paper_record(listing_id)
 
         @router.post("/v1/marketplace/listings/{listing_id}/promote")
         async def promote(listing_id: str, who: Caller) -> dict[str, Any]:
-            try:
+            with refusals():
                 return await market.promote(who, listing_id)
-            except MarketplaceError as e:
-                raise HTTPException(422, str(e)) from None
-            except ForbiddenError as e:
-                raise HTTPException(403, str(e)) from None
-            except KeyError as e:
-                raise HTTPException(404, f"unknown {e.args[0]}") from None
 
         @router.post("/v1/marketplace/listings/{listing_id}/suspend")
         async def suspend(listing_id: str, body: NoteIn, who: Caller) -> dict[str, Any]:

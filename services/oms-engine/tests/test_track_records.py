@@ -311,6 +311,11 @@ async def test_hyperliquid_ownership_is_proven_by_a_wallet_signature(desk: Desk)
     assert record["ownership"] == "eip191-signature"
     assert record["flows_adjusted"] is True
     assert record["net_pnl"] == 150.0
+    assert (record["first_ts"], record["last_ts"], record["points"]) == (
+        view["series"][0]["ts"],
+        view["series"][-1]["ts"],
+        5,
+    )
     assert record["series_sha256"] == sha256_hex(canonical(view["series"]))
     assert record["metrics"] == social.track_record(view["series"])
     # The deposit is not a return: the P&L-based total is far below the equity ratio.
@@ -357,10 +362,13 @@ async def test_binance_needs_a_read_only_key_that_is_never_kept(
     record = r.json()["record"]
     assert record["currency"] == "BTC"
     assert record["flows_adjusted"] is False
-    assert record["metrics"]["points"] == 6
+    assert record["points"] == 6
     assert record["first_equity"] == 0.5
     assert record["last_equity"] == 0.6
-    assert record["net_pnl"] == pytest.approx(0.1)
+    # Balances alone do not tell a deposit from a profit, so nothing about performance is signed.
+    assert record["metrics"] is None
+    assert record["net_pnl"] is None
+    assert json.loads(r.json()["envelope"]["payload"])["metrics"] is None
     assert record["account"] == "key:" + hashlib.sha256(API_KEY.encode()).hexdigest()[:16]
     secrets_absent(desk, r.text, refused.text, bad.text, caplog.text)
 
@@ -381,7 +389,14 @@ async def test_ibkr_flex_statement_with_retries(
     assert record["currency"] == "USD"
     assert [p["equity"] for p in view["series"]] == FLEX_NAV
     assert view["series"][0]["ts"] == 1_793_577_600_000  # 2026-11-02 00:00 UTC
-    assert record["metrics"] == social.track_record(view["series"])
+    assert record["flows_adjusted"] is False
+    assert record["metrics"] is None
+    assert record["net_pnl"] is None
+    assert (record["first_ts"], record["last_ts"], record["points"]) == (
+        view["series"][0]["ts"],
+        view["series"][-1]["ts"],
+        len(FLEX_NAV),
+    )
     assert "GetStatement" in caplog.text
     secrets_absent(desk, r.text, caplog.text)
 

@@ -1,12 +1,16 @@
 """Verified copy trading: followers mirror a marketplace strategy's brackets through the OMS.
 
-A strategy listing names a **leader account** (owned by its creator). Every bracket on that
-account that carries the listing's module hash as its ``strategy_hash`` is a signal of the
-verified strategy; discretionary brackets on the same account are never copied. For each
-active copy subscription the router submits a follower bracket with the same entry type and
-prices, targets, stop and policy (break-even and trailing rules apply to the follower's own
-fills), ``parent_id`` set to the leader's order id and the module hash as ``strategy_hash``,
-so the OMS graduation lock also guards the copy.
+A strategy listing names a **leader account** (owned by its creator). A bracket on that account
+that carries the listing's module hash as its ``strategy_hash`` is copied when the strategy itself
+signalled it: the router asks the marketplace, which runs the module on the server's own bars
+(:mod:`quantterminal_oms.signals`). Discretionary brackets are never copied, with the hash or
+without it, and neither is anything while the server lacks current bars of the listing's audit
+series; an order that comes just before the bar that signals it is looked at again for
+``SIGNAL_WAIT_MS``. For each active copy subscription the router submits a follower bracket with
+the same entry type and prices, targets, stop and policy (break-even and trailing rules apply to
+the follower's own fills), ``parent_id`` set to the leader's order id and the module hash as
+``strategy_hash``, so the OMS graduation lock also guards the copy. The module says when to be
+long or short; prices, stop and size stay the leader's, within the limits of the follower.
 
 **Sizing.** ``qty = leader_qty * follower_equity / leader_equity * multiplier``, capped so the
 entry notional stays under ``max_fraction * follower_equity`` and the quantity under
@@ -63,9 +67,14 @@ from .graduation import StrategyNotGraduatedError
 from .identity import ADMIN_ID, Principal, UnknownUserError
 from .machine import InvalidRequestError, ManagedBracket
 from .marketplace import Marketplace
+from .signals import Verdict
 from .venues.base import PreviewRequest
 
 log = logging.getLogger(__name__)
+
+SIGNAL_WAIT_MS = 15_000
+"""How long an order may wait for the server's bar of the close that signalled it."""
+RETRY_S = 1.0
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS copy_subscriptions (
@@ -197,6 +206,7 @@ class CopyRouter:
         self._queue: asyncio.Queue[ManagedBracket] | None = None
         self._tasks: list[asyncio.Task[None]] = []
         self._ended: dict[str, tuple[float, float]] = {}
+        self._waiting: set[str] = set()
         self._retire_unusable()
         marketplace.copy_pnl = self.listing_pnl
 
@@ -467,14 +477,10 @@ class CopyRouter:
             b = self.engine.get(order_id)
         except KeyError:
             return 0.0, 0.0
-        p = b.progress
-        unrealized = 0.0
-        if p.position > 0 and p.entry_avg is not None and p.last_price is not None:
-            sign = 1.0 if b.order.side == "BUY" else -1.0
-            unrealized = sign * (p.last_price - p.entry_avg) * p.position
+        pnl = b.progress.realized_pnl, b.unrealized_pnl
         if b.terminal:
-            self._ended[order_id] = (p.realized_pnl, unrealized)
-        return p.realized_pnl, unrealized
+            self._ended[order_id] = pnl
+        return pnl
 
     def _equity(self, view: dict[str, Any]) -> tuple[float, float, int]:
         """``(equity, net realized P&L, open copies)`` of a subscription."""
@@ -538,33 +544,52 @@ class CopyRouter:
 
     async def _mirror(self, listing: dict[str, Any], leader: ManagedBracket) -> None:
         subs = self._read(
-            "SELECT sub_id FROM copy_subscriptions WHERE listing_id = ? AND status = 'active'",
-            (listing["listing_id"],),
+            "SELECT s.sub_id, o.copy_order_id, o.status FROM copy_subscriptions s"
+            " LEFT JOIN copy_orders o ON o.sub_id = s.sub_id AND o.leader_order_id = ?"
+            " WHERE s.listing_id = ? AND s.status = 'active'",
+            (leader.order_id, listing["listing_id"]),
         )
-        for (sub_id,) in subs:
+        opens = not leader.terminal and leader.state not in ("CLOSED", "REJECTED")
+        verdict = Verdict()
+        if opens and any(status is None for _, _, status in subs):
+            verdict = await self.marketplace.signalled(listing["listing_id"], leader)
+            if not verdict.settled and self._look_again(leader):
+                opens = False
+        for sub_id, copy_id, status in subs:
             try:
-                await self._mirror_to(sub_id, listing, leader)
+                sent = None
+                if status is None:
+                    sent = self._unrecorded(sub_id, leader.order_id)
+                elif status == "placed" and copy_id is not None:
+                    sent = self.engine.get(copy_id)
+                if sent is not None:
+                    await self._follow(sub_id, leader, sent)
+                elif status is None and opens:
+                    sub = self.subscription(sub_id)  # it may have ended during the check
+                    if sub["status"] != "active":
+                        continue
+                    if verdict.reason is None:
+                        await self._open(listing, sub, leader)
+                    else:
+                        self._record(
+                            sub_id, leader.order_id, "skipped", None, None, verdict.reason, {}
+                        )
             except Exception:  # the other followers still get theirs
                 log.exception("copying %s for subscription %s failed", leader.order_id, sub_id)
 
-    async def _mirror_to(
-        self, sub_id: str, listing: dict[str, Any], leader: ManagedBracket
-    ) -> None:
-        done = self._read(
-            "SELECT copy_order_id, status FROM copy_orders WHERE sub_id = ?"
-            " AND leader_order_id = ?",
-            (sub_id, leader.order_id),
-        )
-        if not done:
-            sent = self._unrecorded(sub_id, leader.order_id)
-            if sent is not None:
-                await self._follow(sub_id, leader, sent)
-            elif not leader.terminal and leader.state not in ("CLOSED", "REJECTED"):
-                await self._open(listing, self.subscription(sub_id), leader)
-            return
-        copy_id, status = done[0]
-        if status == "placed" and copy_id is not None:
-            await self._follow(sub_id, leader, self.engine.get(copy_id))
+    def _look_again(self, leader: ManagedBracket) -> bool:
+        """Has a leader's order looked at again in a moment, while it is new enough."""
+        if self.engine.clock() >= leader.order.created_at + SIGNAL_WAIT_MS:
+            return False
+        if leader.order_id not in self._waiting:
+            self._waiting.add(leader.order_id)
+            asyncio.get_running_loop().call_later(RETRY_S, self._requeue, leader.order_id)
+        return True
+
+    def _requeue(self, order_id: str) -> None:
+        self._waiting.discard(order_id)
+        if self._queue is not None:
+            self._queue.put_nowait(self.engine.get(order_id))
 
     def _unrecorded(self, sub_id: str, leader_id: str) -> ManagedBracket | None:
         """A copy that was sent just before the OMS stopped, now recorded: it must follow the

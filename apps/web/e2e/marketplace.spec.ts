@@ -17,8 +17,11 @@ import { signInOms } from './shell.ts';
  * subscription charge is disputed and refunded.
  */
 
-const SYMBOL = 'BTCUSDT';
-const BARS = swingDaily(1500);
+const SYMBOL = 'SWING';
+/** The EMA cross goes long on the bar after these, and that bar opened today: its next order is the strategy's own. */
+const COUNT = 1448;
+const DAY = 86_400_000;
+const BARS = swingDaily(COUNT).map((bar, i) => ({ ...bar, ts_open: (Math.floor(Date.now() / DAY) - COUNT + i) * DAY }));
 const EMA = readFileSync(join(ROOT, 'fixtures/marketplace/qt_ema_cross.wasm'));
 const ZSCORE = readFileSync(join(ROOT, 'fixtures/marketplace/qt_zscore.wasm'));
 const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
@@ -50,7 +53,7 @@ async function marketplace(browser: Browser, who: OmsUser): Promise<Page> {
   await page.goto('/');
   // The swing bars on the chart prefill the audit series (the OMS lake holds the same bars).
   await page.getByTestId('file-input').setInputFiles({ name: 'swing.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(BARS)) });
-  await expect(page.getByTestId('status')).toContainText('1500 bars');
+  await expect(page.getByTestId('status')).toContainText(`${COUNT} bars`);
   await page.getByTestId('panel-market').click();
   await signInOms(page, oms.url, who.token);
   await expect(page.getByTestId('market-key')).toHaveAttribute('data-key-id', /^[0-9a-f]{16}$/);
@@ -151,13 +154,11 @@ test('lists sandboxed modules with signed audits, runs them, copies a strategy a
   const sub = d.getByTestId('copy-subscription');
   await expect(sub).toHaveAttribute('data-status', 'active');
 
-  // Carol's strategy trades on paper: the router copies it to Dave at proportional size.
-  const moduleHash = sha256(EMA);
-  await oms.request(
-    'POST',
-    '/v1/brackets',
-    {
-      order_id: 'lead-1',
+  // Carol's strategy trades on paper: the router copies it to Dave at proportional size. A second
+  // order with the strategy's hash is not one that it signalled, and stays Carol's.
+  for (const [n, order_id] of ['lead-1', 'by-hand'].entries()) {
+    const order = {
+      order_id,
       account_id: 'lead',
       venue: 'paper',
       symbol: SYMBOL,
@@ -167,18 +168,22 @@ test('lists sandboxed modules with signed audits, runs them, copies a strategy a
       qty: 1,
       take_profit_legs: [{ target_price: 110, qty_fraction: 1 }],
       stop_loss_leg: { stop_price: 95 },
-      strategy_hash: moduleHash,
-    },
-    carol.token,
-  );
-  await expect(sub).toHaveAttribute('data-copies', '1', { timeout: 20_000 });
-  const copies = await oms.request<{ copies: { status: string; qty: number; copy_order_id: string }[] }>(
+      strategy_hash: sha256(EMA),
+    };
+    await oms.request('POST', '/v1/brackets', order, carol.token);
+    await expect(sub).toHaveAttribute('data-copies', String(n + 1), { timeout: 20_000 });
+  }
+  const copies = await oms.request<{ copies: { status: string; qty: number | null; copy_order_id: string }[] }>(
     'GET',
     `/v1/copy/subscriptions/${await sub.getAttribute('data-sub')}`,
     undefined,
     dave.token,
   );
-  expect(copies.copies.map((x) => [x.status, x.qty])).toEqual([['placed', 1]]);
+  expect(copies.copies.map((x) => [x.status, x.qty])).toEqual([
+    ['placed', 1],
+    ['skipped', null],
+  ]);
+  await expect(sub).toContainText('the strategy signalled one order here');
 
   // The price drops 4 %: Dave's breaker trips and flattens his copy; Carol's trade stays open.
   await oms.trade(SYMBOL, 96);
@@ -192,7 +197,10 @@ test('lists sandboxed modules with signed audits, runs them, copies a strategy a
   // strategy graduates to live.
   await oms.book(SYMBOL, [[110, 5]], [[110.5, 5]]);
   await expect.poll(async () => (await oms.request<{ terminal: boolean }>('GET', '/v1/brackets/lead-1', undefined, carol.token)).terminal).toBe(true);
-  await c.getByTestId('market-refresh').click();
+  await c.locator(`[data-testid="market-listing"][data-listing="${indicator}"]`).click();
+  await row.click();
+  await expect(c.getByTestId('market-paper')).toContainText('1 trade signalled by the strategy');
+  await expect(c.getByTestId('market-paper')).toContainText('1 other order left out');
   await expect(c.getByTestId('market-promote')).toBeEnabled();
   await c.getByTestId('market-promote').click();
   await expect(c.getByTestId('market-stage')).toHaveText('live');

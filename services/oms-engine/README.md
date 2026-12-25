@@ -80,8 +80,10 @@ the origins in `server.cors_origins`.
 
 A bracket may carry a `strategy_hash`: the SHA-256 of a canonical `StrategySpec` (the same hash
 the Strategy Tester, `quantterminal.quant.strategy_hash` and the WASM/Node bindings compute). On
-every non-simulated venue such a bracket is refused unless the latest graduation of that hash
-passed all six checks and is younger than `max_age_days`. `POST /v1/strategies/graduations`
+every non-simulated venue such a bracket is refused unless the latest graduation of that hash on
+the bracket's market passed all six checks and is younger than `max_age_days`. A strategy that
+trades several markets is validated on each; `BTCUSDT`, `BTC-USD` and `BTC-PERP` are one market
+(`markets.py`), and bars sent without a `symbol` are refused. `POST /v1/strategies/graduations`
 never trusts a client's report: the OMS reruns the backtest and the six checks itself in the Rust
 core (PyO3), on its own lake, with the gate thresholds and fill costs of the `[graduation]` table
 and an annualization derived from the bars. Only the administrator may send the bars with the
@@ -112,6 +114,13 @@ venue calls never wait behind them. A user has one such job at a time; a second 
 | Cost stress | profitable at 1×, 2×, 3× costs (fees, spread widening) with 0 and 1 bar latency |
 | Sensitivity surface | ±10 % and ±20 % parameter grid; no drop > 40 %, base Sharpe > 0 |
 | Monte Carlo | 10,000 bootstrap + 10,000 reshuffled paths; ruin (50 % drawdown) ≤ 1 %, p99 drawdown ≤ 50 % |
+
+**Copy trading.** Followers get only the orders that a listing's strategy signalled itself. The OMS
+runs the module on its own closed bars of the audited market and timeframe (`signals.py`) and copies
+the first order on the signal's side within the bar in which the module opens a position; the others
+are recorded as skipped, with the reason. The paper record that a listing needs before it goes live
+counts the same orders. Both need current bars of the audit series in the server's lake: name the
+series in `markets` of the `[live]` table, or keep `quantterminal live` running on that lake.
 
 **Browser access.** The web workstation calls the API from its own origin. List those origins
 in `server.cors_origins` (exact `scheme://host[:port]`; `*` is refused); the bearer token is still
@@ -161,8 +170,8 @@ signed webhook above (`webhook = true`) and Web Push (`push = true`). Web Push f
 `quantterminal-oms-mcp --url http://127.0.0.1:8710` exposes the OMS to Claude Code over its HTTP
 API (registered in the repository's `.mcp.json`): brackets, positions, previews, graduation
 status and smart alerts. It holds no venue keys, only the OMS token from `QT_OMS_TOKEN` or a
-mode-600 file named by `QT_OMS_TOKEN_FILE`. Every tool that could send an order refuses venues
-the OMS does not report as simulated unless the server runs with `--allow-live`.
+mode-600 file named by `QT_OMS_TOKEN_FILE`. Every tool that places, cancels or closes an order
+refuses venues the OMS does not report as simulated unless the server runs with `--allow-live`.
 
 Over stdio only the client that started the server can use it. With `--http PORT` it listens on
 127.0.0.1 and answers only requests with a bearer token of its own, from `QT_MCP_TOKEN` or a

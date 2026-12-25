@@ -47,5 +47,5 @@ and `services/oms-engine/daemon/README.md` for the design as built.
 `graduation.py` refuses live brackets whose `strategy_hash` has no passing, unexpired
 graduation. Never accept a client's validation report: the OMS reruns the six checks itself
 (PyO3) with the `[graduation]` gates and costs. Whose validation counts for which account is in the
-module's docstring: ask `deciding(hash, user)`, never "the latest record". Do not add a bypass, and keep `cors_origins`
+module's docstring: ask `deciding(hash, user, symbol)`, never "the latest record". Do not add a bypass, and keep `cors_origins`
 explicit (no `*`).

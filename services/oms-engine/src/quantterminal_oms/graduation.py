@@ -2,13 +2,18 @@
 
 A bracket that carries a ``strategy_hash`` (the SHA-256 of a canonical strategy specification,
 see :func:`quantterminal.quant.strategy_hash`) is refused on every non-simulated venue unless the
-latest graduation of that hash passed and has not expired. The OMS never takes a report on
-trust: :meth:`GraduationLock.graduate` recomputes the whole validation itself, in the Rust core
-through PyO3, with gate thresholds and costs from the server configuration and an annualization
-derived from the bars (so neither can be loosened by the caller). Every graduation, passing or
-failing, is stored with its full report and a fingerprint of the bars it ran on; the latest one
-that counts for the account decides, so a failing re-validation (or a revocation) closes the lock
-again.
+latest graduation of that hash on the bracket's market passed and has not expired. The OMS never
+takes a report on trust: :meth:`GraduationLock.graduate` recomputes the whole validation itself,
+in the Rust core through PyO3, with gate thresholds and costs from the server configuration and an
+annualization derived from the bars (so neither can be loosened by the caller). Every graduation,
+passing or failing, is stored with its full report and a fingerprint of the bars it ran on; the
+latest one that counts for the account decides, so a failing re-validation (or a revocation)
+closes the lock again.
+
+**Which market.** A validation says something about the market whose bars it ran on, so it counts
+for that market only, however the venue writes its name (:mod:`quantterminal_oms.markets`). A
+strategy that trades several is validated on each. Bars without a symbol open no market, and a
+revocation closes all of them.
 
 **Whose validation counts.** A user's own counts for that user's accounts only, so nobody opens
 or closes the lock for someone else. The administrator's counts for every account, and so does
@@ -44,6 +49,7 @@ from pydantic import BaseModel, ConfigDict
 from quantterminal import quant, sandbox
 
 from .identity import ADMIN_ID, Principal
+from .markets import same_market
 from .workers import Workers
 
 YEAR_MS = 365.25 * 86_400_000
@@ -56,6 +62,7 @@ type Bars = pa.Table | Callable[[], pa.Table]
 
 _AUTHOR = "json_extract(record, '$.submitted_by')"
 _MODULE = "json_extract(record, '$.module_hash')"
+_SYMBOL = "json_extract(record, '$.data.symbol')"
 _FOR_EVERYONE = f"(status = 'REVOKED' OR {_MODULE} IS NOT NULL OR {_AUTHOR} = '{ADMIN_ID}')"
 _COUNTS = f"({_FOR_EVERYONE} OR {_AUTHOR} IS ?)"
 """Whether a record counts for the accounts of a user (NULL: the accounts of no user, which are
@@ -73,8 +80,9 @@ CREATE TABLE IF NOT EXISTS graduations (
     record TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS graduations_hash ON graduations (strategy_hash, seq);
-CREATE INDEX IF NOT EXISTS graduations_who
-    ON graduations (strategy_hash, seq, status, {_AUTHOR}, {_MODULE});
+DROP INDEX IF EXISTS graduations_who;
+CREATE INDEX IF NOT EXISTS graduations_deciding
+    ON graduations (strategy_hash, seq, status, {_AUTHOR}, {_MODULE}, {_SYMBOL});
 CREATE INDEX IF NOT EXISTS graduations_author ON graduations ({_AUTHOR}, seq);
 """
 
@@ -310,17 +318,25 @@ class GraduationLock:
         """The records of ``strategy_hash`` that count for the accounts of ``user_id``."""
         return self._records(f"strategy_hash = ? AND {_COUNTS}", strategy_hash, user_id)
 
-    def deciding(self, strategy_hash: str, user_id: str | None) -> GraduationRecord | None:
+    def deciding(
+        self, strategy_hash: str, user_id: str | None, symbol: str | None = None
+    ) -> GraduationRecord | None:
         """The record that decides the lock for the accounts of ``user_id`` (``None``: the
-        administrator's): the newest that counts for them, or the revocation in force."""
-        newest = "SELECT seq FROM graduations WHERE {} ORDER BY seq DESC LIMIT 1"
+        administrator's) on the market of ``symbol`` (``None``: any): the newest that counts for
+        them, or the revocation in force."""
+        newest = f"SELECT seq, status, {_SYMBOL} FROM graduations WHERE {{}} ORDER BY seq DESC"
         with self._lock:
             row = self._con.execute(
                 newest.format(_IN_FORCE), (strategy_hash, strategy_hash)
             ).fetchone()
             if row is None:
                 counts = newest.format(f"strategy_hash = ? AND {_COUNTS}")
-                row = self._con.execute(counts, (strategy_hash, user_id)).fetchone()
+                for found in self._con.execute(counts, (strategy_hash, user_id)):
+                    # A pass on bars that name no market opens none; a failure closes each.
+                    unnamed = found[2] is None and found[1] != "PASSED"
+                    if symbol is None or unnamed or same_market(found[2] or "", symbol):
+                        row = found
+                        break
         return None if row is None else self._records("seq = ?", row[0])[0]
 
     def current(self, user_id: str | None = None) -> list[GraduationRecord]:
@@ -552,7 +568,7 @@ class GraduationLock:
     # -- the lock ---------------------------------------------------------------------------------
 
     def require(
-        self, strategy_hash: str | None, account_id: str, *, simulated: bool, now: int
+        self, strategy_hash: str | None, account_id: str, symbol: str, *, simulated: bool, now: int
     ) -> None:
         """Raises :class:`StrategyNotGraduatedError` unless the bracket may go out."""
         if simulated:
@@ -563,11 +579,12 @@ class GraduationLock:
                     f"account {account_id} trades only graduated strategies: give a strategy_hash"
                 )
             return
-        record = self.deciding(strategy_hash, self.owner_of(account_id))
+        record = self.deciding(strategy_hash, self.owner_of(account_id), symbol)
         if record is None:
             raise StrategyNotGraduatedError(
-                f"strategy {strategy_hash[:12]} has not been validated for this account; run the"
-                " six checks (POST /v1/strategies/graduations) before trading it live"
+                f"strategy {strategy_hash[:12]} has not been validated on {symbol} for this"
+                " account; run the six checks on bars of that market"
+                " (POST /v1/strategies/graduations) before trading it live"
             )
         if record.status == "REVOKED":
             raise StrategyNotGraduatedError(f"strategy {strategy_hash[:12]} was revoked")

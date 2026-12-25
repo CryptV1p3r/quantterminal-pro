@@ -184,6 +184,40 @@ async def test_paper_brackets_and_the_live_guard(
         assert "refused the token" in await error_of(client, "oms_health")
 
 
+async def test_only_a_server_with_live_allowed_ends_a_live_bracket(
+    oms: tuple[httpx.ASGITransport, Engine, Path],
+) -> None:
+    transport, engine, _ = oms
+    live = build_server("http://oms", TOKEN, allow_live=True, transport=transport)
+    paper = build_server("http://oms", TOKEN, transport=transport)
+    async with Client(live) as client:
+        for order_id in ("live-1", "live-2"):
+            await call(
+                client, "place_bracket", **{**BRACKET, "venue": "live", "order_id": order_id}
+            )
+    await engine.idle()
+    async with Client(paper) as client:
+        for tool, doing in (
+            ("cancel_bracket", "cancelling a bracket"),
+            ("flatten_bracket", "closing a bracket"),
+        ):
+            refused = await error_of(client, tool, order_id="live-1")
+            assert refused.startswith(f"live is not a simulated venue: {doing}")
+            assert "--allow-live" in refused
+        await engine.idle()
+        assert not engine.get("live-1").terminal
+        # Reading a live bracket stays open to it, and so does a paper one.
+        assert (await call(client, "get_bracket", order_id="live-1"))["order"]["venue"] == "live"
+        await call(client, "place_bracket", **BRACKET, order_id="paper-1")
+        await call(client, "flatten_bracket", order_id="paper-1")
+    async with Client(live) as client:
+        await call(client, "cancel_bracket", order_id="live-1")
+        await call(client, "flatten_bracket", order_id="live-2")
+    for _ in range(5):
+        await engine.idle()
+    assert all(engine.get(i).terminal for i in ("live-1", "live-2", "paper-1"))
+
+
 async def test_smart_alerts_through_mcp(oms: tuple[httpx.ASGITransport, Engine, Path]) -> None:
     transport, engine, lake = oms
     server = build_server("http://oms", TOKEN, transport=transport)

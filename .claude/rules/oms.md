@@ -80,3 +80,10 @@ paths:
   `_too_large` keeps values finite, `_emit` and `PaperFeed._deliver` go on with the next event or market, `_run` connects again.
 * Paper venue: an ended order is forgotten an hour after its end or, if it ended before a restart, an hour after that start. The engine
   has asked about it by then; forgetting it by its own time would lose a fill that the engine had not stored before a long stop.
+* OMS: compare the symbol of an order with that of bars or of a validation by `same_market` (`markets.py`), never as text: the lake says
+  `BTCUSDT`, an order `BTC-USDT`, `BTC-USD` or `BTC-PERP`.
+* Copy router and paper record: which brackets are the module's own comes from `judge` (`signals.py`), by the module's signals on closed bars.
+  It needs current bars of the audit series in the server's lake (`[live]`, or `quantterminal live`). A copy waits up to 15 s for the bar that
+  has just closed, then is recorded as skipped. Tests send the leader's orders at `Market.next_signal()`, or take the `unchecked` fixture
+  where the signal is not what they test.
+* Track records: `metrics` and `net_pnl` are `null` where the source gives balances only, so read `flows_adjusted` before you show or compare them.

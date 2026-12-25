@@ -158,6 +158,15 @@ class ManagedBracket(BaseModel):
         return _open_qty(self)
 
     @property
+    def unrealized_pnl(self) -> float:
+        """P&L of the open position at the last price, before the fees of closing it."""
+        p = self.progress
+        if p.position <= 0 or p.entry_avg is None or p.last_price is None:
+            return 0.0
+        sign = 1.0 if self.order.side == "BUY" else -1.0
+        return sign * (p.last_price - p.entry_avg) * p.position
+
+    @property
     def terminal(self) -> bool:
         return self.state in ("CLOSED", "REJECTED") and not self.working_orders()
 
