@@ -15,5 +15,4 @@ overrides:
   # 0.34 signs with @noble/curves in the place of elliptic: the same keys, signatures and transactions.
   '@cosmjs/crypto': ^0.34.1
   'ethers>ws': ^8.23.2
-  'workbox-build>glob': 13.0.7
-  'glob@13>minimatch': ^11.0.23
+  'workbox-build>glob': ^14.0.9
