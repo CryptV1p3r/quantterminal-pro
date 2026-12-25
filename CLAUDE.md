@@ -210,7 +210,8 @@ A new lesson goes into the file of its folder. Only what holds for the whole rep
   Monte Carlo (10,000 bootstrap and 10,000 reshuffled paths; p95/p99 max drawdown, ruin =
   50 % drawdown; pass when ruin ≤ 1 % and p99 drawdown ≤ 50 %).
 * Graduation lock: live brackets carrying a `strategy_hash` need the latest, unexpired,
-  passing validation, which the OMS recomputes itself through PyO3 with its own gates and costs. A user's validation runs on the
+  passing validation on the order's market, which the OMS recomputes itself through PyO3 with its own gates and costs. One market has
+  several names (`BTCUSDT`, `BTC-USD`, `BTC-PERP`: `markets.py`), and a run on bars without a symbol opens none. A user's validation runs on the
   server's lake and counts for that user's accounts only; the administrator's and a marketplace module's count for every account.
   A revocation closes the lock for everyone until a run of one of those two passes, and it beats a run that had already started.
 * Order flow runs on an integer tick grid; trades come before book updates within a millisecond.
@@ -228,8 +229,13 @@ A new lesson goes into the file of its folder. Only what holds for the whole rep
   force, only gets nearer from then on, and is the risk that its R is measured by.
 * Marketplace: no route returns a module's bytes; audit badges are immutable and signed; the stage history is append-only.
 * Track records: credentials are used for one verification, never persisted or logged. A record is its owner's (and the
-  administrator's) to read until the owner links it to a listing.
-* Copy router: mirrors only brackets on a listing's leader account that carry its module hash; live followers pass the graduation lock.
+  administrator's) to read until the owner links it to a listing. Return, P&L and the other measures come only from a source that gives
+  the P&L of each point (Hyperliquid); a record of balances alone (Binance, IBKR) states the balances and the period.
+* Copy router: mirrors only brackets on a listing's leader account that carry its module hash and that the module signalled itself: the
+  first one on its audited market and side within the bar in which it opens a position, by a run of the module on the server's closed bars
+  (`signals.py`). Without current bars of the audit series nothing is copied. Live followers pass the graduation lock.
+* Paper record of a listing: the same brackets on simulated venues, open ones at the last price, each by its return on the amount traded;
+  the equity a creator declares only sizes copies.
 * Offline paper orders are placed once on reconnect, on paper venues only.
 * Live connections rotate before Binance's 24-hour limit and on `serverShutdown` (make-before-break), back off with equal
   jitter and respect 5 messages/s and 1,024 streams per socket; Hyperliquid gets `{"method":"ping"}` every 50 s.
