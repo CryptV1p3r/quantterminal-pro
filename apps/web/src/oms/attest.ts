@@ -103,6 +103,15 @@ export function entryHash(prevHash: string, seq: number, kind: string, payload: 
   return sha256Hex(`${prevHash}\n${seq}\n${kind}\n${payload}`);
 }
 
+/** An entry that this browser has checked: later ledgers of the same server must still hold it. */
+export interface LedgerHead {
+  seq: number;
+  hash: string;
+}
+
+export const LEDGER_CUT = 'missing, although this browser checked it before';
+export const LEDGER_REPLACED = 'not the entry this browser checked before';
+
 export interface LedgerCheck {
   ok: boolean;
   entries: number;
@@ -114,9 +123,10 @@ export interface LedgerCheck {
 /**
  * Recomputes a ledger from its first entry: consecutive sequence numbers, each entry linked to
  * the previous hash, each hash recomputed from its payload and each signature checked against
- * the trusted keys. Stops at the first fault.
+ * the trusted keys. Stops at the first fault. A ledger cut off at its end has none of these faults,
+ * so it is also held against `known`, the last entry that was checked before.
  */
-export async function verifyLedger(entries: readonly LedgerEntry[], trusted: ReadonlyMap<string, string>): Promise<LedgerCheck> {
+export async function verifyLedger(entries: readonly LedgerEntry[], trusted: ReadonlyMap<string, string>, known?: LedgerHead): Promise<LedgerCheck> {
   let prev = GENESIS;
   let count = 0;
   for (const e of entries) {
@@ -131,6 +141,9 @@ export async function verifyLedger(entries: readonly LedgerEntry[], trusted: Rea
     if (problem !== null) return { ok: false, entries: count, head: prev, failedSeq: e.seq, problem };
     prev = e.hash;
     count += 1;
+  }
+  if (known !== undefined && entries[known.seq - 1]?.hash !== known.hash) {
+    return { ok: false, entries: count, head: prev, failedSeq: known.seq, problem: known.seq > count ? LEDGER_CUT : LEDGER_REPLACED };
   }
   return { ok: true, entries: count, head: prev, failedSeq: null, problem: null };
 }

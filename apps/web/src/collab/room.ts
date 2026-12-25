@@ -21,6 +21,7 @@ import type { OmsConnection } from '../screener/omsAlerts.ts';
 import { watchAccess, type AccessChange } from './access.ts';
 import type { CommentThread, Me, Role, Room } from './api.ts';
 import { DirectLinks } from './direct.ts';
+import { onRefused } from './refused.ts';
 
 /** Where a user's pointer is on a chart. */
 export interface Cursor {
@@ -50,6 +51,8 @@ export interface RoomStatus {
   synced: boolean;
   /** Browsers linked directly over WebRTC. */
   directPeers: number;
+  /** The room is full: the server no longer takes this browser's changes. */
+  full: boolean;
 }
 
 const PALETTE = ['#f5a623', '#4fc3f7', '#ba68c8', '#81c784', '#e57373', '#ffd54f', '#4db6ac', '#f06292'];
@@ -92,7 +95,7 @@ export class RoomSession {
   private readonly access: ReturnType<typeof watchAccess>;
   private readonly listeners = new Set<() => void>();
   private readonly accessListeners = new Set<(change: AccessChange) => void>();
-  private status: RoomStatus = { socket: 'connecting', synced: false, directPeers: 0 };
+  private status: RoomStatus = { socket: 'connecting', synced: false, directPeers: 0, full: false };
   private presence: Presence[] = [];
   private threadList: CommentThread[] = [];
   private destroyed = false;
@@ -119,7 +122,9 @@ export class RoomSession {
       this.direct?.open();
     });
 
-    this.socket.on('status', ({ status }) => this.update({ socket: status }));
+    // A new connection starts anew: someone may have made room.
+    this.socket.on('status', ({ status }) => this.update(status === 'connected' ? { socket: status, full: false } : { socket: status }));
+    onRefused(this.socket, () => this.update({ full: true }));
     this.socket.on('sync', (synced) => this.update({ synced }));
     this.socket.awareness.on('change', () => this.refreshPresence());
     const threads = this.commentsDoc.getMap('threads');

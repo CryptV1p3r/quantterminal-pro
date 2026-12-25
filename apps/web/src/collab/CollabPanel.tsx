@@ -158,6 +158,11 @@ export function CollabPanel({ collab, activePane }: CollabPanelProps) {
                   you are a {ROLE_LABEL[collab.role ?? 'view']} · chart {collab.roomPaneId} · {status.directPeers} direct link{status.directPeers === 1 ? '' : 's'}
                 </span>
               </div>
+              {status.full && (
+                <span role="alert" data-testid="collab-full" className="text-down">
+                  This room is full: your changes no longer reach the others. Join again and delete drawings that nobody needs, or open a new room.
+                </span>
+              )}
               <ul className="flex flex-wrap gap-1" data-testid="collab-presence">
                 {collab.presence.map((p) => (
                   <li key={p.clientId} data-testid="collab-person" data-name={p.name} className="flex items-center gap-1 rounded-md bg-panel-raised px-1.5 py-0.5">

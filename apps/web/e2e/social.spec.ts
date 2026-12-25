@@ -8,7 +8,8 @@ import { signInOms, signOutOms } from './shell.ts';
  * The accountability feed on a real OMS: a call is published from a live paper bracket, the
  * spam and pump-and-dump screen blocks hype, hindsight calls are refused, the OMS resolves the
  * call when the bracket closes (realized R, reputation), and every reader verifies the signed,
- * hash-chained ledger in the browser against the attestation key it pinned.
+ * hash-chained ledger in the browser against the attestation key it pinned, with the feed held
+ * against the entries and the ledger against the one this browser saw before.
  */
 
 const SYMBOL = 'BTCUSDT';
@@ -136,9 +137,14 @@ test('publishes calls linked to paper brackets, screens hype, resolves them and 
   const r = Number(await call.getByTestId('signal-outcome').getAttribute('data-r'));
   expect(r).toBeGreaterThan(2.9);
   expect(r).toBeLessThan(3.0);
+  // Readers get the result in R, never the size, the profit or the account.
+  await expect(call).not.toContainText('P&L');
+  const [view] = await oms.request<{ execution: object; resolution: object }[]>('GET', '/v1/social/signals', undefined, bob.token);
+  expect(Object.keys(view?.execution ?? {}).sort()).toEqual(['entry_type', 'order_id', 'side', 'simulated', 'state', 'venue']);
+  expect(Object.keys(view?.resolution ?? {}).sort()).toEqual(['close_reason', 'reputation_score']);
   await a.getByTestId('social-tab-reputation').click();
   const author = a.locator(`[data-testid="social-author"][data-author="${alice.id}"]`);
-  await expect(author).toBeVisible();
+  await expect(author).toHaveAttribute('data-kind', 'paper');
   expect(Number(await author.getAttribute('data-score'))).toBeGreaterThan(50);
 
   // Any reader re-verifies the whole chain (hashes, links, signatures) against the pinned key.
@@ -152,7 +158,41 @@ test('publishes calls linked to paper brackets, screens hype, resolves them and 
     await expect(page.getByTestId('ledger-check')).toHaveAttribute('data-ok', 'true');
     // Two publishes and two resolutions; refused calls never reach the ledger.
     await expect(page.getByTestId('ledger-check')).toHaveAttribute('data-entries', '4');
+    await expect(page.locator('[data-testid="social-signal"][data-order="call-1"]')).toHaveAttribute('data-ledger', 'checked');
   }
+
+  // A feed that says something else than the ledger is named, call by call.
+  await b.route('**/v1/social/signals?*', async (route) => {
+    const response = await route.fetch();
+    const calls = (await response.json()) as { execution: { order_id: string }; signal: { realized_r_multiple: number } }[];
+    for (const c of calls) if (c.execution.order_id === 'call-1') c.signal.realized_r_multiple = 9;
+    await route.fulfill({ response, json: calls.filter((c) => c.execution.order_id === 'call-1') });
+  });
+  await b.getByTestId('ledger-verify').click();
+  await expect(b.getByTestId('ledger-check')).toHaveAttribute('data-ok', 'false');
+  await expect(b.getByTestId('ledger-check')).toContainText('1 call of the feed differs from the ledger');
+  await expect(b.getByTestId('ledger-check')).toContainText('the feed leaves out 1 call of the ledger');
+  await expect(seen).toHaveAttribute('data-ledger', 'differs');
+  await expect(seen.getByTestId('signal-differs')).toContainText('realized_r_multiple differs from its resolution');
+  await b.unroute('**/v1/social/signals?*');
+
+  // A ledger without its last entry has every link in order, and is still not the one seen before.
+  await b.route('**/v1/social/ledger?*', async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: ((await response.json()) as unknown[]).slice(0, 3) });
+  });
+  await b.reload();
+  await expect(b.getByTestId('social-me')).toHaveCount(0);
+  await signInOms(b, oms.url, bob.token);
+  await b.getByTestId('social-tab-ledger').click();
+  await expect(b.getByTestId('ledger-key')).toBeVisible();
+  await b.getByTestId('ledger-verify').click();
+  await expect(b.getByTestId('ledger-check')).toContainText('Entry #4: missing, although this browser checked it before.');
+  await expect(b.getByTestId('ledger-accept')).toBeVisible();
+  await b.unroute('**/v1/social/ledger?*');
+  await b.getByTestId('ledger-verify').click();
+  await expect(b.getByTestId('ledger-check')).toHaveAttribute('data-ok', 'true');
+  await expect(b.getByTestId('ledger-accept')).toHaveCount(0);
   await a.getByTestId('social-tab-feed').click();
   await a.screenshot({ path: `${SCREENSHOT_DIR}/social-ledger.png` });
 
