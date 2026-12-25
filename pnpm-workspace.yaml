@@ -3,3 +3,17 @@ packages:
   - packages/*
   - services/*
   - services/*/daemon
+
+# Newer versions of packages that others bring in, where the version they ask for has a published
+# advisory. An entry can go once its parent asks for a fixed version itself.
+overrides:
+  '@osmonauts/lcd>axios': 0.36.0
+  '@dydxprotocol/v4-client-js>axios': ^1.22.0
+  # The encoded transactions are the same bytes with 6.11 and 7.6.
+  '@dydxprotocol/v4-proto>protobufjs': ^7.6.6
+  '@confio/ics23>protobufjs': ^7.6.6
+  # 0.34 signs with @noble/curves in the place of elliptic: the same keys, signatures and transactions.
+  '@cosmjs/crypto': ^0.34.1
+  'ethers>ws': ^8.23.2
+  'workbox-build>glob': 13.0.7
+  'glob@13>minimatch': ^11.0.23
