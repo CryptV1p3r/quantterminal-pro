@@ -8,10 +8,11 @@ actions). The server holds no keys: the OMS signs with its own delegated keys, a
 only carries the OMS bearer token, read from ``QT_OMS_TOKEN`` or a mode 600 file named by
 ``QT_OMS_TOKEN_FILE`` (never from the command line, where other users could read it).
 
-**Paper by default.** Unless started with ``--allow-live``, every tool that could send an order
-(placing a bracket, arming or running an alert with a bracket action) refuses venues the OMS does
-not report as simulated. Live brackets with a ``strategy_hash`` still pass the OMS's graduation
-lock; new alert actions are always stored disarmed, and arming is a separate tool call.
+**Paper by default.** Unless started with ``--allow-live``, every tool that could send or cancel an
+order (placing, cancelling or closing a bracket, arming or running an alert with a bracket action)
+refuses venues the OMS does not report as simulated. Live brackets with a ``strategy_hash`` still
+pass the OMS's graduation lock; new alert actions are always stored disarmed, and arming is a
+separate tool call.
 """
 
 from __future__ import annotations
@@ -142,6 +143,13 @@ def build_server(
                 " with --allow-live"
             )
 
+    async def end_bracket(order_id: str, how: str, doing: str) -> dict[str, Any]:
+        path = f"/v1/brackets/{_segment(order_id)}"
+        if not allow_live:
+            await check_venue(str((await call("GET", path))["order"]["venue"]), doing)
+        ended: dict[str, Any] = await call("POST", f"{path}/{how}")
+        return ended
+
     async def check_alert_action(alert_id: str, doing: str) -> dict[str, Any]:
         alert: dict[str, Any] = await call("GET", f"/v1/smart-alerts/{_segment(alert_id)}")
         action = alert.get("action")
@@ -245,15 +253,15 @@ def build_server(
 
     @tool(_DESTRUCTIVE)
     async def cancel_bracket(order_id: str) -> dict[str, Any]:
-        """Cancels a bracket: unfilled orders are cancelled; a filled position stays open."""
-        found: dict[str, Any] = await call("POST", f"/v1/brackets/{_segment(order_id)}/cancel")
-        return found
+        """Cancels a bracket: unfilled orders are cancelled; a filled position stays open.
+        Simulated venues only unless the server runs with --allow-live."""
+        return await end_bracket(order_id, "cancel", "cancelling a bracket")
 
     @tool(_DESTRUCTIVE)
     async def flatten_bracket(order_id: str) -> dict[str, Any]:
-        """Cancels a bracket's orders and closes its position at market."""
-        found: dict[str, Any] = await call("POST", f"/v1/brackets/{_segment(order_id)}/flatten")
-        return found
+        """Cancels a bracket's orders and closes its position at market.
+        Simulated venues only unless the server runs with --allow-live."""
+        return await end_bracket(order_id, "flatten", "closing a bracket")
 
     @tool(_READ)
     async def graduation_status(strategy_hash: str) -> dict[str, Any]:
@@ -367,7 +375,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--allow-live",
         action="store_true",
-        help="let tools place or arm brackets on venues that are not simulated",
+        help="let tools place, arm, cancel or close brackets on venues that are not simulated",
     )
     parser.add_argument(
         "--http",
