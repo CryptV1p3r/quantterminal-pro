@@ -171,6 +171,9 @@ export class FakeDydx implements Chain {
   readonly #subscribers = new Map<WebSocket, Set<string>>();
   readonly #pending = new Map<string, { orders: Map<string, Order>; fills: Fill[] }>();
   #oracleUpdates = new Map<string, number>();
+  /** Where the middle of a market's book lies when it is not the oracle price. */
+  readonly bookAt = new Map<string, number>();
+  readonly #busyPaths = new Set<string>();
   /** Requests served, by path (tests check call counts). */
   readonly requests: string[] = [];
   placed: ChainOrder[] = [];
@@ -260,6 +263,11 @@ export class FakeDydx implements Chain {
   /** The next `place` or `cancel` is refused by CheckTx with `log`. */
   refuseNext(log: string): void {
     this.#refuse = log;
+  }
+
+  /** The indexer answers every request for `path` with 429 from now on. */
+  refusePath(path: string): void {
+    this.#busyPaths.add(path);
   }
 
   /** Commits a block with a new oracle price. */
@@ -436,9 +444,10 @@ export class FakeDydx implements Chain {
     const market = this.#market(ticker);
     const levels = [1, 2, 3, 4, 5];
     const round = (p: number): number => Number(p.toFixed(6));
+    const middle = this.bookAt.get(ticker) ?? market.oraclePrice;
     return {
-      bids: levels.map((k) => ({ price: round(market.oraclePrice - k * market.tickSize), size: 0.5 })),
-      asks: levels.map((k) => ({ price: round(market.oraclePrice + k * market.tickSize), size: 0.5 })),
+      bids: levels.map((k) => ({ price: round(middle - k * market.tickSize), size: 0.5 })),
+      asks: levels.map((k) => ({ price: round(middle + k * market.tickSize), size: 0.5 })),
     };
   }
 
@@ -649,6 +658,7 @@ export class FakeDydx implements Chain {
     };
     const q = url.searchParams;
     const path = url.pathname;
+    if (this.#busyPaths.has(path)) return send(429, { errors: [{ msg: 'Too many requests' }] });
     if (path === '/v4/perpetualMarkets') {
       send(200, { markets: Object.fromEntries([...this.markets].map(([t, m]) => [t, this.#marketJson(m)])) });
       return;

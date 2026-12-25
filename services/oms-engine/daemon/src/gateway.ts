@@ -4,7 +4,8 @@
  *
  * Orders:
  * - MARKET (entries, flattens) are short-term IOC orders with a worst price `slippage` beyond the
- *   touch, valid for `shortTermBlocks` blocks. They are acknowledged after CheckTx.
+ *   touch, but never further than `oracleBand` from the oracle price, valid for `shortTermBlocks`
+ *   blocks. They are acknowledged after CheckTx.
  * - LIMIT orders are long-term (stateful, good for `statefulLifetimeS`); STOP_MARKET and
  *   STOP_LIMIT are conditional stop-loss orders triggered by the oracle price. Both are
  *   acknowledged once the block that includes them is committed, so a refusal is definitive.
@@ -35,15 +36,18 @@ import {
 import { VenueConfigError, VenueUnavailableError, describe } from './errors.ts';
 import type { IndexerClient } from './indexer-client.ts';
 import {
+  type FeeRates,
   type IndexerFill,
   type IndexerOrder,
+  type IndexerPosition,
   type MarketInfo,
+  type OrderBook,
   type StreamMessage,
   parseOraclePrices,
   parseSubaccountContents,
 } from './indexer.ts';
 import { addressOfKey, authorizeTradingKey, newTradingKey } from './keys.ts';
-import { type KeyStore, type TradingKeyRecord, type TradingKeyView, viewOf } from './keystore.ts';
+import { type KeyStore, KeystoreError, type TradingKeyRecord, type TradingKeyView, viewOf } from './keystore.ts';
 import {
   clientIdOf,
   isOnStep,
@@ -80,6 +84,8 @@ export interface GatewayOptions {
   clock?: () => number;
   /** Worst-price distance of market and stop-market orders, as a fraction. */
   slippage?: number;
+  /** How far from the oracle price a market order may trade at all, as a fraction. */
+  oracleBand?: number;
   statefulLifetimeS?: number;
   shortTermBlocks?: number;
   cancelLifetimeS?: number;
@@ -102,7 +108,19 @@ export const CAPABILITIES: Capabilities = {
 /** dYdX accepts short-term good-til-blocks up to this many blocks ahead (SDK bound). */
 const SHORT_BLOCK_WINDOW = 20;
 const MAX_STATEFUL_LIFETIME_S = 95 * 24 * 3600;
-const ACCOUNT = /^(dydx1[02-9ac-hj-np-z]{38,58})(?:\/(\d{1,6}))?$/;
+const ACCOUNT = /^(dydx1[02-9ac-hj-np-z]{38,58})(?:\/(0|[1-9]\d{0,5}))?$/;
+/** A name that the market list lacks makes the daemon ask for the list again only this often. */
+const UNKNOWN_MS = 10_000;
+/** How long the list is left alone after the indexer refused it. */
+const MARKETS_RETRY_MS = 1_000;
+/** The oldest price that counts as the price of now. */
+const PRICE_MS = 1_000;
+/** The oldest oracle price that limits a market order (the stream keeps watched markets newer). */
+const ORDER_PRICE_MS = 5_000;
+/** How long one order book, one list of positions or one fee tier answers further questions. */
+const BOOK_MS = 1_000;
+const FEES_MS = 60_000;
+const RECENT_KEYS = 200;
 /** OMS timeframe → indexer candle resolution and its length. */
 const RESOLUTIONS: Record<string, { resolution: string; ms: number }> = {
   '1m': { resolution: '1MIN', ms: 60_000 },
@@ -161,7 +179,7 @@ function flagsOf(type: VenueOrder['type']): OrderFlags {
   }
 }
 
-/** `BTC-USD`, `BTC/USD`, `BTC/USD:USD` and `BTCUSD` all name dYdX's `BTC-USD`. */
+/** `BTC-USD`, `BTC/USD`, `BTC/USD:USD`, `BTC/USD:USDC` and `BTCUSD` all name dYdX's `BTC-USD`. */
 export function tickerOf(symbol: string): string {
   const base = symbol.toUpperCase().split(':')[0] ?? symbol;
   if (base.includes('/')) return base.replace('/', '-');
@@ -171,11 +189,53 @@ export function tickerOf(symbol: string): string {
   return base;
 }
 
+/** Refuses other spellings of a market than those of `tickerOf`: each one is watched on its own. */
+function requireName(symbol: string): void {
+  const ticker = tickerOf(symbol);
+  const base = ticker.endsWith('-USD') ? ticker.slice(0, -4) : undefined;
+  const names = base === undefined ? [ticker] : [ticker, `${base}/USD`, `${base}/USD:USD`, `${base}/USD:USDC`, `${base}USD`];
+  if (!names.includes(symbol)) throw new VenueConfigError(`dYdX does not list ${symbol}; write the market as ${ticker}`);
+}
+
+export function defaultBand(slippage: number): number {
+  return Math.min(Math.max(0.1, 2 * slippage), 0.99);
+}
+
+/** Answers of the last moments, by key. Questions asked at the same time share one request. */
+class Recent<T> {
+  readonly #ttlMs: number;
+  readonly #clock: () => number;
+  readonly #answers = new Map<string, { at: number; answer: Promise<T> }>();
+
+  constructor(ttlMs: number, clock: () => number) {
+    this.#ttlMs = ttlMs;
+    this.#clock = clock;
+  }
+
+  get(key: string, ask: () => Promise<T>): Promise<T> {
+    const kept = this.#answers.get(key);
+    if (kept !== undefined && this.#clock() - kept.at < this.#ttlMs) return kept.answer;
+    const entry = { at: this.#clock(), answer: ask() };
+    this.#answers.delete(key);
+    this.#answers.set(key, entry);
+    entry.answer.catch(() => {
+      if (this.#answers.get(key) === entry) this.#answers.delete(key);
+    });
+    if (this.#answers.size > RECENT_KEYS) {
+      for (const oldest of this.#answers.keys()) {
+        this.#answers.delete(oldest);
+        break;
+      }
+    }
+    return entry.answer;
+  }
+}
+
 export function parseAccount(accountId: string): { owner: string; subaccount: number } {
   const match = ACCOUNT.exec(accountId);
   if (match === null) {
     throw new VenueConfigError(
-      `account ${accountId} is not a dYdX account ("dydx1…" or "dydx1…/<subaccount>")`,
+      `account ${accountId} is not a dYdX account ("dydx1…/<subaccount>")`,
     );
   }
   return { owner: match[1] ?? accountId, subaccount: Number(match[2] ?? 0) };
@@ -196,6 +256,7 @@ export class DydxGateway {
   readonly #emit: (event: VenueEvent) => void;
   readonly #log: (message: string) => void;
   readonly #slippage: number;
+  readonly #oracleBand: number;
   readonly #statefulLifetimeS: number;
   readonly #shortTermBlocks: number;
   readonly #cancelLifetimeS: number;
@@ -210,6 +271,13 @@ export class DydxGateway {
   readonly #prices = new Map<string, Set<string>>();
   #markets: Map<string, MarketInfo> | undefined;
   #marketsAt = 0;
+  #marketsRefusedAt = -Infinity;
+  #marketsLoading: Promise<Map<string, MarketInfo>> | undefined;
+  readonly #books: Recent<OrderBook>;
+  readonly #fees: Recent<FeeRates>;
+  readonly #holdings: Recent<IndexerPosition[]>;
+  /** Subaccounts whose orders and fills are streamed: those with an active key. */
+  readonly #followed = new Set<string>();
   #inbox: Promise<void> = Promise.resolve();
   #sweeper: NodeJS.Timeout | undefined;
 
@@ -222,6 +290,7 @@ export class DydxGateway {
     this.#emit = emit;
     this.#log = options.log ?? (() => undefined);
     this.#slippage = options.slippage ?? 0.05;
+    this.#oracleBand = options.oracleBand ?? defaultBand(this.#slippage);
     this.#statefulLifetimeS = Math.min(options.statefulLifetimeS ?? 90 * 24 * 3600, MAX_STATEFUL_LIFETIME_S);
     this.#shortTermBlocks = Math.min(options.shortTermBlocks ?? 15, SHORT_BLOCK_WINDOW);
     this.#cancelLifetimeS = options.cancelLifetimeS ?? 60;
@@ -231,6 +300,12 @@ export class DydxGateway {
     if (!(this.#slippage > 0 && this.#slippage < 1)) {
       throw new RangeError('slippage must be between 0 and 1');
     }
+    if (!(this.#oracleBand >= this.#slippage && this.#oracleBand < 1)) {
+      throw new RangeError('the band around the oracle price must be at least the slippage and below 1');
+    }
+    this.#books = new Recent(BOOK_MS, this.#clock);
+    this.#fees = new Recent(FEES_MS, this.#clock);
+    this.#holdings = new Recent(BOOK_MS, this.#clock);
     this.#stream = new IndexerStream(
       { ...options.stream, url: options.websocketUrl, log: this.#log },
       (message) => {
@@ -256,11 +331,7 @@ export class DydxGateway {
   }
 
   async start(): Promise<void> {
-    for (const record of this.#keys.all()) {
-      if (record.authenticatorId !== null) {
-        this.#stream.subscribe('v4_subaccounts', `${record.owner}/${record.subaccount}`);
-      }
-    }
+    this.#followKeys();
     this.#stream.start();
     this.#sweeper = setInterval(() => this.#sweep(), 60_000);
     this.#sweeper.unref();
@@ -276,6 +347,7 @@ export class DydxGateway {
   // -- venue ------------------------------------------------------------------------------------
 
   async instrument(symbol: string): Promise<InstrumentSpec> {
+    requireName(symbol);
     const market = await this.#market(symbol);
     return {
       symbol,
@@ -286,8 +358,8 @@ export class DydxGateway {
   }
 
   async place(order: VenueOrder): Promise<VenueEvent[]> {
-    const market = await this.#market(order.symbol);
-    const signer = this.#signer(order.account_id);
+    const market = await this.#market(order.symbol, order.type === 'MARKET' ? ORDER_PRICE_MS : this.#marketsTtlMs);
+    const signer = await this.#signer(order.account_id);
     const t = this.#track(order, market);
     const now = this.#clock();
     if (market.status !== 'ACTIVE') {
@@ -327,7 +399,7 @@ export class DydxGateway {
 
   async cancel(order: VenueOrder): Promise<VenueEvent[]> {
     const market = await this.#market(order.symbol);
-    const signer = this.#signer(order.account_id);
+    const signer = await this.#signer(order.account_id);
     const t = this.#track(order, market);
     const stateful = t.flags !== SHORT_TERM;
     const height = stateful ? 0 : await this.#height();
@@ -412,7 +484,7 @@ export class DydxGateway {
     }
     symbols.add(symbol);
     this.#stream.subscribe('v4_markets');
-    const fresh = await this.#refreshMarkets();
+    const fresh = await this.#listed(PRICE_MS);
     const price = fresh.get(market.ticker)?.oraclePrice;
     if (price !== undefined && price > 0) {
       this.#emit({ kind: 'price', ts: this.#clock(), venue: this.venue, symbol, price });
@@ -422,8 +494,8 @@ export class DydxGateway {
   async positions(accountId: string): Promise<PortfolioPosition[]> {
     const { owner, subaccount } = parseAccount(accountId);
     const [positions, markets] = await Promise.all([
-      this.#indexer.positions(owner, subaccount),
-      this.#refreshMarkets(),
+      this.#holdings.get(`${owner}/${subaccount}`, () => this.#indexer.positions(owner, subaccount)),
+      this.#listed(PRICE_MS),
     ]);
     return positions
       .filter((p) => p.size !== 0)
@@ -449,11 +521,12 @@ export class DydxGateway {
   }
 
   async preview(request: PreviewRequest): Promise<ExecutionPreview> {
-    const market = await this.#market(request.symbol);
     const { owner } = parseAccount(request.account_id);
+    requireName(request.symbol);
+    const market = await this.#market(request.symbol, ORDER_PRICE_MS);
     const [book, fees] = await Promise.all([
-      this.#indexer.orderbook(market.ticker),
-      this.#chain.feeRates(owner),
+      this.#books.get(market.ticker, () => this.#indexer.orderbook(market.ticker)),
+      this.#fees.get(owner, () => this.#chain.feeRates(owner)),
     ]);
     const bestBid = book.bids[0]?.price;
     const bestAsk = book.asks[0]?.price;
@@ -488,7 +561,10 @@ export class DydxGateway {
         notes,
       };
     }
-    const cap = limit ?? (buy ? mid * (1 + this.#slippage) : mid * (1 - this.#slippage));
+    const cap = limit ?? this.#worstPrice(buy, touch ?? mid, market);
+    if (cap === null) {
+      throw new VenueUnavailableError(`no liquidity for a ${request.side}: ${this.#outsideBand(market)}`);
+    }
     let remaining = request.qty;
     let notional = 0;
     let worst = 0;
@@ -559,6 +635,7 @@ export class DydxGateway {
     markets: readonly string[],
   ): Promise<{ key: TradingKeyView; authenticator: { type: 'AllOf'; data_base64: string; nodes: unknown[] } }> {
     parseAccount(`${owner}/${subaccount}`);
+    await this.syncKeys();
     const tickers = [...new Set(markets.map(tickerOf))].sort();
     const ids: number[] = [];
     for (const ticker of tickers) ids.push((await this.#market(ticker)).clobPairId);
@@ -595,6 +672,7 @@ export class DydxGateway {
   }
 
   async activateKey(owner: string, subaccount: number): Promise<TradingKeyView> {
+    await this.syncKeys();
     const record = this.#keys.get(owner, subaccount);
     if (record === undefined) {
       throw new VenueConfigError(`no trading key for ${owner}/${subaccount}; prepare one first`);
@@ -608,7 +686,7 @@ export class DydxGateway {
     }
     const active: TradingKeyRecord = { ...record, authenticatorId: match.id };
     await this.#keys.put(active);
-    this.#stream.subscribe('v4_subaccounts', `${owner}/${subaccount}`);
+    this.#followKeys();
     return viewOf(active);
   }
 
@@ -616,6 +694,7 @@ export class DydxGateway {
    * checking that it is not the owner's key and that the owner has authorized it on chain. */
   async importKey(owner: string, subaccount: number, privateKey: Secret): Promise<TradingKeyView> {
     parseAccount(`${owner}/${subaccount}`);
+    await this.syncKeys();
     const { address, publicKey } = await addressOfKey(privateKey);
     if (address === owner) {
       throw new VenueConfigError(
@@ -643,7 +722,7 @@ export class DydxGateway {
       createdAt: this.#clock(),
     };
     await this.#keys.put(record);
-    this.#stream.subscribe('v4_subaccounts', `${owner}/${subaccount}`);
+    this.#followKeys();
     return viewOf(record);
   }
 
@@ -652,10 +731,37 @@ export class DydxGateway {
   }
 
   async forgetKey(owner: string, subaccount: number): Promise<{ removed: boolean; authenticator_id: string | null }> {
+    await this.syncKeys();
     const record = this.#keys.get(owner, subaccount);
     const removed = await this.#keys.remove(owner, subaccount);
-    if (removed) this.#stream.unsubscribe('v4_subaccounts', `${owner}/${subaccount}`);
+    this.#followKeys();
     return { removed, authenticator_id: record?.authenticatorId ?? null };
+  }
+
+  /** Takes over what the `keys` commands changed in the key store while the daemon runs. */
+  async syncKeys(): Promise<void> {
+    try {
+      if (await this.#keys.reload()) this.#followKeys();
+    } catch (error) {
+      if (error instanceof KeystoreError) throw error;
+      throw new VenueUnavailableError(`key store: ${describe(error)}`);
+    }
+  }
+
+  #followKeys(): void {
+    const active = new Set(
+      this.#keys.all().filter((k) => k.authenticatorId !== null).map((k) => `${k.owner}/${k.subaccount}`),
+    );
+    for (const id of this.#followed) {
+      if (active.has(id)) continue;
+      this.#stream.unsubscribe('v4_subaccounts', id);
+      this.#followed.delete(id);
+    }
+    for (const id of active) {
+      if (this.#followed.has(id)) continue;
+      this.#stream.subscribe('v4_subaccounts', id);
+      this.#followed.add(id);
+    }
   }
 
   // -- orders -----------------------------------------------------------------------------------
@@ -685,7 +791,12 @@ export class DydxGateway {
         const touch = buy ? book.asks[0]?.price : book.bids[0]?.price;
         const reference = touch ?? market.oraclePrice;
         if (!(reference > 0)) throw new VenueUnavailableError(`no price for ${market.ticker}`);
-        const worst = buy ? reference * (1 + this.#slippage) : reference * (1 - this.#slippage);
+        const worst = this.#worstPrice(buy, reference, market);
+        if (worst === null) {
+          // An exit is asked for again until the book is back; an entry has no reason to wait.
+          if (exit) throw new VenueUnavailableError(this.#outsideBand(market));
+          throw new RangeError(this.#outsideBand(market));
+        }
         const height = await this.#height();
         t.goodTilBlock = height + this.#shortTermBlocks;
         return {
@@ -742,6 +853,24 @@ export class DydxGateway {
         };
       }
     }
+  }
+
+  /** The slippage from the best price of the book, but nothing beyond the band around the oracle
+   * price: one quote in an empty book does not decide what an order pays. `null` when the best price
+   * lies outside the band. */
+  #worstPrice(buy: boolean, best: number, market: MarketInfo): number | null {
+    const worst = buy ? best * (1 + this.#slippage) : best * (1 - this.#slippage);
+    if (!(market.oraclePrice > 0)) return worst;
+    const edge = buy ? market.oraclePrice * (1 + this.#oracleBand) : market.oraclePrice * (1 - this.#oracleBand);
+    if (buy ? best > edge : best < edge) return null;
+    return buy ? Math.min(worst, edge) : Math.max(worst, edge);
+  }
+
+  #outsideBand(market: MarketInfo): string {
+    return (
+      `the best price of ${market.ticker} is more than ${+(this.#oracleBand * 100).toFixed(2)} % ` +
+      `away from the oracle price ${market.oraclePrice}`
+    );
   }
 
   #refuse(t: Tracked, reason: string): VenueEvent[] {
@@ -809,8 +938,9 @@ export class DydxGateway {
     }
   }
 
-  #signer(accountId: string): Signer {
+  async #signer(accountId: string): Promise<Signer> {
     const { owner, subaccount } = parseAccount(accountId);
+    await this.syncKeys();
     const record = this.#keys.get(owner, subaccount);
     if (record === undefined) {
       throw new VenueConfigError(`no trading key for ${owner}/${subaccount}: prepare and activate one`);
@@ -837,18 +967,43 @@ export class DydxGateway {
     }
   }
 
-  async #refreshMarkets(): Promise<Map<string, MarketInfo>> {
-    this.#markets = await this.#indexer.markets();
+  /** The market list, at most `maxAgeMs` old. Callers at the same time share one request. With
+   * `kept`, the list at hand serves while the indexer refuses a new one. */
+  async #listed(maxAgeMs: number, kept = false): Promise<Map<string, MarketInfo>> {
+    const now = this.#clock();
+    const markets = this.#markets;
+    if (markets !== undefined && now - this.#marketsAt <= maxAgeMs) return markets;
+    if (now - this.#marketsRefusedAt < MARKETS_RETRY_MS) {
+      if (kept && markets !== undefined) return markets;
+      throw new VenueUnavailableError('the indexer did not give its market list a moment ago');
+    }
+    this.#marketsLoading ??= this.#loadMarkets().finally(() => {
+      this.#marketsLoading = undefined;
+    });
+    try {
+      return await this.#marketsLoading;
+    } catch (error) {
+      if (!kept || markets === undefined) throw error;
+      this.#log(`using the market list of ${now - this.#marketsAt} ms ago: ${describe(error)}`);
+      return markets;
+    }
+  }
+
+  async #loadMarkets(): Promise<Map<string, MarketInfo>> {
+    try {
+      this.#markets = await this.#indexer.markets();
+    } catch (error) {
+      this.#marketsRefusedAt = this.#clock();
+      throw error;
+    }
     this.#marketsAt = this.#clock();
     return this.#markets;
   }
 
-  async #market(symbol: string): Promise<MarketInfo> {
+  async #market(symbol: string, maxAgeMs = this.#marketsTtlMs): Promise<MarketInfo> {
     const ticker = tickerOf(symbol);
-    let markets = this.#markets;
-    if (markets === undefined || this.#clock() - this.#marketsAt > this.#marketsTtlMs || !markets.has(ticker)) {
-      markets = await this.#refreshMarkets();
-    }
+    const known = this.#markets?.has(ticker) === true;
+    const markets = await this.#listed(known ? maxAgeMs : Math.min(UNKNOWN_MS, this.#marketsTtlMs), known);
     const market = markets.get(ticker);
     if (market === undefined) throw new VenueConfigError(`dYdX does not list ${symbol}`);
     return market;

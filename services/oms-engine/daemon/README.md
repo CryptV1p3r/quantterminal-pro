@@ -24,6 +24,9 @@ node src/main.ts keys prepare --owner dydx1… --subaccount 0 --market BTC-USD -
 node src/main.ts keys activate --owner dydx1… --subaccount 0
 ```
 
+A daemon that is already running takes over what the `keys` commands change, so it needs no
+restart. The passphrase of a new key store has at least 12 characters.
+
 `keys import` (hex key on stdin only, never as an argument) adopts a trading key created
 elsewhere; it is refused if it is the owner's own key or not yet authorized. `keys forget`
 deletes a key locally and prints the `MsgRemoveAuthenticator` that revokes it on chain.
@@ -48,7 +51,8 @@ token_file = "~/.quantterminal/daemon.token"
 ```
 
 The server binds to loopback only, requires the bearer token and rejects any request that
-carries an `Origin` header (browsers). Brackets then use account ids `dydx1…/<subaccount>`.
+carries an `Origin` header (browsers). Brackets then use account ids `dydx1…/<subaccount>`, with
+the subaccount written without leading zeros, and markets by their dYdX name (`BTC-USD`).
 
 | Variable | Default | |
 | --- | --- | --- |
@@ -56,6 +60,7 @@ carries an `Origin` header (browsers). Brackets then use account ids `dydx1…/<
 | `QT_DYDX_VALIDATOR_URL`, `QT_DYDX_CHAIN_ID` | the SDK's for the network | |
 | `QT_DYDX_INDEXER_URL`, `QT_DYDX_INDEXER_WS_URL` | the SDK's for the network | |
 | `QT_DYDX_SLIPPAGE` | `0.05` | worst-price distance of market and stop-market orders |
+| `QT_DYDX_ORACLE_BAND` | twice the slippage, at least `0.1` | how far from the oracle price a market order may fill |
 | `QT_DYDX_TIMESTAMP_NONCE` | `1` | sign with timestamp nonces (`0`: account sequences) |
 | `QT_DAEMON_VENUE` | `dydx` | venue name reported to the OMS |
 | `QT_DAEMON_HOST`, `QT_DAEMON_PORT` | `127.0.0.1`, `8765` | loopback only |
@@ -68,7 +73,7 @@ carries an `Origin` header (browsers). Brackets then use account ids `dydx1…/<
 
 | OMS order | dYdX order |
 | --- | --- |
-| `MARKET` | short-term IOC, good until block height + 15, worst price touch × (1 ± slippage) |
+| `MARKET` | short-term IOC, good until block height + 15, worst price touch × (1 ± slippage), never beyond the band around the oracle price |
 | `LIMIT` | long-term (stateful), good for 90 days |
 | `STOP_MARKET` | conditional stop-loss, IOC at trigger × (1 ∓ slippage) |
 | `STOP_LIMIT` | conditional, resting at the limit price |
@@ -80,13 +85,17 @@ OMS never lets exits exceed the position). dYdX cannot amend orders, so the OMS 
 re-places with a new client id. There is no gas for placing or cancelling orders; previews say
 so and walk the live order book for slippage.
 
+When the best price itself lies outside the band around the oracle price, an entry is refused and
+a closing order waits: the OMS sends it again until the book is back. The daemon asks the indexer
+for markets, books, fees and positions once for all who need them within a short time.
+
 The indexer lags the chain: for 30 s after a send (and until a short-term order's last block)
 a lookup answers "unavailable" rather than "not found", so the OMS never mistakes a fresh order
 for a lost one.
 
 ## Tests
 
-`pnpm test` (vitest, 35 tests) runs the gateway, keystore, numeric conversions and RPC server
+`pnpm test` (vitest) runs the gateway, keystore, numeric conversions and RPC server
 against `test/fake-dydx.ts`, a simulated chain and indexer (matching, oracle-triggered
 conditional orders, authenticator checks, REST and WebSocket feeds). `test/serve-fake.ts` serves
 the real daemon in front of that simulation for the OMS's Python integration tests

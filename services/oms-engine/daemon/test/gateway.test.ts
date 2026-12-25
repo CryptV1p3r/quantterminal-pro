@@ -7,6 +7,7 @@ import { CONDITIONAL, LONG_TERM, SHORT_TERM } from '../src/chain.ts';
 import { VenueConfigError, VenueUnavailableError } from '../src/errors.ts';
 import { tickerOf, parseAccount } from '../src/gateway.ts';
 import { newTradingKey } from '../src/keys.ts';
+import { KeyStore } from '../src/keystore.ts';
 import { clientIdOf } from '../src/numeric.ts';
 import { BTC } from './fake-dydx.ts';
 import { type Harness, harness, ofKind, venueOrder } from './helpers.ts';
@@ -28,6 +29,23 @@ describe('names', () => {
     expect(tickerOf('BTC/USD:USD')).toBe('BTC-USD');
     expect(tickerOf('ETHUSD')).toBe('ETH-USD');
     expect(() => parseAccount('0xabc')).toThrow(VenueConfigError);
+  });
+
+  it('takes one spelling of an account number and only known spellings of a market for new orders', async () => {
+    const owner = h.owner;
+    expect(parseAccount(`${owner}/0`)).toEqual({ owner, subaccount: 0 });
+    expect(() => parseAccount(`${owner}/00`)).toThrow(VenueConfigError);
+    expect(() => parseAccount(`${owner}/01`)).toThrow(VenueConfigError);
+
+    for (const symbol of ['BTC-USD', 'BTC/USD', 'BTC/USD:USD', 'BTC/USD:USDC', 'BTCUSD']) {
+      expect((await h.gateway.instrument(symbol)).symbol).toBe(symbol);
+    }
+    for (const symbol of ['BTC-USD:a', 'BTC/USD:USDT', 'btc-usd', 'Btc/USD', 'BTC-USD:USD']) {
+      await expect(h.gateway.instrument(symbol)).rejects.toThrow(/write the market as BTC-USD/);
+      await expect(
+        h.gateway.preview({ account_id: `${owner}/0`, symbol, side: 'BUY', qty: 1, limit_price: null }),
+      ).rejects.toThrow(/write the market as BTC-USD/);
+    }
   });
 });
 
@@ -283,6 +301,7 @@ describe('orders', () => {
     const order = venueOrder(h.owner, { price: 60_500, qty: 0.5 });
     await h.gateway.place(order);
     h.fake.setOracle('BTC-USD', 61_000);
+    h.clock.now += 2_000;
     const [position] = await h.gateway.positions(`${h.owner}/0`);
     expect(position).toMatchObject({
       account_id: `${h.owner}/0`,
@@ -296,6 +315,103 @@ describe('orders', () => {
       margin_used: 0.5 * 61_000 * BTC.initialMarginFraction,
       delta_exposure: 30_500,
     });
+  });
+});
+
+describe('the market list', () => {
+  const lists = (): number => h.fake.requests.filter((path) => path === '/v4/perpetualMarkets').length;
+
+  it('asks the indexer once for many unknown names, and again after a while', async () => {
+    await h.gateway.instrument('BTC-USD');
+    const before = lists();
+    for (let i = 0; i < 20; i += 1) {
+      await expect(h.gateway.instrument(`COIN${i}-USD`)).rejects.toThrow(/does not list/);
+    }
+    expect(lists()).toBe(before);
+
+    h.clock.now += 11_000;
+    await Promise.all(
+      Array.from({ length: 10 }, (_, i) => expect(h.gateway.instrument(`COIN${i}-USD`)).rejects.toThrow(/does not list/)),
+    );
+    expect(lists()).toBe(before + 1);
+
+    h.fake.markets.set('NEW-USD', { ...BTC, ticker: 'NEW-USD', clobPairId: 7 });
+    h.clock.now += 11_000;
+    expect((await h.gateway.instrument('NEW-USD')).tick_size).toBe(1);
+  });
+
+  it('keeps trading a known market while the indexer refuses the list', async () => {
+    await h.activate();
+    await h.gateway.instrument('BTC-USD');
+    h.clock.now += 120_000;
+    h.fake.refusePath('/v4/perpetualMarkets');
+    expect((await h.gateway.instrument('BTC-USD')).lot_size).toBe(0.0001);
+    const before = lists();
+    expect(await h.gateway.place(venueOrder(h.owner))).toMatchObject([{ kind: 'accepted' }]);
+    expect(lists()).toBe(before);
+    // A price is worth nothing when it is old: this one is asked for, not taken from the kept list.
+    await expect(h.gateway.positions(`${h.owner}/0`)).rejects.toThrow(VenueUnavailableError);
+  });
+
+  it('checks the account of a preview before it asks the indexer', async () => {
+    const before = h.fake.requests.length;
+    await expect(
+      h.gateway.preview({ account_id: 'main', symbol: 'BTC-USD', side: 'BUY', qty: 1, limit_price: null }),
+    ).rejects.toThrow(/not a dYdX account/);
+    expect(h.fake.requests.length).toBe(before);
+  });
+});
+
+describe('the worst price of a market order', () => {
+  beforeEach(async () => {
+    await h.activate();
+  });
+
+  it('stays within the band around the oracle price', async () => {
+    // The best ask lies 8 % above the oracle price: 5 % more would be beyond the band of 10 %.
+    h.fake.bookAt.set('BTC-USD', 64_800);
+    await h.gateway.place(venueOrder(h.owner, { type: 'MARKET', price: null, qty: 0.1 }));
+    expect(h.fake.placed.at(-1)?.subticks).toBe(6_600_000_000n);
+    h.fake.bookAt.set('BTC-USD', 55_200);
+    await h.gateway.place(venueOrder(h.owner, { side: 'SELL', type: 'MARKET', price: null, qty: 0.1 }));
+    expect(h.fake.placed.at(-1)?.subticks).toBe(5_400_000_000n);
+  });
+
+  it('refuses an entry, and holds back an exit, while the book is outside the band', async () => {
+    h.fake.bookAt.set('BTC-USD', 90_000);
+    const sent = h.fake.placed.length;
+    expect(await h.gateway.place(venueOrder(h.owner, { type: 'MARKET', price: null, qty: 0.1 }))).toMatchObject([
+      { kind: 'rejected', reason: /oracle price/ },
+    ]);
+    const exit = venueOrder(h.owner, { role: 'FLATTEN', type: 'MARKET', price: null, qty: 0.1, reduce_only: true });
+    await expect(h.gateway.place(exit)).rejects.toThrow(VenueUnavailableError);
+    expect(h.fake.placed).toHaveLength(sent);
+    // The engine asks again, and by then the book is back.
+    h.fake.bookAt.delete('BTC-USD');
+    await h.gateway.place(exit);
+    expect(h.fake.placed).toHaveLength(sent + 1);
+  });
+
+  it('shows in the preview what the order would do', async () => {
+    h.fake.bookAt.set('BTC-USD', 90_000);
+    await expect(
+      h.gateway.preview({ account_id: `${h.owner}/0`, symbol: 'BTC-USD', side: 'BUY', qty: 0.1, limit_price: null }),
+    ).rejects.toThrow(/no liquidity/);
+  });
+});
+
+describe('a key store changed by another process', () => {
+  it('stops signing with a key that was forgotten there, and takes one that was added', async () => {
+    await h.activate();
+    await h.gateway.place(venueOrder(h.owner));
+    const cli = await KeyStore.open(join(h.dir, 'keys.json'), { kind: 'key', key: h.storeKey });
+    const record = cli.get(h.owner, 0);
+    if (record === undefined) throw new Error('no key');
+    await cli.remove(h.owner, 0);
+    await expect(h.gateway.place(venueOrder(h.owner))).rejects.toThrow(/no trading key/);
+
+    await cli.put(record);
+    expect(await h.gateway.place(venueOrder(h.owner))).toMatchObject([{ kind: 'accepted' }]);
   });
 });
 

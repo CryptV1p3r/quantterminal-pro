@@ -1,3 +1,5 @@
+import { createConnection } from 'node:net';
+
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 
@@ -79,6 +81,61 @@ describe('RpcServer', () => {
     await expect(connect(url, { authorization: `Bearer ${TOKEN}`, origin: 'https://example.com' })).rejects.toThrow(
       'HTTP 403',
     );
+  });
+
+  it('survives a refused client that breaks the connection', async () => {
+    const failures: unknown[] = [];
+    const note = (error: unknown): void => void failures.push(error);
+    process.on('uncaughtException', note);
+    try {
+      const port = Number(new URL(url).port);
+      for (let i = 0; i < 20; i += 1) {
+        await new Promise<void>((resolve) => {
+          const socket = createConnection({ host: '127.0.0.1', port }, () => {
+            socket.write(
+              'GET /rpc HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n' +
+                'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGVzdC1leGFtcGxlLWtleQ==\r\n\r\n',
+              () => socket.resetAndDestroy(),
+            );
+          });
+          socket.on('error', () => undefined);
+          socket.on('close', () => resolve());
+        });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    } finally {
+      process.off('uncaughtException', note);
+    }
+    expect(failures).toEqual([]);
+    const client = await connect(url, { authorization: `Bearer ${TOKEN}` });
+    expect((await client.call('hello')).result).toMatchObject({ venue: 'dydx' });
+    client.close();
+  });
+
+  it('closes a refused connection that the client keeps open', async () => {
+    const port = Number(new URL(url).port);
+    const ended = await new Promise<string>((resolve, reject) => {
+      const socket = createConnection({ host: '127.0.0.1', port, allowHalfOpen: true }, () => {
+        socket.write('GET /rpc HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
+      });
+      let text = '';
+      socket.on('data', (data) => (text += data.toString()));
+      socket.on('end', () => {
+        // The server is done with this socket: what is written now meets a closed one.
+        const probe = setInterval(() => socket.write('x'), 20);
+        const late = setTimeout(() => {
+          clearInterval(probe);
+          socket.destroy();
+          reject(new Error('the server kept the socket'));
+        }, 1_500);
+        socket.on('error', () => {
+          clearInterval(probe);
+          clearTimeout(late);
+          resolve(text);
+        });
+      });
+    });
+    expect(ended).toMatch(/^HTTP\/1.1 401/);
   });
 
   it('serves the venue contract and reports errors by kind', async () => {

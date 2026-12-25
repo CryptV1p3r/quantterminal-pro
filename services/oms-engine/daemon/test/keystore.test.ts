@@ -6,6 +6,7 @@ import { inspect } from 'node:util';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import { keystoreSecret, rpcToken } from '../src/config.ts';
 import { authorizeTradingKey, authorizedKeys, addressOfKey, newTradingKey } from '../src/keys.ts';
 import { KeyStore, KeystoreError, type TradingKeyRecord, viewOf } from '../src/keystore.ts';
 import { Secret } from '../src/secret.ts';
@@ -110,10 +111,50 @@ describe('KeyStore', () => {
     expect(store.all()).toHaveLength(0);
   });
 
+  it('does not bring back a key that another process removed', async () => {
+    const path = join(dir, 'keys.json');
+    const key = new Secret(randomBytes(32).toString('base64'));
+    const first = (await newTradingKey()).address;
+    const second = (await newTradingKey()).address;
+    const daemon = await KeyStore.open(path, { kind: 'key', key });
+    await daemon.put(await record(first));
+    const cli = await KeyStore.open(path, { kind: 'key', key });
+    expect(await cli.remove(first, 0)).toBe(true);
+
+    await daemon.put(await record(second));
+    expect(daemon.get(first, 0)).toBeUndefined();
+    expect((await KeyStore.open(path, { kind: 'key', key })).all().map((r) => r.owner)).toEqual([second]);
+    // Nothing is lost when two processes write at the same time.
+    const owners = await Promise.all(Array.from({ length: 6 }, async () => (await newTradingKey()).address));
+    await cli.reload();
+    await Promise.all(owners.map(async (owner, i) => (i % 2 === 0 ? daemon : cli).put(await record(owner))));
+    const after = await KeyStore.open(path, { kind: 'key', key });
+    expect(after.all().map((r) => r.owner).sort()).toEqual([second, ...owners].sort());
+    await expect(stat(`${path}.lock`)).rejects.toThrow(/ENOENT/);
+  });
+
+  it('does not start a store with an empty or a short passphrase', async () => {
+    const path = join(dir, 'keys.json');
+    for (const passphrase of ['', 'short']) {
+      await expect(
+        KeyStore.open(path, { kind: 'passphrase', passphrase: new Secret(passphrase) }),
+      ).rejects.toThrow(/passphrase/);
+    }
+  });
+
   it('refuses a key that is not 32 bytes', async () => {
     await expect(
       KeyStore.open(join(dir, 'keys.json'), { kind: 'key', key: new Secret('c2hvcnQ=') }),
     ).rejects.toThrow(/32 bytes/);
+  });
+});
+
+describe('secrets from files', () => {
+  it('refuses an empty file', async () => {
+    const path = join(dir, 'passphrase');
+    await writeFile(path, ' \n', { mode: 0o600 });
+    expect(() => keystoreSecret({ QT_DAEMON_KEYSTORE_PASSPHRASE_FILE: path })).toThrow(/is empty/);
+    expect(() => rpcToken({ QT_DAEMON_TOKEN_FILE: path })).toThrow(/is empty/);
   });
 });
 
