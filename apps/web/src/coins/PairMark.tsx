@@ -5,7 +5,7 @@ import { TileMark } from '../heatmap/TileMark.tsx';
 import { QuoteContext } from '../shell/quotes.ts';
 import { cn } from '../ui/cn.ts';
 import sheetUrl from './coins.webp';
-import { pairIcon, SHEET_COLUMNS, SHEET_ROWS } from './pair.ts';
+import { flagIcon, pairIcon, SHEET_COLUMNS, SHEET_ROWS } from './pair.ts';
 
 /** One icon of the sheet, filling its box. */
 function iconStyle(index: number): CSSProperties {
@@ -63,3 +63,15 @@ export const PairMark = memo(function PairMark({ instrument, assetClass, size = 
     </span>
   );
 });
+
+/** A country's flag, or its two letters. */
+export function CountryMark({ country, size = 18, className }: { country: string; size?: number; className?: string }) {
+  const flag = flagIcon(country);
+  return flag === null ? (
+    <span aria-hidden="true" className={cn('grid shrink-0 place-items-center rounded-full bg-edge-strong font-semibold text-ink', className)} style={{ width: size, height: size, fontSize: Math.round(size * 0.45) }}>
+      {country.slice(0, 2)}
+    </span>
+  ) : (
+    <span aria-hidden="true" className={cn('block shrink-0 rounded-full', className)} style={{ ...iconStyle(flag), width: size, height: size }} />
+  );
+}

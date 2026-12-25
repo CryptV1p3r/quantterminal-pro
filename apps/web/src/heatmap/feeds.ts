@@ -18,12 +18,14 @@ export interface Feed<T> {
   key: string;
   /** Older than this, it is fetched again. */
   ttlMs: number;
-  source: 'coingecko' | 'ishares';
+  source: 'coingecko' | 'ishares' | 'calendar';
   url: string;
+  /** Longer than usual, for an answer this app's server puts together from many requests. */
+  timeoutMs?: number;
   parse: (body: string) => T;
 }
 
-const SOURCE_NAMES: Record<Feed<unknown>['source'], string> = { coingecko: 'CoinGecko', ishares: 'iShares' };
+const SOURCE_NAMES: Record<Feed<unknown>['source'], string> = { coingecko: 'CoinGecko', ishares: 'iShares', calendar: 'Economic calendar' };
 
 const MINUTE = 60_000;
 export const QUOTES_TTL_MS = 5 * MINUTE;
@@ -166,7 +168,7 @@ export class MarketFeeds {
       return;
     }
     try {
-      const body = feed.source === 'coingecko' ? await this.inTurn(feed.url) : await this.get(feed.url);
+      const body = feed.source === 'coingecko' ? await this.inTurn(feed.url) : await this.get(feed.url, feed.timeoutMs);
       const value = feed.parse(body);
       const fetchedAt = this.deps.now();
       this.set(feed.key, { value, at: fetchedAt, loading: false, error: null });
@@ -203,10 +205,10 @@ export class MarketFeeds {
     return turn;
   }
 
-  private async get(url: string): Promise<string> {
+  private async get(url: string, timeoutMs = TIMEOUT_MS): Promise<string> {
     let response: Response;
     try {
-      response = await this.deps.fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS), credentials: 'omit' });
+      response = await this.deps.fetch(url, { signal: AbortSignal.timeout(timeoutMs), credentials: 'omit' });
     } catch (error) {
       throw new Error(error instanceof DOMException && error.name === 'TimeoutError' ? 'no answer in time' : 'could not be reached');
     }

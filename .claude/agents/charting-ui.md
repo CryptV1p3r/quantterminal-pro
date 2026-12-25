@@ -40,8 +40,9 @@ untrusted input with the SDK before it reaches a series.
 - `src/tester`: Strategy Tester; compilation and runs happen in `worker.ts` (Sucrase, Pyodide,
   quant-wasm). The OMS token stays in React state, never in storage.
 - `src/heatmap`: market maps (treemap layout, sources, snapshots, one canvas, table view).
-- `src/market`: seasonals, fundamentals statements, calendar markers and market imports, panels
-  over `MarketStore` from `@quantterminal/sdk`. For the folders not listed here see the
+- `src/market`: seasonals, fundamentals statements and market imports, panels over `MarketStore` from
+  `@quantterminal/sdk`.
+- `src/calendar`: the economic calendar, its live sources and its markers on charts. For the folders not listed here see the
   `apps/web` row of the layout table in `CLAUDE.md`.
 - `src/orderflow`: footprint custom series (`ICustomSeriesPaneView`), zones/profile overlay
   (`PluginBase`), CVD pane, canvas DOM ladder; pure helpers in `model.ts` (unit tested).

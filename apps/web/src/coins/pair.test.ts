@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { pairIcon, SHEET_COLUMNS, SHEET_ROWS, splitPair } from './pair.ts';
+import { flagIcon, pairIcon, SHEET_COLUMNS, SHEET_ROWS, splitPair } from './pair.ts';
 import lock from '../../coin-icons.lock.json' with { type: 'json' };
 import sheet from './sheet.json' with { type: 'json' };
 
@@ -11,7 +11,9 @@ describe('coin icons', () => {
   it('has the sheet that the pinned list describes', () => {
     expect(sheet.coins.split(' ')).toEqual(Object.keys(lock.coins).sort());
     expect(sheet.fiat.split(' ')).toEqual(Object.keys(lock.fiat).sort());
-    expect(SHEET_COLUMNS * SHEET_ROWS).toBeGreaterThanOrEqual(Object.keys(lock.coins).length + Object.keys(lock.fiat).length);
+    const flags = sheet.flags.split(' ');
+    expect(flags.slice(Object.keys(lock.fiat).length)).toEqual(lock.countries.map((c) => c.toUpperCase()));
+    expect(SHEET_COLUMNS * SHEET_ROWS).toBeGreaterThanOrEqual(Object.keys(lock.coins).length + flags.length);
   });
 
   it('splits the ways venues write pairs', () => {
@@ -47,5 +49,11 @@ describe('coin icons', () => {
     expect(pairIcon('EURUSD@oanda', 'FX')).toMatchObject({ base: flag('EUR'), quote: flag('USD') });
     expect(pairIcon('xyz:JPY@hyperliquid')).toMatchObject({ base: flag('JPY'), quote: null });
     expect(pairIcon('flx:BTC@hyperliquid')).toMatchObject({ base: at('BTC'), quote: null });
+  });
+
+  it('finds the flag of a country', () => {
+    expect([flagIcon('US'), flagIcon('EU'), flagIcon('UK'), flagIcon('GB')]).toEqual([flag('USD'), flag('EUR'), flag('GBP'), flag('GBP')]);
+    expect(flagIcon('DE')).toBe(sheet.coins.split(' ').length + sheet.flags.split(' ').indexOf('DE'));
+    expect(flagIcon('XX')).toBeNull();
   });
 });

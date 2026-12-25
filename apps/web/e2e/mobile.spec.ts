@@ -1,5 +1,6 @@
 import { expect, type Page, test } from '@playwright/test';
 
+import { installCalendar } from './calendar.ts';
 import { fingersOn, PHONE, restingBox } from './fingers.ts';
 import { SCREENSHOT_DIR, market } from './fixtures.ts';
 
@@ -102,6 +103,7 @@ test('charts a market over the whole screen, with sheets for the interval and th
 
 test('opens every panel as a page, and the back button closes it', async ({ page }) => {
   test.setTimeout(60_000);
+  await installCalendar(page, { clock: false });
   await openMarket(page);
   await openTool(page, 'tool-details');
   await expect(shown(page)).toHaveAttribute('data-page', 'details');

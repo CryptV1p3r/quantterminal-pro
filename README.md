@@ -120,6 +120,11 @@ once is known to others: cancel it at the exchange, then make a new one.
 * **Sell and Buy** at the top left of the chart light up red and blue once the OMS is connected. One press places a paper
   trade at the market in the quantity between them, with a stop 0.5 % and a target 1 % away that you can drag. A buy and a
   sell on the same market are two positions side by side. On a real account the buttons open the order ticket first.
+* The **economic calendar** fills itself: open it and this week's releases are there, with forecast and previous figures,
+  a countdown to the next one, and the actual figure soon after its office publishes it. Move through the weeks, filter by
+  country, kind and importance, click an event to see what it measures and its last figures, or press **Show on charts**
+  to mark the releases on your charts. It needs no key and no file, only the app's own server (`scripts/start.sh`); the
+  desktop app has none and still takes a file.
 * **Replay** plays the past back: click the bar to start after, or take a date, the first bar or a random one. `Shift`
   with the arrow keys plays, pauses and steps, and paper orders fill on the replayed prices.
 * The **Strategy Tester** reports the account beside buying and holding, drawdowns, results by month, quarter, year and

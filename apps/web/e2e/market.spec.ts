@@ -1,7 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 
 import { SCREENSHOT_DIR, swingDaily } from './fixtures.ts';
-import { pickLayout, setSync } from './shell.ts';
 
 async function load(page: Page, rows: unknown[], name: string) {
   await page.getByTestId('file-input').setInputFiles({ name, mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(rows)) });
@@ -89,62 +88,4 @@ test('company fundamentals: statements, ratios and valuation at the chart price'
   // Bad files are refused with the reason, and nothing is written.
   await importCsv(page, 'fundamentals-import', 'bad.csv', 'symbol,metric\nX,revenue\n');
   await expect(page.getByTestId('fundamentals-import-note')).toContainText('columns match no market table');
-});
-
-const CALENDAR = `event_id,ts,country,name,importance,actual,forecast,previous,unit,source
-cpi-2024-09,2024-10-10T12:30:00Z,US,CPI YoY,3,2.4,2.3,2.5,%,manual
-nfp-2024-10,2024-11-01T12:30:00Z,US,Nonfarm payrolls (k),3,12,113,223,k,manual
-fomc-2024-11,2024-11-07T19:00:00Z,US,FOMC rate decision,3,4.75,4.75,5.00,%,manual
-ism-2024-11,2024-12-02T15:00:00Z,US,ISM manufacturing PMI,2,48.4,47.5,46.5,index,manual
-ecb-2024-12,2024-12-12T14:15:00+01:00,EU,ECB deposit rate,3,3.00,3.00,3.25,%,manual
-claims-2024-12,2024-12-19T13:30:00Z,US,Initial jobless claims (k),1,220,230,242,k,manual
-cpi-2024-12,2025-01-15T13:30:00Z,US,CPI YoY,3,2.9,2.9,2.7,%,manual
-boe-2025-02,2025-02-06T12:00:00Z,UK,BoE bank rate,3,4.50,4.50,4.75,%,manual
-cpi-2026-12,2026-12-10T13:30:00Z,US,CPI YoY,3,,2.8,2.9,%,manual
-`;
-
-test('macro calendar lists releases and marks them on every chart', async ({ page }) => {
-  await page.setViewportSize({ width: 1600, height: 1000 });
-  await page.goto('/');
-  await load(page, swingDaily(1500), 'swing.json');
-  await pickLayout(page, '2h');
-  await page.getByTestId('panel-calendar').click();
-  await importCsv(page, 'calendar-import', 'calendar.csv', CALENDAR);
-  await expect(page.getByTestId('calendar-import-note')).toHaveText('Imported 9 calendar rows from calendar.csv');
-  await expect(page.getByTestId('calendar-event')).toHaveCount(9);
-  // The +01:00 offset is honoured: 14:15 in Frankfurt is 13:15 UTC.
-  await expect(page.locator('[data-id="ecb-2024-12"]')).toHaveAttribute('data-utc', '2024-12-12 13:15');
-  await expect(page.locator('[data-id="ecb-2024-12"] td').first()).toHaveText('13:15');
-  await expect(page.locator('[data-id="nfp-2024-10"] td').last()).toHaveText('-101.00');
-
-  await page.getByTestId('calendar-show').click();
-  await expect(page.getByTestId('calendar-show')).toHaveAttribute('aria-pressed', 'true');
-  // The bars end on 2025-02-11: the 2026 release is outside them; the other eight land on both panes.
-  const panes = page.getByTestId('chart-pane');
-  await expect(panes).toHaveCount(2);
-  await expect(panes.nth(0)).toHaveAttribute('data-markers', '8');
-  await expect(panes.nth(1)).toHaveAttribute('data-markers', '8');
-
-  await page.getByTestId('calendar-importance').selectOption('3');
-  await expect(page.getByTestId('calendar-event')).toHaveCount(7);
-  await expect(panes.nth(0)).toHaveAttribute('data-markers', '6');
-  await page.getByTestId('calendar-country').selectOption('US');
-  await expect(page.getByTestId('calendar-event')).toHaveCount(5);
-  await expect(panes.nth(1)).toHaveAttribute('data-markers', '4');
-  await page.getByTestId('calendar-importance').selectOption('1');
-  await page.getByTestId('calendar-country').selectOption('');
-  await expect(panes.nth(0)).toHaveAttribute('data-markers', '8');
-  // Zoom both panes (date range sync) into the last months, where the releases are.
-  await setSync(page, 'dateRange', true);
-  const box = (await page.getByTestId('chart-surface').nth(0).boundingBox())!;
-  await page.mouse.move(box.x + box.width * 0.9, box.y + box.height * 0.5);
-  for (let i = 0; i < 24; i += 1) await page.mouse.wheel(0, -600);
-  await expect(page.getByTestId('chart-surface').nth(1)).toHaveAttribute(
-    'data-range-from',
-    (await page.getByTestId('chart-surface').nth(0).getAttribute('data-range-from')) ?? '',
-  );
-  await page.screenshot({ path: `${SCREENSHOT_DIR}/macro-calendar.png` });
-
-  await page.getByTestId('calendar-show').click();
-  await expect(panes.nth(0)).toHaveAttribute('data-markers', '0');
 });

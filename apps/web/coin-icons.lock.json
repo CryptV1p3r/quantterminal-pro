@@ -577,5 +577,6 @@
     "USD": "us",
     "VND": "vn",
     "ZAR": "za"
-  }
+  },
+  "countries": ["de", "es", "fr", "it"]
 }

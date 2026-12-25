@@ -1,13 +1,8 @@
-import type { FundamentalRow, MacroEvent } from '@quantterminal/sdk';
+import type { FundamentalRow } from '@quantterminal/sdk';
 import { describe, expect, it } from 'vitest';
 
-import { eventMarkers, shortLabel, surprise } from './calendar.ts';
 import { changeColor, changeRange } from './colors.ts';
 import { statement, valuation } from './fundamentals.ts';
-import { PALETTE } from '../ui/palette.ts';
-
-const T0 = Date.UTC(2026, 11, 1);
-const HOUR = 3_600_000;
 
 describe('colors', () => {
   it('maps changes onto a diverging scale', () => {
@@ -89,39 +84,5 @@ describe('fundamentals', () => {
     expect(annualOnly.epsBasis).toBe('FY');
     expect(annualOnly.priceToEarnings).toBeCloseTo(20, 12);
     expect(valuation(rows, null).marketCap).toBeNull();
-  });
-});
-
-describe('calendar', () => {
-  const event = (id: string, importance: 1 | 2 | 3, actual: number | null, forecast: number | null, previous: number | null): MacroEvent => ({
-    event_id: id,
-    ts: T0 + importance * HOUR,
-    country: 'US',
-    name: id,
-    importance,
-    actual,
-    forecast,
-    previous,
-    unit: null,
-    source: 'test',
-  });
-
-  it('turns events into colored markers and measures surprises', () => {
-    const events = [event('CPI', 3, 3.1, 3.0, 2.9), event('PMI', 2, 49, null, 50), event('Claims', 1, null, 220, 215)];
-    expect(eventMarkers(events)).toEqual([
-      { time: T0 + 3 * HOUR, position: 'aboveBar', shape: 'square', color: PALETTE.down, text: 'CPI' },
-      { time: T0 + 2 * HOUR, position: 'aboveBar', shape: 'square', color: PALETTE.warn, text: 'PMI' },
-      { time: T0 + HOUR, position: 'aboveBar', shape: 'square', color: PALETTE.muted, text: 'C' },
-    ]);
-    expect(surprise(events[0]!)).toBeCloseTo(0.1, 12);
-    expect(['CPI YoY', 'Nonfarm payrolls (k)', 'FOMC rate decision', 'BoE bank rate', 'Initial jobless claims (k)'].map(shortLabel)).toEqual([
-      'CPI',
-      'NP',
-      'FOMC',
-      'BoE',
-      'IJC',
-    ]);
-    expect(surprise(events[1]!)).toBe(-1);
-    expect(surprise(events[2]!)).toBeNull();
   });
 });
