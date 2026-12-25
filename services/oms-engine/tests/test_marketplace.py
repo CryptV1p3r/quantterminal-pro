@@ -138,6 +138,19 @@ class Market:
         assert r.status_code == 201, r.text
         await self.settle()
 
+    async def earn(self, creator: dict[str, str], module_hash: str, name: str = "p") -> None:
+        """The paper record a promotion asks for: two winning trades, a day apart."""
+        for n in (1, 2):
+            await self.book("paper", BOOK["bids"], BOOK["asks"])
+            r = await self.http.post(
+                "/v1/brackets", json=bracket(f"{name}{n}", "paper", module_hash), headers=creator
+            )
+            assert r.status_code == 201, r.text
+            await self.book("paper", [[99.5, 5.0]], [[100.0, 5.0]])
+            await self.book("paper", [[110.0, 5.0]], [[110.5, 5.0]])
+            assert self.engine.get(f"{name}{n}").terminal
+            self.clock.now += DAY_MS
+
     async def copies(self, sub_id: str) -> dict[str, dict[str, Any]]:
         """The copies of a subscription by leader order id."""
         r = await self.http.get(f"/v1/copy/subscriptions/{sub_id}", headers=ADMIN)
@@ -476,6 +489,66 @@ async def test_a_suspension_by_the_administrator_is_theirs_to_lift(mk: Market) -
     assert "was revoked" in live.json()["detail"]
 
 
+async def test_a_suspension_holds_for_a_strategy_that_never_graduated(mk: Market) -> None:
+    """Listing the module again, or suspending the new listing oneself, does not lift it."""
+    carol = await mk.user("carol", ["lead"])
+    listings = "/v1/marketplace/listings"
+    first, h = await mk.listed(carol)
+    r = await mk.http.post(f"{listings}/{first}/suspend", json={"note": "review"}, headers=ADMIN)
+    assert (r.status_code, r.json()["stage"]) == (200, "suspended")
+    second, _ = await mk.listed(carol)
+    await mk.earn(carol, h)
+
+    refused = await mk.http.post(f"{listings}/{second}/promote", headers=carol)
+    assert refused.status_code == 422, refused.text
+    assert "the administrator" in refused.json()["detail"]
+    own = await mk.http.post(f"{listings}/{second}/suspend", json={"note": "mine"}, headers=carol)
+    assert own.status_code == 200
+    third, _ = await mk.listed(carol)
+    await mk.earn(carol, h, "q")
+    refused = await mk.http.post(f"{listings}/{third}/promote", headers=carol)
+    assert refused.status_code == 422, refused.text
+    assert "the administrator" in refused.json()["detail"]
+    live = await mk.http.post("/v1/brackets", json=bracket("s1", "live", h), headers=carol)
+    assert live.status_code == 403
+    assert "was revoked" in live.json()["detail"]
+    # The administrator lifts it.
+    lifted = await mk.http.post(f"{listings}/{third}/promote", headers=ADMIN)
+    assert (lifted.status_code, lifted.json()["stage"]) == (200, "live")
+
+
+async def test_a_suspension_during_a_promotion_wins(
+    mk: Market, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    carol = await mk.user("carol", ["lead"])
+    lid, h = await mk.listed(carol)
+    await mk.earn(carol, h)
+    running, go = threading.Event(), threading.Event()
+    read = mk.market._audit_bars
+
+    def held(*series: Any) -> pa.Table:
+        running.set()
+        assert go.wait(30)
+        return read(*series)
+
+    monkeypatch.setattr(mk.market, "_audit_bars", held)
+    listing = f"/v1/marketplace/listings/{lid}"
+    promotion = asyncio.create_task(mk.http.post(f"{listing}/promote", headers=carol))
+    try:
+        assert await asyncio.to_thread(running.wait, 30)
+        r = await mk.http.post(f"{listing}/suspend", json={"note": "stop"}, headers=ADMIN)
+        assert (r.status_code, r.json()["stage"]) == (200, "suspended")
+    finally:
+        go.set()
+    late = await promotion
+    assert late.status_code == 422, late.text
+    assert "revoked while" in late.json()["detail"]
+    assert mk.market.stage(lid) == "suspended"
+    live = await mk.http.post("/v1/brackets", json=bracket("s1", "live", h), headers=carol)
+    assert live.status_code == 403
+    assert "was revoked" in live.json()["detail"]
+
+
 async def test_runs_are_metered_and_charges_can_be_disputed(mk: Market) -> None:
     carol = await mk.user("carol", ["lead"])
     dave = await mk.user("dave", ["dave-acct"])
@@ -660,15 +733,7 @@ async def test_paper_to_live_and_copy_trading(mk: Market) -> None:
         await mk.http.post("/v1/brackets", json=bracket("x0", "live", h), headers=carol)
     ).status_code == 403
 
-    # Two winning paper trades a couple of days apart.
-    for n in (1, 2):
-        await mk.book("paper", BOOK["bids"], BOOK["asks"])
-        r = await mk.http.post("/v1/brackets", json=bracket(f"p{n}", "paper", h), headers=carol)
-        assert r.status_code == 201, r.text
-        await mk.book("paper", [[99.5, 5.0]], [[100.0, 5.0]])
-        await mk.book("paper", [[110.0, 5.0]], [[110.5, 5.0]])
-        assert mk.engine.get(f"p{n}").terminal
-        mk.clock.now += DAY_MS
+    await mk.earn(carol, h)
     paper = (await mk.http.get(f"/v1/marketplace/listings/{lid}/paper", headers=erin)).json()
     assert paper["trades"] == 2
     trades = [mk.engine.get(f"p{n}").progress for n in (1, 2)]
@@ -1023,6 +1088,46 @@ async def test_the_slippage_guard_also_measures_from_the_market(mk: Market) -> N
     assert "slippage" in copies["L1"]["reason"]
     assert "slippage" in copies["L2"]["reason"]
     assert "price" in copies["L3"]["reason"]
+
+
+async def test_a_stop_limit_copy_is_measured_at_its_limit(mk: Market) -> None:
+    """Its limit, not the trigger, is the worst price it may fill at."""
+    carol = await mk.user("carol", ["lead"])
+    frank = await mk.user("frank", ["frank-paper"])
+    lid, h = await mk.listed(carol)
+    sub = await mk.copying(frank, lid, "frank-paper", max_fraction=5.0, max_slippage_bps=50.0)
+    await mk.book("paper", [[100.0, 5.0]], [[100.5, 0.1], [120.0, 50.0]])
+    wide = {
+        "entry_type": "STOP_LIMIT",
+        "entry_price": 100.4,
+        "take_profit_legs": [{"target_price": 1000.0, "qty_fraction": 1.0}],
+    }
+    await mk.lead("L1", h, **wide, policy={"entry_limit_price": 900.0})
+    await mk.lead("L2", h, **wide, policy={"entry_limit_price": 100.5})
+    await mk.lead("L3", h, **wide)
+    copies = await mk.copies(sub)
+    assert copies["L1"]["status"] == "skipped"
+    assert "slippage" in copies["L1"]["reason"]
+    assert [copies[name]["status"] for name in ("L2", "L3")] == ["placed"] * 2
+
+
+async def test_a_stop_limit_copy_is_sized_at_its_limit(mk: Market) -> None:
+    carol = await mk.user("carol", ["lead"])
+    frank = await mk.user("frank", ["frank-paper"])
+    lid, h = await mk.listed(carol)
+    sub = await mk.copying(frank, lid, "frank-paper", max_fraction=0.5, max_slippage_bps=10_000.0)
+    await mk.book("paper", [[100.0, 5.0]], [[100.5, 0.001], [200.0, 50.0]])
+    await mk.lead(
+        "L1",
+        h,
+        entry_type="STOP_LIMIT",
+        entry_price=101.0,
+        take_profit_legs=[{"target_price": 1000.0, "qty_fraction": 1.0}],
+        policy={"entry_limit_price": 200.0},
+    )
+    copy = (await mk.copies(sub))["L1"]
+    assert copy["status"] == "placed", copy["reason"]
+    assert copy["qty"] == pytest.approx(0.5)  # 200 * 0.5 at a price of 200
 
 
 INFINITE = float("inf")

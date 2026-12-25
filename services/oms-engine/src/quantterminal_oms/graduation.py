@@ -60,6 +60,10 @@ _FOR_EVERYONE = f"(status = 'REVOKED' OR {_MODULE} IS NOT NULL OR {_AUTHOR} = '{
 _COUNTS = f"({_FOR_EVERYONE} OR {_AUTHOR} IS ?)"
 """Whether a record counts for the accounts of a user (NULL: the accounts of no user, which are
 the administrator's; a record from before its author was kept counts for them only)."""
+_IN_FORCE = f"""strategy_hash = ? AND status = 'REVOKED' AND seq > (
+    SELECT COALESCE(MAX(seq), 0) FROM graduations
+    WHERE strategy_hash = ? AND status = 'PASSED' AND {_FOR_EVERYONE})"""
+"""The revocations that no passing validation for everyone came after."""
 _SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS graduations (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -249,8 +253,20 @@ class GraduationLock:
 
     # -- records ----------------------------------------------------------------------------------
 
-    def _save(self, record: GraduationRecord) -> GraduationRecord:
+    def _save(self, record: GraduationRecord, since: int | None = None) -> GraduationRecord:
+        """Stores ``record``; the outcome of a validation only if nobody revoked the strategy
+        after record ``since``, the last one when the validation started."""
         with self._transaction() as con:
+            if since is not None and (
+                con.execute(
+                    "SELECT 1 FROM graduations"
+                    " WHERE strategy_hash = ? AND status = 'REVOKED' AND seq > ?",
+                    (record.strategy_hash, since),
+                ).fetchone()
+            ):
+                raise GraduationInputError(
+                    f"strategy {record.strategy_hash[:12]} was revoked while the checks ran"
+                )
             con.execute(
                 "INSERT INTO graduations (strategy_hash, created_at, status, record)"
                 " VALUES (?, ?, ?, ?)",
@@ -270,6 +286,14 @@ class GraduationLock:
                 )
         return record
 
+    async def _validated(
+        self, owner: str | None, job: Callable[[], GraduationRecord]
+    ) -> GraduationRecord:
+        """Runs a validation on a worker thread and records its outcome."""
+        with self._lock:
+            since = self._con.execute("SELECT COALESCE(MAX(seq), 0) FROM graduations").fetchone()[0]
+        return self._save(await self.workers.run(owner, job), since)
+
     def _records(self, where: str, *params: Any) -> list[GraduationRecord]:
         """Records, newest first."""
         with self._lock:
@@ -288,14 +312,15 @@ class GraduationLock:
 
     def deciding(self, strategy_hash: str, user_id: str | None) -> GraduationRecord | None:
         """The record that decides the lock for the accounts of ``user_id`` (``None``: the
-        administrator's): the newest that counts for them, unless the last one for everyone is a
-        revocation."""
+        administrator's): the newest that counts for them, or the revocation in force."""
+        newest = "SELECT seq FROM graduations WHERE {} ORDER BY seq DESC LIMIT 1"
         with self._lock:
-            newest = "SELECT seq, status FROM graduations WHERE strategy_hash = ? AND {}"
-            newest += " ORDER BY seq DESC LIMIT 1"
-            row = self._con.execute(newest.format(_FOR_EVERYONE), (strategy_hash,)).fetchone()
-            if row is None or row[1] != "REVOKED":
-                row = self._con.execute(newest.format(_COUNTS), (strategy_hash, user_id)).fetchone()
+            row = self._con.execute(
+                newest.format(_IN_FORCE), (strategy_hash, strategy_hash)
+            ).fetchone()
+            if row is None:
+                counts = newest.format(f"strategy_hash = ? AND {_COUNTS}")
+                row = self._con.execute(counts, (strategy_hash, user_id)).fetchone()
         return None if row is None else self._records("seq = ?", row[0])[0]
 
     def current(self, user_id: str | None = None) -> list[GraduationRecord]:
@@ -320,16 +345,21 @@ class GraduationLock:
             ).fetchall()
         return {str(r[0]) for r in rows}
 
-    def revoke(self, strategy_hash: str, now: int, *, by: str) -> GraduationRecord:
-        """Closes the lock for ``strategy_hash``, for everyone, until the administrator (or, for
-        a module, the marketplace) validates it again."""
+    def revoke(
+        self, strategy_hash: str, now: int, *, by: str, name: str | None = None
+    ) -> GraduationRecord:
+        """Closes the lock for ``strategy_hash``, for everyone, until it passes a validation of
+        the administrator (or, for a module, of the marketplace). A strategy without a record
+        needs its ``name``."""
         history = self.history(strategy_hash)
-        if not history:
+        if history:
+            name = history[0].strategy_name
+        elif name is None:
             raise KeyError(strategy_hash)
         return self._save(
             GraduationRecord(
                 strategy_hash=strategy_hash,
-                strategy_name=history[0].strategy_name,
+                strategy_name=name,
                 status="REVOKED",
                 failed=[],
                 created_at=now,
@@ -344,12 +374,8 @@ class GraduationLock:
     def revoked_by_the_administrator(self, strategy_hash: str) -> bool:
         """Whether a revocation of the administrator (or one from before its author was kept)
         is in force."""
-        record = self.deciding(strategy_hash, None)
-        return (
-            record is not None
-            and record.status == "REVOKED"
-            and record.revoked_by in (None, ADMIN_ID)
-        )
+        revocations = self._records(_IN_FORCE, strategy_hash, strategy_hash)
+        return any(r.revoked_by in (None, ADMIN_ID) for r in revocations)
 
     # -- validation -------------------------------------------------------------------------------
 
@@ -483,7 +509,7 @@ class GraduationLock:
                 submitted_by=submitted_by,
             )
 
-        return self._save(await self.workers.run(owner, job))
+        return await self._validated(owner, job)
 
     async def graduate_module(
         self,
@@ -521,7 +547,7 @@ class GraduationLock:
                 submitted_by=submitted_by,
             )
 
-        return self._save(await self.workers.run(owner, job))
+        return await self._validated(owner, job)
 
     # -- the lock ---------------------------------------------------------------------------------
 

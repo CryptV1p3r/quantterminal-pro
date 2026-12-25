@@ -39,7 +39,7 @@ import secrets
 import sqlite3
 import threading
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -1084,8 +1084,7 @@ class Marketplace:
             self._stage(con, listing_id, "suspended", now, note or "suspended", {"by": who.user_id})
         graduation = self.engine.graduation
         if graduation is not None:
-            with suppress(KeyError):  # never validated for live trading
-                graduation.revoke(row[5], now, by=who.user_id)
+            graduation.revoke(row[5], now, by=who.user_id, name=json.loads(row[6])["name"])
         return self.listing(listing_id)
 
     # -- routes ------------------------------------------------------------------------------------

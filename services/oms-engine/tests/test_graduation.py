@@ -3,10 +3,11 @@ OMS computed itself."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import random
 import threading
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -230,8 +231,63 @@ async def test_a_users_validation_counts_for_their_own_accounts(tmp_path: Path) 
     lock.revoke(h, 1_765_000_000_001, by="admin")
     await validate("u_carol", passes=True)
     assert closed() == ["was revoked"] * 3
+    # One that fails does not undo it, and a creator's own revocation does not replace it.
+    await validate("admin", passes=False)
+    await validate("u_carol", passes=True)
+    assert closed() == ["was revoked"] * 3
+    lock.revoke(h, 1_765_000_000_002, by="u_carol")
+    assert lock.revoked_by_the_administrator(h)
     await validate("admin", passes=True)
     assert closed() == [None, None, None]
+    assert not lock.revoked_by_the_administrator(h)
+    lock.close()
+
+
+async def test_a_strategy_without_a_record_is_revoked_by_name(tmp_path: Path) -> None:
+    lock = GraduationLock(tmp_path / "oms.sqlite")
+    with pytest.raises(KeyError):
+        lock.revoke("0" * 64, 5, by="admin")
+    record = lock.revoke("0" * 64, 5, by="admin", name="EMA cross")
+    assert (record.status, record.strategy_name) == ("REVOKED", "EMA cross")
+    assert lock.revoked_by_the_administrator("0" * 64)
+    lock.close()
+
+
+async def test_a_revocation_during_a_validation_wins(tmp_path: Path) -> None:
+    lock = GraduationLock(tmp_path / "oms.sqlite")
+    spec = robust_spec()
+    h = quant.strategy_hash(spec)
+    running, go = threading.Event(), threading.Event()
+
+    def held() -> pa.Table:
+        running.set()
+        assert go.wait(30)
+        return swing_bars()
+
+    async def validate(bars: pa.Table | Callable[[], pa.Table]) -> GraduationRecord:
+        return await lock.graduate(
+            spec,
+            bars,
+            source="lake",
+            symbol=None,
+            venue=None,
+            timeframe=None,
+            now=1_765_000_000_000,
+            submitted_by="admin",
+        )
+
+    job = asyncio.create_task(validate(held))
+    try:
+        assert await asyncio.to_thread(running.wait, 30)
+        lock.revoke(h, 1_765_000_000_001, by="admin", name="EMA cross")
+    finally:
+        go.set()
+    with pytest.raises(GraduationInputError, match="revoked while"):
+        await job
+    assert [r.status for r in lock.history(h)] == ["REVOKED"]
+    # The next one starts after the revocation, so it counts.
+    await validate(swing_bars())
+    assert why_closed(lock, h, "house") is None
     lock.close()
 
 

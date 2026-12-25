@@ -95,8 +95,9 @@ stored with their full report and a fingerprint of the bars (the newest 100 of e
 | The marketplace, for a module on its way to live | Every account |
 
 The latest run that counts for an account decides. `DELETE /v1/strategies/graduations/{hash}`
-(administrator) revokes a strategy for every account, as suspending a listing does: from then on
-only the administrator, or the marketplace for a module, opens it again. Accounts listed in
+(administrator) revokes a strategy for every account, as suspending a listing does, also when it
+was never validated or its checks are still running: from then on only a passing run of the
+administrator, or of the marketplace for a module, opens it again. Accounts listed in
 `require_strategy_accounts` accept only graduated strategies. Users see the strategies they
 submitted themselves, the administrator sees all.
 
