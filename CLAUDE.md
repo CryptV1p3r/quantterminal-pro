@@ -215,6 +215,7 @@ A new lesson goes into the file of its folder. Only what holds for the whole rep
   server's lake and counts for that user's accounts only; the administrator's and a marketplace module's count for every account.
   A revocation closes the lock for everyone until a run of one of those two passes, and it beats a run that had already started.
 * Order flow runs on an integer tick grid; trades come before book updates within a millisecond.
+* Limits per user of the OMS (sockets, moves, rooms, documents, listings, copies, track records) are in the table of its README.
 * Session templates in local time are expanded host-side with the "compatible" DST rule, the same in TS and Python.
 * Screener budget < 50 ms: pytest gates the median native scan of 1,000,000 bars (2,000 symbols × 500; scaled up on
   runners with fewer than 4 cores) and the browser E2E the best repeat scan of 12,000 bars in DuckDB-WASM.
@@ -224,6 +225,10 @@ A new lesson goes into the file of its folder. Only what holds for the whole rep
 * The OMS token never stands in an address: browsers send it as a WebSocket subprotocol, y-webrtc's signaling in its first message.
 * Chart rooms: the server enforces `view` and `co-edit` (a viewer's updates are dropped) and announces who lost a room, so the others end their direct links; comments are written through
   REST so the author is the token's user.
+* Ledger: readers see a call's prices, venue, bracket id, reason and R, never its account, size, P&L or fees. An author has one record of
+  simulated calls and one of live ones.
+* Ledger check in the browser (`src/social/ledgerCheck.ts`): the entries, the feed against the entries, and the last entry this browser
+  verified, so a ledger that was cut does not pass.
 * Ledger: a call takes its numbers from the bracket, never from the author; at most one call per bracket, only before or
   as it fills (`[social] max_fill_age_s`); append-only by SQLite triggers (no edit, delete or hide). The stop it shows is the one in
   force, only gets nearer from then on, and is the risk that its R is measured by.

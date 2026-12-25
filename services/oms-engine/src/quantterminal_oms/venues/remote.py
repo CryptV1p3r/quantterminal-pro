@@ -12,7 +12,12 @@ engine's sink in order. Error codes keep the venue contract: ``-32001`` (outcome
 
 The connection is kept up in the background with backoff. While it is down every request raises
 :class:`VenueUnavailableError`, so the engine retries and looks orders up as for any venue
-outage; events the daemon emitted meanwhile are recovered by the engine's audit lookups.
+outage; events the daemon emitted meanwhile are recovered by the engine's audit lookups. Markets are
+subscribed again beside the connection, one by one: a market that the daemon refuses (no longer
+listed, or no answer yet) is asked for again later and keeps nothing else away.
+
+One spelling of an account counts, ``dydx1…/<subaccount>`` without leading zeros, because the OMS
+gives accounts to users by their text.
 """
 
 from __future__ import annotations
@@ -22,6 +27,7 @@ import contextlib
 import dataclasses
 import json
 import logging
+import re
 from collections.abc import Callable
 from typing import Any, Protocol
 
@@ -68,6 +74,8 @@ DYDX_CAPABILITIES = VenueCapabilities(
 
 _EVENT: TypeAdapter[Event] = TypeAdapter(Event)
 _BACKOFF_S = (0.25, 0.5, 1.0, 2.0, 5.0, 10.0)
+_RESUBSCRIBE_S = 30.0
+DYDX_ACCOUNT = re.compile(r"dydx1[02-9ac-hj-np-z]{38,58}/(0|[1-9][0-9]{0,5})")
 
 
 class RemoteError(Exception):
@@ -117,6 +125,7 @@ class RemoteVenue(Venue):
         connect: Callable[[str, Secret], Any] | None = None,
         request_timeout_s: float = 30.0,
         backoff_s: tuple[float, ...] = _BACKOFF_S,
+        resubscribe_s: float = _RESUBSCRIBE_S,
     ) -> None:
         self.name = name
         self.capabilities = capabilities
@@ -125,6 +134,7 @@ class RemoteVenue(Venue):
         self._connect = connect or default_connect
         self.request_timeout_s = request_timeout_s
         self._backoff_s = backoff_s
+        self._resubscribe_s = resubscribe_s
         self._socket: SocketLike | None = None
         self._pending: dict[int, asyncio.Future[Any]] = {}
         self._next_id = 0
@@ -136,6 +146,9 @@ class RemoteVenue(Venue):
         self.connected = asyncio.Event()
         self.connections = 0
         self.daemon_info: dict[str, Any] = {}
+
+    def holds(self, account_id: str) -> bool:
+        return DYDX_ACCOUNT.fullmatch(account_id) is not None
 
     # -- lifecycle ---------------------------------------------------------------------------
 
@@ -175,12 +188,15 @@ class RemoteVenue(Venue):
                 await asyncio.sleep(delay)
                 continue
             self._socket = socket
-            reader = asyncio.get_running_loop().create_task(self._read(socket))
+            loop = asyncio.get_running_loop()
+            reader = loop.create_task(self._read(socket))
+            subscriber: asyncio.Task[None] | None = None
             try:
                 await self._handshake()
                 attempt = 0
                 self.connections += 1
                 self.connected.set()
+                subscriber = loop.create_task(self._resubscribe())
                 await reader
             except asyncio.CancelledError:
                 reader.cancel()
@@ -188,9 +204,12 @@ class RemoteVenue(Venue):
             except Exception as error:
                 log.warning("%s daemon connection lost: %s", self.name, _describe(error))
             finally:
-                reader.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await reader
+                for task in (reader, subscriber):
+                    if task is None:
+                        continue
+                    task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await task
                 self.connected.clear()
                 self._socket = None
                 self._fail_pending("daemon connection lost")
@@ -207,8 +226,24 @@ class RemoteVenue(Venue):
         if caps != self.capabilities:
             log.warning("%s daemon reports capabilities %s; using them", self.name, caps)
             self.capabilities = caps
-        for symbol in sorted(self._symbols):
-            await self._request("subscribe", {"symbol": symbol})
+
+    async def _resubscribe(self) -> None:
+        """Subscribes every market again on a new connection, until the daemon has taken each."""
+        waiting = sorted(self._symbols)
+        said: set[str] = set()
+        while waiting:
+            refused = []
+            for symbol in waiting:
+                try:
+                    await self._request("subscribe", {"symbol": symbol})
+                except (VenueUnavailableError, VenueConfigError, RemoteError) as error:
+                    refused.append(symbol)
+                    if symbol not in said:
+                        said.add(symbol)
+                        log.warning("%s: no prices for %s: %s", self.name, symbol, error)
+            waiting = refused
+            if waiting:
+                await asyncio.sleep(self._resubscribe_s)
 
     async def _read(self, socket: SocketLike) -> None:
         try:
@@ -332,10 +367,12 @@ class RemoteVenue(Venue):
         await self._request("subscribe", {"symbol": symbol})
 
     async def positions(self, account_id: str) -> list[PortfolioPosition]:
+        self.require_account(account_id)
         raw = await self._request("positions", {"account_id": account_id})
         return [PortfolioPosition.model_validate({**p, "venue": self.name}) for p in raw]
 
     async def preview(self, request: PreviewRequest) -> ExecutionPreview:
+        self.require_account(request.account_id)
         raw = await self._request("preview", {"request": dataclasses.asdict(request)})
         fields = {f.name for f in dataclasses.fields(ExecutionPreview)}
         values = {k: v for k, v in raw.items() if k in fields}

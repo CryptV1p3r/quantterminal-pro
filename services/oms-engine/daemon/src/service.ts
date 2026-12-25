@@ -53,7 +53,10 @@ export function methods(gateway: DydxGateway, network: string): Record<string, H
       const raw = object(params, 'params');
       return gateway.activateKey(string(raw, 'owner'), integer(raw, 'subaccount', 0));
     },
-    'keys.list': async () => gateway.listKeys(),
+    'keys.list': async () => {
+      await gateway.syncKeys();
+      return gateway.listKeys();
+    },
     'keys.forget': async (params) => {
       const raw = object(params, 'params');
       return gateway.forgetKey(string(raw, 'owner'), integer(raw, 'subaccount', 0));

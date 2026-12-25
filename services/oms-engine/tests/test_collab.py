@@ -19,16 +19,19 @@ from fastapi import WebSocket
 from pycrdt import Doc, Map
 from test_api import BOOK, BRACKET, TOKEN, make_engine
 
+from quantterminal_oms import api
 from quantterminal_oms import auth as auth_module
 from quantterminal_oms import collab as collab_module
 from quantterminal_oms.api import create_app
 from quantterminal_oms.collab import (
+    MESSAGE_AUTH,
     MESSAGE_AWARENESS,
     MESSAGE_SYNC,
     SYNC_STEP1,
     SYNC_STEP2,
     SYNC_UPDATE,
     Collab,
+    CollabError,
     Peer,
     Reader,
     awareness_message,
@@ -917,3 +920,164 @@ async def test_a_user_holds_a_limited_number_of_connections(
     assert not collab._connections
     collab.close()
     identity.close()
+
+
+async def test_a_user_has_a_limited_number_of_streams(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(api, "MAX_STREAMS", 2)
+    async with running(tmp_path) as (http, port, _, _):
+        _, alice = await user(http, "alice", ["acct"])
+        _, bob = await user(http, "bob", [])
+        url = f"ws://127.0.0.1:{port}/v1/stream?token="
+        async with websockets.connect(url + alice, proxy=None) as first:
+            async with websockets.connect(url + alice, proxy=None):
+                async with websockets.connect(url + alice, proxy=None) as third:
+                    assert await until_closed(third) == ([], 4429)
+                async with websockets.connect(url + bob, proxy=None) as other:
+                    await other.ping()
+            await asyncio.sleep(0.1)
+            async with websockets.connect(url + alice, proxy=None) as again:
+                with pytest.raises(TimeoutError):
+                    await asyncio.wait_for(again.recv(), 0.3)
+            await first.ping()
+
+
+async def test_a_user_moves_orders_a_limited_number_of_times(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(api, "MAX_MOVES", 3)
+    async with running(tmp_path) as (http, _, engine, _):
+        await http.post("/v1/venues/paper/market/BTC-USDT/book", json=BOOK, headers=ADMIN)
+        _, alice = await user(http, "alice", ["acct"])
+        r = await http.post("/v1/brackets", json=BRACKET, headers=auth(alice))
+        assert r.status_code == 201
+
+        async def move(price: float, headers: dict[str, str]) -> int:
+            body = {"stop_price": price}
+            r = await http.patch("/v1/brackets/b1/stop", json=body, headers=headers)
+            return r.status_code
+
+        assert [await move(90.0 + i, auth(alice)) for i in range(4)] == [200, 200, 200, 429]
+        entry = await http.patch(
+            "/v1/brackets/b1/entry", json={"entry_price": 99.0}, headers=auth(alice)
+        )
+        assert entry.status_code == 429
+        assert engine.get("b1").order.stop_loss_leg.stop_price == 92.0
+        assert await move(91.0, ADMIN) == 200
+        # Getting out is never limited.
+        r = await http.post("/v1/brackets/b1/cancel", headers=auth(alice))
+        assert r.status_code == 200
+
+
+async def test_a_document_has_a_limited_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(collab_module, "MAX_DOC_BYTES", 4_000)
+    identity = Identity(tmp_path / "oms.sqlite")
+    now = iter(range(1, 10_000))
+    collab = Collab(tmp_path / "oms.sqlite", identity, clock=lambda: next(now))
+    user_, _ = identity.create("alice", [], 0)
+    who = Principal(user_id=user_.user_id, name="alice", admin=False)
+    live = collab._load(collab.create_room(who, "r").doc)
+    peer, other = Peer(who, "edit", False), Peer(who, "edit", False)
+    live.peers |= {peer, other}
+    doc: Doc[Any] = Doc()
+
+    def send(key: str, text: str) -> None:
+        before = doc.get_state()
+        doc.get("chart", type=Map)[key] = text
+        collab.handle(live, peer, sync_message(SYNC_UPDATE, doc.get_update(before)))
+
+    def rows() -> list[int]:
+        found = collab._con.execute(
+            "SELECT length(data) FROM doc_updates WHERE doc = ?", [live.name]
+        )
+        return [n for (n,) in found.fetchall()]
+
+    # One value that changes again and again leaves only its last state behind.
+    for i in range(30):
+        send("a", f"{i:03}" + "x" * 500)
+    assert live.doc.get("chart", type=Map)["a"].startswith("029")
+    assert sum(rows()) == live.stored <= 4_000
+    # What does not fit is refused, and so is what builds on it: the others see none of it.
+    told = other.outbox.qsize()
+    send("b", "y" * 3_900)
+    send("c", "z")
+    assert set(live.doc.get("chart", type=Map).keys()) == {"a"}
+    assert other.outbox.qsize() == told
+    refusals = []
+    while not peer.outbox.empty():
+        reader = Reader(peer.outbox.get_nowait())
+        if reader.var_uint() == MESSAGE_AUTH:
+            assert reader.var_uint() == 0
+            refusals.append(reader.var_string())
+    assert refusals == ["the document is full"]
+    reopened = Collab(tmp_path / "oms.sqlite", identity, clock=lambda: 1)
+    assert reopened._load(live.name).stored == live.stored
+    reopened.close()
+    collab.close()
+
+
+async def test_a_user_stores_a_limited_amount(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(collab_module, "MAX_ROOMS", 2)
+    monkeypatch.setattr(collab_module, "MAX_OWNER_BYTES", 6_000)
+    monkeypatch.setattr(collab_module, "OWNER_CHECK_BYTES", 500)
+    identity = Identity(tmp_path / "oms.sqlite")
+    collab = Collab(tmp_path / "oms.sqlite", identity, clock=lambda: 1)
+    alice, bob = (
+        Principal(user_id=identity.create(n, [], 0)[0].user_id, name=n, admin=False)
+        for n in ("alice", "bob")
+    )
+    rooms = [collab.create_room(alice, str(i)) for i in range(2)]
+    with pytest.raises(CollabError, match="2 rooms"):
+        collab.create_room(alice, "third")
+    admin = Principal(user_id="admin", name="admin", admin=True)
+    for _ in range(3):
+        collab.create_room(admin, "any")
+
+    def send(who: Principal, name: str, size: int) -> int:
+        """What a new connection's edit adds to the document."""
+        live = collab._load(name)
+        peer = Peer(who, "edit", False)
+        doc: Doc[Any] = Doc()
+        doc.get("chart", type=Map)[str(size)] = "x" * size
+        before = live.stored
+        collab.handle(live, peer, sync_message(SYNC_UPDATE, doc.get_update()))
+        return live.stored - before
+
+    # What anyone writes counts for the owner of the document.
+    collab.set_member(alice, rooms[0].room_id, bob.user_id, "edit")
+    assert send(bob, rooms[0].doc, 3_000) > 3_000
+    assert send(alice, rooms[1].doc, 2_000) > 2_000
+    assert send(alice, f"workspace:{alice.user_id}", 2_100) == 0
+    assert send(bob, rooms[0].doc, 1_900) == 0
+    assert send(bob, f"workspace:{bob.user_id}", 5_000) > 5_000
+    collab.close()
+
+
+async def test_comments_fill_a_room_only_so_far(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(collab_module, "MAX_DOC_BYTES", 20_000)
+    identity = Identity(tmp_path / "oms.sqlite")
+    collab = Collab(tmp_path / "oms.sqlite", identity, clock=lambda: 1)
+    who = Principal(user_id=identity.create("a", [], 0)[0].user_id, name="a", admin=False)
+    room = collab.create_room(who, "r").room_id
+    where: dict[str, Any] = {"price": 1.0, "ts": 1, "symbol": None, "timeframe": None}
+    thread = collab.add_thread(who, room, text="hello", **where)
+    replies = 0
+    with suppress(CollabError):
+        for _ in range(20):
+            collab.reply(who, room, thread["id"], "x" * 2_000)
+            replies += 1
+    assert 3 <= replies < 10
+    with pytest.raises(CollabError, match="full"):
+        collab.add_thread(who, room, text="x" * 2_000, **where)
+    # A small change still fits.
+    for i in range(100):
+        collab.resolve_thread(who, room, thread["id"], i % 2 == 0)
+    assert collab._load(f"room:{room}:comments").stored <= 20_000
+    collab.close()

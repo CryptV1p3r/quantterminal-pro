@@ -18,9 +18,11 @@ from fastapi import FastAPI
 from websockets.typing import Origin
 
 from quantterminal import BracketOrder, DataLake, PrimitiveKind
+from quantterminal_oms import api
 from quantterminal_oms.api import create_app
 from quantterminal_oms.domain import InstrumentSpec
 from quantterminal_oms.engine import Engine, RetryPolicy
+from quantterminal_oms.limits import Rate
 from quantterminal_oms.store import Store
 from quantterminal_oms.venues.paper import PaperConfig, PaperVenue
 
@@ -488,3 +490,64 @@ async def test_health_counts_the_brackets_that_could_not_be_read(tmp_path: Path)
         listed = await http.get("/v1/brackets", headers=AUTH)
         assert [b["order"]["order_id"] for b in listed.json()] == ["b2"]
     await engine.stop()
+
+
+async def test_a_body_is_read_only_for_a_known_caller(tmp_path: Path) -> None:
+    engine, _ = make_engine(tmp_path)
+    app = create_app(engine, token=TOKEN, manage_engine=False)
+    read = 0
+
+    async def body() -> AsyncIterator[bytes]:
+        nonlocal read
+        for _ in range(4):
+            read += 1
+            yield b"[" * 1000
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://oms") as http:
+        for headers in ({}, {"Authorization": "Bearer nope"}):
+            r = await http.post("/v1/brackets", content=body(), headers=headers)
+            assert r.status_code == 401
+            assert r.json() == {"detail": "missing or invalid bearer token"}
+        assert read == 0
+        r = await http.post("/v1/brackets", content=body(), headers=AUTH)
+        assert r.status_code == 422
+        assert read == 4
+    engine.store.close()
+
+
+async def test_a_stream_that_falls_behind_is_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(api, "STREAM_QUEUE", 3)
+    engine, _ = make_engine(tmp_path)
+    async with served(create_app(engine, token=TOKEN)) as port:
+        async with (
+            websockets.connect(
+                f"ws://127.0.0.1:{port}/v1/stream?token={TOKEN}", proxy=None
+            ) as socket,
+            httpx.AsyncClient(
+                base_url=f"http://127.0.0.1:{port}", headers=AUTH, trust_env=False
+            ) as http,
+        ):
+            await http.post("/v1/venues/paper/market/BTC-USDT/book", json=BOOK)
+            assert (await http.post("/v1/brackets", json=BRACKET)).status_code == 201
+            assert json.loads(await asyncio.wait_for(socket.recv(), 5))["type"] == "bracket"
+            for _ in range(20):
+                engine._notify(engine.get("b1"))
+            async with asyncio.timeout(5):
+                await socket.wait_closed()
+            assert socket.close_code == 4408
+        assert not engine._listeners
+
+
+def test_rate_counts_within_its_window() -> None:
+    rate = Rate(2, 1_000)
+    for now in (0, 500):
+        assert not rate.full("a", now)
+        rate.add("a", now)
+    assert rate.full("a", 999)
+    assert not rate.full("b", 999)
+    assert not rate.full("a", 1_000)
+    assert not rate.full("a", 1_500)
+    assert rate._seen == {}

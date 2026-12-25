@@ -141,6 +141,35 @@ class OrderBook:
         return (self.bids[0].price + self.asks[0].price) / 2
 
 
+MAX_BOOK_AGE_MS = 5_000
+"""How long a streamed book stands for the market. A quiet or lost stream leaves an older one."""
+
+
+class BookCache:
+    """The latest order book of each symbol, and when it came."""
+
+    def __init__(self, clock: Callable[[], int]) -> None:
+        self._clock = clock
+        self._books: dict[str, tuple[int, OrderBook]] = {}
+
+    def put(self, symbol: str, book: OrderBook) -> None:
+        self._books[symbol] = (self._clock(), book)
+
+    def latest(self, symbol: str) -> OrderBook | None:
+        """The last book, however old: good for a mark, not for the price of an order."""
+        kept = self._books.get(symbol)
+        return kept[1] if kept is not None else None
+
+    def fresh(self, symbol: str) -> OrderBook | None:
+        kept = self._books.get(symbol)
+        if kept is None or self._clock() - kept[0] >= MAX_BOOK_AGE_MS:
+            return None
+        return kept[1]
+
+    def clear(self) -> None:
+        self._books.clear()
+
+
 def walk_book(
     book: OrderBook, side: Side, qty: float, limit_price: float | None = None
 ) -> tuple[float, float, float]:
@@ -223,6 +252,15 @@ class Venue(ABC):
     capabilities: VenueCapabilities
     simulated: bool = False
     """Fills are simulated (paper trading): the graduation lock does not apply."""
+
+    def holds(self, account_id: str) -> bool:
+        """Whether the adapter trades ``account_id``. The engine refuses orders and previews for
+        any other account before it asks the venue anything."""
+        return True
+
+    def require_account(self, account_id: str) -> None:
+        if not self.holds(account_id):
+            raise VenueConfigError(f"{self.name} does not trade account {account_id}")
 
     @abstractmethod
     async def start(self, sink: Sink) -> None:

@@ -122,6 +122,11 @@ are recorded as skipped, with the reason. The paper record that a listing needs 
 counts the same orders. Both need current bars of the audit series in the server's lake: name the
 series in `markets` of the `[live]` table, or keep `quantterminal live` running on that lake.
 
+**Accounts of a venue.** Each adapter of a real venue knows which accounts it trades
+(`Venue.holds`): the one in its configuration, those with an agent key (Hyperliquid), or
+`dydx1…/<subaccount>` (the daemon). An order or a preview for another account is refused before
+anything is sent, and positions are asked only of the venues that trade the account.
+
 **Browser access.** The web workstation calls the API from its own origin. List those origins
 in `server.cors_origins` (exact `scheme://host[:port]`; `*` is refused); the bearer token is still
 required, and the workstation keeps it in memory only.
@@ -165,7 +170,20 @@ signed webhook above (`webhook = true`) and Web Push (`push = true`). Web Push f
 `quantterminal-oms --vapid-keygen ~/.quantterminal/vapid.pem` (mode 600) and name it in
 `[alerts.push] vapid_key_file`; browsers subscribe through `/v1/push/subscriptions`.
 
-### MCP server
+## Accountability ledger
+
+A published call shows its prices, the venue, the bracket's id, why it closed and its R. The
+account, the size, P&L and fees stay with the author; entries written before December 2026 still
+hold some of them, because an entry cannot be changed. Each author has two records, one of calls on
+simulated venues and one of live calls (`simulated` in the leaderboard and in
+`GET /v1/social/authors/{id}?simulated=true`). A call cancelled before any fill resolves at 0 R, on
+a live venue 15 minutes after its bracket ended, when no late fill can come any more.
+
+`GET /v1/social/verify` checks the chain on the server. The workstation checks it in the browser
+too, compares the feed with the entries and remembers the last entry it verified, so a ledger that
+lost entries does not pass.
+
+## MCP server
 
 `quantterminal-oms-mcp --url http://127.0.0.1:8710` exposes the OMS to Claude Code over its HTTP
 API (registered in the repository's `.mcp.json`): brackets, positions, previews, graduation
@@ -180,7 +198,23 @@ in its place. `scripts/start.sh` makes the token and shows how to add the server
 
 ## API
 
-A request body has 32 MiB at most; a larger one gets 413.
+A request without a valid token gets 401 before its body is read. A request body has 32 MiB at
+most; a larger one gets 413. What one user can hold or ask for is limited, and a request over a
+limit says which one it is:
+
+| What | Limit |
+| --- | --- |
+| Active brackets of an account | `server.max_active_brackets` (200); a bracket has at most 20 targets |
+| Moves of an entry, stop or target | 120 a minute per user (429) |
+| Open `/v1/stream` sockets | 20 per user (closed with 4429); one that falls 1,000 updates behind is closed with 4408 |
+| Rooms | 100 per user; a document 8 MiB, all documents of a user 64 MiB, a comment 12,000 bytes |
+| Offline workspace | 2,000 orders in the document, 50 placed per turn; an order and its result leave after 30 days |
+| Listings | `marketplace.max_listings` (50) per creator; `limit` and `offset` page through the list |
+| Copy subscriptions | 20 active per user, one per listing, account and venue |
+| Track records | one verification at a time, 6 an hour per user and 60 an hour per provider; 200 records kept |
+| Live paper prices | 500 markets per exchange connection (Binance up to four connections, Hyperliquid one) |
+
+The limits per user do not apply to the administrator; the sizes of documents do.
 
 | Method | Path | |
 | --- | --- | --- |
@@ -216,7 +250,7 @@ A request body has 32 MiB at most; a larger one gets 413.
 | GET | `/v1/push/vapid` | The VAPID public key for `pushManager.subscribe` |
 | GET / POST / DELETE | `/v1/push/subscriptions` | Web Push subscriptions |
 | POST | `/v1/push/test` | Send a test notification to every subscription |
-| WS | `/v1/stream` | Bracket updates, screener alert and smart alert events; closes with 4401 when the caller's access ends |
+| WS | `/v1/stream` | Bracket updates, screener alert and smart alert events; closes with 4401 when the caller's access ends, 4408 when it does not keep up, 4429 over the number of sockets |
 
 ## Tests
 

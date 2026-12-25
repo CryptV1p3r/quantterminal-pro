@@ -29,7 +29,9 @@ import sqlite3
 import threading
 import time
 import urllib.parse
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -81,6 +83,33 @@ def webhook_signature(secret: Secret | None, timestamp: str, body: bytes) -> str
     return "sha256=" + mac.hexdigest()
 
 
+_HIDDEN: ContextVar[bool] = ContextVar("hidden_address", default=False)
+
+
+class _HideAddress(logging.Filter):
+    """httpx logs the address of every request. A webhook's address and a browser's push endpoint
+    let whoever knows them send there, so of those only the host is logged."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if _HIDDEN.get() and isinstance(record.args, tuple):
+            record.args = tuple(
+                _origin(str(a)) if isinstance(a, httpx.URL) else a for a in record.args
+            )
+        return True
+
+
+logging.getLogger("httpx").addFilter(_HideAddress())
+
+
+@contextmanager
+def _hidden_address() -> Iterator[None]:
+    token = _HIDDEN.set(True)
+    try:
+        yield
+    finally:
+        _HIDDEN.reset(token)
+
+
 async def post_webhook(
     url: Secret,
     payload: dict[str, Any],
@@ -115,7 +144,8 @@ async def post_webhook(
             if signature is not None:
                 headers["X-QuantTerminal-Signature"] = signature
             try:
-                response = await http.post(url.reveal(), content=body, headers=headers)
+                with _hidden_address():
+                    response = await http.post(url.reveal(), content=body, headers=headers)
             except httpx.HTTPError as error:
                 # The message of a transport error can quote the URL: keep only its type.
                 outcome = {"error": type(error).__name__, "attempts": attempts}
@@ -436,7 +466,8 @@ class PushNotifier:
                 "Urgency": self.settings.urgency,
             }
             try:
-                response = await http.post(subscription.endpoint, content=body, headers=headers)
+                with _hidden_address():
+                    response = await http.post(subscription.endpoint, content=body, headers=headers)
             except httpx.HTTPError as error:
                 log.warning(
                     "push to %s failed: %s", _origin(subscription.endpoint), type(error).__name__

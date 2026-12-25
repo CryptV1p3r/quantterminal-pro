@@ -26,6 +26,7 @@ import dataclasses
 import json
 import math
 import secrets
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import ROUND_HALF_EVEN, Decimal
@@ -62,6 +63,7 @@ from ..domain import (
 )
 from ..keys import DelegatedKey, KeyVault, Secret
 from .base import (
+    BookCache,
     BookLevel,
     EarlyFills,
     ExecutionPreview,
@@ -87,6 +89,10 @@ APPROVE_AGENT = "HyperliquidTransaction:ApproveAgent"
 MAX_AGENT_DAYS = 180
 DAY_MS = 86_400_000
 DEFAULT_TAKER_FEE = 0.00045
+TIMEOUT_S = 10.0
+"""How long an answer may take."""
+META_MS = 60_000
+"""How often the list of markets is asked for again because a name is not in it."""
 MIN_ORDER_VALUE = 10.0
 """Hyperliquid's minimum order value in USDC."""
 _TIMEFRAMES = {"1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "8h", "12h", "1d", "3d", "1w"}
@@ -154,7 +160,7 @@ class HyperliquidAgents:
         self.clock = clock
         self.mainnet = network == "mainnet"
         base = constants.MAINNET_API_URL if self.mainnet else constants.TESTNET_API_URL
-        self.api = api or API(base)
+        self.api = api or API(base, timeout=TIMEOUT_S)
 
     def prepare(
         self,
@@ -265,6 +271,7 @@ class HyperliquidVenue(Venue):
         self.base_url = constants.MAINNET_API_URL if self.mainnet else constants.TESTNET_API_URL
         self.slippage = slippage
         self._info = info
+        self._starting = threading.Lock()
         self._exchange_factory = exchange_factory or self._default_exchange
         self._stream = (
             HyperliquidStream(stream_url or websocket_url(self.base_url), self.handle)
@@ -279,18 +286,22 @@ class HyperliquidVenue(Venue):
         self._replacing: set[str] = set()  # client ids whose modify is not answered yet
         self._early: EarlyFills[dict[str, Any]] = EarlyFills()  # fills, by oid
         self._early_updates: EarlyFills[dict[str, Any]] = EarlyFills()  # order updates, by oid
-        self._books: dict[str, OrderBook] = {}
+        self._books = BookCache(clock)
         self._subscriptions: set[str] = set()
         self._users: set[str] = set()
         self._meta: dict[str, dict[str, Any]] = {}
+        self._meta_ms: int | None = None
 
     # -- plumbing ---------------------------------------------------------------------------------
 
     @property
     def info(self) -> Info:
-        if self._info is None:
-            self._info = Info(self.base_url, skip_ws=True)
-        return self._info
+        """The SDK's client. Making it asks Hyperliquid for its markets, so the first use, like
+        every other, is inside :func:`_call`."""
+        with self._starting:
+            if self._info is None:
+                self._info = Info(self.base_url, skip_ws=True, timeout=TIMEOUT_S)
+            return self._info
 
     def _default_exchange(self, key: DelegatedKey, info: Info) -> Exchange:
         wallet = eth_account.Account.from_key(key.secret.reveal())
@@ -300,10 +311,11 @@ class HyperliquidVenue(Venue):
             account_address=key.master_address,
             meta=info.meta(),
             spot_meta=info.spot_meta(),
+            timeout=TIMEOUT_S,
         )
         return exchange
 
-    def _exchange(self, account_id: str) -> tuple[str, Exchange]:
+    async def _exchange(self, account_id: str) -> tuple[str, Exchange]:
         key = self.vault.active(VENUE, account_id, self.clock())
         if key is None:
             raise VenueConfigError(
@@ -311,9 +323,18 @@ class HyperliquidVenue(Venue):
             )
         cached = self._exchanges.get(account_id)
         if cached is None or cached[0] != key.address:
-            cached = (key.address, self._exchange_factory(key, self.info))
+            exchange = await _call(lambda: self._exchange_factory(key, self.info))
+            cached = (key.address, exchange)
             self._exchanges[account_id] = cached
         return key.master_address, cached[1]
+
+    def holds(self, account_id: str) -> bool:
+        """An account that was ever given an agent; :meth:`require_account` wants one that still
+        may trade."""
+        return any(key.account_id == account_id for key in self.vault.keys(VENUE))
+
+    def require_account(self, account_id: str) -> None:
+        self._master(account_id)
 
     def _master(self, account_id: str) -> str:
         key = self.vault.active(VENUE, account_id, self.clock())
@@ -382,7 +403,7 @@ class HyperliquidVenue(Venue):
                         )
                     )
         elif channel == "l2Book" and isinstance(data, dict):
-            self._books[f"{data['coin']}-USD"] = _book(data)
+            self._books.put(f"{data['coin']}-USD", _book(data))
         return out
 
     def _perhaps_ours(self, order: dict[str, Any]) -> bool:
@@ -416,16 +437,19 @@ class HyperliquidVenue(Venue):
 
     async def _asset(self, symbol: str) -> dict[str, Any]:
         coin = coin_of(symbol)
-        if coin not in self._meta:
-            meta = await _call(self.info.meta)
+        now = self.clock()
+        due = self._meta_ms is None or now - self._meta_ms >= META_MS
+        if coin not in self._meta and due:
+            meta = await _call(lambda: self.info.meta())
             for asset in meta["universe"]:
                 self._meta[asset["name"]] = asset
+            self._meta_ms = now
         if coin not in self._meta:
             raise VenueConfigError(f"Hyperliquid does not list {coin}")
         return self._meta[coin]
 
     async def _mid(self, symbol: str) -> float:
-        mids = await _call(self.info.all_mids)
+        mids = await _call(lambda: self.info.all_mids())
         coin = coin_of(symbol)
         if coin not in mids:
             raise VenueConfigError(f"no Hyperliquid price for {coin}")
@@ -456,7 +480,9 @@ class HyperliquidVenue(Venue):
             return []
         end = self.clock()
         start = end - (limit + 1) * duration
-        candles = await _call(self.info.candles_snapshot, coin_of(symbol), timeframe, start, end)
+        candles = await _call(
+            lambda: self.info.candles_snapshot(coin_of(symbol), timeframe, start, end)
+        )
         bars = []
         for c in candles:
             if int(c["t"]) + duration > end:
@@ -484,13 +510,14 @@ class HyperliquidVenue(Venue):
 
     async def preview(self, request: PreviewRequest) -> ExecutionPreview:
         coin = coin_of(request.symbol)
-        book = self._books.get(request.symbol)
+        await self._asset(request.symbol)
+        book = self._books.fresh(request.symbol)
         if book is None:
-            book = _book(await _call(self.info.l2_snapshot, coin))
+            book = _book(await _call(lambda: self.info.l2_snapshot(coin)))
         fee = DEFAULT_TAKER_FEE
         try:
             master = self._master(request.account_id)
-            fees = await _call(self.info.user_fees, master)
+            fees = await _call(lambda: self.info.user_fees(master))
             fee = float(fees.get("userCrossRate", fee))
         except VenueConfigError:
             fee = DEFAULT_TAKER_FEE  # no agent yet: preview with the base taker rate
@@ -537,7 +564,7 @@ class HyperliquidVenue(Venue):
                 raise VenueConfigError(f"Hyperliquid cannot place {order.type} orders")
 
     async def place(self, order: VenueOrder) -> list[Event]:
-        master, exchange = self._exchange(order.account_id)
+        master, exchange = await self._exchange(order.account_id)
         await self._watch_user(master)
         side, px, order_type = await self._order_args(order)
         cloid = self._remember(order.client_id)
@@ -554,7 +581,7 @@ class HyperliquidVenue(Venue):
         return self._order_response(order.client_id, response)
 
     async def amend(self, order: VenueOrder) -> list[Event]:
-        _, exchange = self._exchange(order.account_id)
+        _, exchange = await self._exchange(order.account_id)
         side, px, order_type = await self._order_args(order)
         cloid = self._remember(order.client_id)
         self._replacing.add(order.client_id)
@@ -580,7 +607,7 @@ class HyperliquidVenue(Venue):
         Reporting a rejection while the old order still rests would let the bracket re-place
         the slot next to it. If the cancel is not confirmed, the order is looked up instead.
         """
-        _, exchange = self._exchange(order.account_id)
+        _, exchange = await self._exchange(order.account_id)
         cloid = self._remember(order.client_id)
         response = await _call(exchange.cancel_by_cloid, coin_of(order.symbol), cloid)
         if _statuses(response)[:1] == ["success"]:
@@ -589,7 +616,7 @@ class HyperliquidVenue(Venue):
         raise VenueUnavailableError(f"modify refused ({reason}); cancel not confirmed")
 
     async def cancel(self, order: VenueOrder) -> list[Event]:
-        _, exchange = self._exchange(order.account_id)
+        _, exchange = await self._exchange(order.account_id)
         cloid = self._remember(order.client_id)
         response = await _call(exchange.cancel_by_cloid, coin_of(order.symbol), cloid)
         statuses = _statuses(response)
@@ -624,7 +651,7 @@ class HyperliquidVenue(Venue):
     async def lookup(self, order: VenueOrder) -> OrderSnapshot | None:
         master = self._master(order.account_id)
         cloid = self._remember(order.client_id)
-        found = await _call(self.info.query_order_by_cloid, master, cloid)
+        found = await _call(lambda: self.info.query_order_by_cloid(master, cloid))
         if not isinstance(found, dict) or found.get("status") != "order":
             self._replacing.discard(order.client_id)
             return None
@@ -632,7 +659,7 @@ class HyperliquidVenue(Venue):
         status = found["order"]["status"]
         oid = int(detail["oid"])
         self._learn(oid, order.client_id)
-        fills = await _call(self.info.user_fills, master)
+        fills = await _call(lambda: self.info.user_fills(master))
         # These are the account's own, so its cloid does tell them: an amended order has had others.
         mine = [
             _fill_event(order.client_id, f)
@@ -667,9 +694,9 @@ class HyperliquidVenue(Venue):
 
     async def positions(self, account_id: str) -> list[PortfolioPosition]:
         master = self._master(account_id)
-        state = await _call(self.info.user_state, master)
-        mids = await _call(self.info.all_mids)
-        fills = await _call(self.info.user_fills, master)
+        state = await _call(lambda: self.info.user_state(master))
+        mids = await _call(lambda: self.info.all_mids())
+        fills = await _call(lambda: self.info.user_fills(master))
         realized: dict[str, float] = {}
         for fill in fills:
             coin = fill["coin"]

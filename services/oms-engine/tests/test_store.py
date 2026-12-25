@@ -66,7 +66,7 @@ def test_duplicate_fill_is_refused_and_changes_nothing(store: Store) -> None:
         store.commit(replay, fill, [])
     assert store.load(b.order_id) == before
     assert len(store.journal(b.order_id)) == 2
-    assert store.has_fill("paper", "t1")
+    assert store.has_fill(b.order_id, "t1")
 
 
 def test_failed_step_rolls_back_everything(store: Store) -> None:
@@ -74,7 +74,7 @@ def test_failed_step_rolls_back_everything(store: Store) -> None:
     fill = OrderFilled(ts=T0, client_id="ghost.ENTRY.1", trade_id="t9", qty=1, price=100)
     with pytest.raises(UnknownBracketError):
         store.commit(ghost, fill, [])
-    assert not store.has_fill("paper", "t9")
+    assert store.fills() == []
     price = PriceUpdate(ts=T0, venue="paper", symbol="BTC-USDT", price=1)
     with pytest.raises(UnknownBracketError):
         store.commit(ghost, price, [])
@@ -136,3 +136,26 @@ def test_schema_version_mismatch_is_refused(tmp_path: Path) -> None:
     con.close()
     with pytest.raises(RuntimeError, match="schema version 99"):
         Store(path)
+
+
+def test_a_trade_number_counts_once_per_market(store: Store) -> None:
+    btc, eth = managed(), managed(bracket_order(order_id="b2", oco_group_id="g2"))
+    eth.order = eth.order.model_copy(update={"symbol": "ETH-USDT"})
+    third = managed(bracket_order(order_id="b3", oco_group_id="g3"))
+    third.order = eth.order.model_copy(update={"order_id": "b3"})
+    fills = {}
+    for b in (btc, eth, third):
+        commands = start(b, T0 + 1)
+        store.create(b, commands)
+        fills[b.order_id] = OrderFilled(
+            ts=T0 + 2, client_id=commands[0].order.client_id, trade_id="77", qty=0.4, price=100
+        )
+    store.commit(btc, fills["b1"], step(btc, fills["b1"]))
+    assert store.has_fill("b1", "77")
+    assert not store.has_fill("b2", "77")
+    store.commit(eth, fills["b2"], step(eth, fills["b2"]))
+    assert store.has_fill("b2", "77")
+    assert store.has_fill("b3", "77")
+    with pytest.raises(DuplicateFillError):
+        store.commit(third, fills["b3"], step(third, fills["b3"]))
+    assert {f.symbol: f.trade_id for f in store.fills()} == {"BTC-USDT": "77", "ETH-USDT": "77"}

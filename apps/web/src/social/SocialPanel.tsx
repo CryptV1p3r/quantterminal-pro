@@ -2,7 +2,8 @@
  * The accountability feed: publish a call from one of your own live brackets (the screen runs
  * first, and a blocked call is never published), read the feed with each call's execution
  * ticket and outcome, rank authors by risk-adjusted reputation, and re-verify the whole signed
- * ledger in this browser against the pinned attestation key.
+ * ledger in this browser against the pinned attestation key. That check also holds the calls of
+ * the feed against their entries, and the ledger against the last entry this browser saw.
  */
 
 import { RefreshCw } from 'lucide-react';
@@ -10,7 +11,7 @@ import { useCallback, useEffect, useState } from 'react';
 
 import type { ScreenReport } from '@quantterminal/quant-wasm/social';
 import { PairMark } from '../coins/PairMark.tsx';
-import { verifyLedger, type LedgerCheck } from '../oms/attest.ts';
+import { LEDGER_CUT, LEDGER_REPLACED, verifyLedger, type LedgerCheck } from '../oms/attest.ts';
 import { useOms } from '../oms/session.tsx';
 import { useAttestationKey } from '../oms/useAttestationKey.ts';
 import { ConnectOms } from '../ui/ConnectOms.tsx';
@@ -28,9 +29,9 @@ import {
   serverCheck,
   type AuthorReputation,
   type BracketSummary,
-  type ChainReport,
   type SignalView,
 } from './api.ts';
+import { callProblem, headProblem, knownHead, missingCalls, provenCalls, rememberHead, type ProvenCall } from './ledgerCheck.ts';
 
 const TABS = [
   { id: 'feed', label: 'Feed' },
@@ -42,6 +43,7 @@ const TABS = [
 type Tab = (typeof TABS)[number]['id'];
 
 const REFRESH_MS = 5_000;
+const FEED_LIMIT = 200;
 
 const fmt = (v: number | null | undefined, digits = 2) => (v === null || v === undefined || !Number.isFinite(v) ? '—' : v.toFixed(digits));
 const short = (hash: string) => `${hash.slice(0, 8)}…`;
@@ -67,6 +69,8 @@ function ScreenSummary({ report, testId }: { report: Pick<ScreenReport, 'score' 
   );
 }
 
+const kind = (simulated: boolean) => (simulated ? 'paper' : 'live');
+
 /** The panel of one user of one OMS: another sign-in, or none, starts with an empty one, and late answers of the old session are lost with it. */
 export function SocialPanel() {
   const { session } = useOms();
@@ -90,24 +94,50 @@ function SocialDesk() {
   const [mineOnly, setMineOnly] = useState(false);
   const [board, setBoard] = useState<AuthorReputation[]>([]);
   const [selected, setSelected] = useState<AuthorReputation | null>(null);
-  const [check, setCheck] = useState<{ local: LedgerCheck; server: ChainReport } | null>(null);
+  const [check, setCheck] = useState<{ local: LedgerCheck; problems: string[] } | null>(null);
+  // The ledger as last verified: the feed marks the calls that it confirms.
+  const [audit, setAudit] = useState<{ proven: Map<string, ProvenCall>; upTo: number } | null>(null);
+
+  const loadFeed = useCallback(async () => {
+    const list = await fetchFeed(oms, { ...(mineOnly && me !== null ? { author_id: me.user_id } : {}), limit: FEED_LIMIT });
+    setSignals(list);
+    return list;
+  }, [oms, me, mineOnly]);
 
   const refresh = useCallback(async () => {
     if (me === null) return;
     try {
-      const [list, top, live] = await Promise.all([
-        fetchFeed(oms, mineOnly ? { author_id: me.user_id, limit: 200 } : { limit: 200 }),
-        fetchLeaderboard(oms, 50),
-        liveBrackets(oms),
-      ]);
-      setSignals(list);
+      const [, top, live] = await Promise.all([loadFeed(), fetchLeaderboard(oms, 50), liveBrackets(oms)]);
       setBoard(top);
       setBrackets(live.filter((b) => !b.terminal));
       setError(null);
     } catch (e) {
       setError(message(e));
     }
-  }, [me, oms, mineOnly]);
+  }, [me, oms, loadFeed]);
+
+  /** One after the other: the entries fetched last hold everything the server and the feed knew. */
+  const verify = async () => {
+    const server = await serverCheck(oms);
+    const shown = await loadFeed();
+    const entries = await ledgerEntries(oms);
+    const local = await verifyLedger(entries, trusted, knownHead(oms.url));
+    if (!local.ok) {
+      setAudit(null);
+      setCheck({ local, problems: [] });
+      return;
+    }
+    rememberHead(oms.url, { seq: local.entries, hash: local.head });
+    const proven = provenCalls(entries);
+    const upTo = Math.min(server.entries, entries.length);
+    const wrong = shown.filter((s) => typeof callProblem(s, proven, upTo) === 'string').length;
+    const missing = missingCalls(shown, proven, { upTo, limit: FEED_LIMIT, ...(mineOnly && me !== null ? { authorId: me.user_id } : {}) });
+    const problems = [headProblem(server, entries)];
+    if (wrong > 0) problems.push(`${wrong} ${wrong === 1 ? 'call' : 'calls'} of the feed ${wrong === 1 ? 'differs' : 'differ'} from the ledger`);
+    if (missing > 0) problems.push(`the feed leaves out ${missing} ${missing === 1 ? 'call' : 'calls'} of the ledger`);
+    setAudit({ proven, upTo });
+    setCheck({ local, problems: problems.filter((p) => p !== null) });
+  };
 
   useEffect(() => {
     if (me === null) return;
@@ -158,7 +188,7 @@ function SocialDesk() {
                 Publishing as <span className="text-ink">{me.name}</span>
               </span>
               {key !== null && (
-                <span data-testid="ledger-key" data-key-id={key.key_id} title="This browser checks each entry against this pinned OMS key">
+                <span data-testid="ledger-key" data-key-id={key.key_id} title="Verify on the Ledger tab checks the calls and the ledger against this key">
                   {' '}
                   · attestation key <span className="font-mono text-[13px]">{key.key_id}</span> pinned
                 </span>
@@ -198,6 +228,7 @@ function SocialDesk() {
             {signals.map((s) => {
               const resolved = s.resolution !== null;
               const r = s.signal.realized_r_multiple;
+              const problem = audit === null ? undefined : callProblem(s, audit.proven, audit.upTo);
               return (
                 <article
                   key={s.signal.signal_id}
@@ -206,6 +237,7 @@ function SocialDesk() {
                   data-status={resolved ? 'resolved' : 'open'}
                   data-flagged={s.flagged}
                   data-order={s.execution.order_id}
+                  data-ledger={problem === undefined ? 'unchecked' : problem === null ? 'checked' : 'differs'}
                   className="flex flex-col gap-1 rounded-lg bg-panel-raised/40 p-2.5"
                 >
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -213,7 +245,7 @@ function SocialDesk() {
                       type="button"
                       className="font-semibold text-ink hover:underline"
                       onClick={() =>
-                        void fetchAuthor(oms, s.signal.author_id).then(
+                        void fetchAuthor(oms, s.signal.author_id, s.execution.simulated).then(
                           (a) => {
                             setSelected(a);
                             setTab('reputation');
@@ -230,7 +262,7 @@ function SocialDesk() {
                       {s.signal.symbol}
                     </span>
                     {s.flagged && <span className="rounded bg-warn/15 px-1.5 text-[13px] text-warn">flagged</span>}
-                    <span className="rounded bg-panel-hover px-1.5 text-[13px] text-ink-muted">{s.execution.simulated ? 'paper' : 'live'}</span>
+                    <span className="rounded bg-panel-hover px-1.5 text-[13px] text-ink-muted">{kind(s.execution.simulated)}</span>
                     <span className="tnum ml-auto text-ink-faint">{when(s.signal.entry_ts)}</span>
                   </div>
                   <p className="leading-snug break-words whitespace-pre-wrap text-ink">{s.text}</p>
@@ -251,8 +283,7 @@ function SocialDesk() {
                   <div className="text-ink-muted">
                     {resolved ? (
                       <span data-testid="signal-outcome" data-r={r ?? ''}>
-                        Resolved {s.resolution?.close_reason ?? ''}: <span className={(r ?? 0) >= 0 ? 'text-up' : 'text-down'}>{fmt(r)} R</span>, P&L{' '}
-                        {fmt(s.resolution?.realized_pnl)} (fees {fmt(s.resolution?.fees)})
+                        Resolved {s.resolution?.close_reason ?? ''}: <span className={(r ?? 0) >= 0 ? 'text-up' : 'text-down'}>{fmt(r)} R</span>
                       </span>
                     ) : (
                       <span>Open</span>
@@ -261,7 +292,13 @@ function SocialDesk() {
                   <div className="truncate text-[13px] text-ink-faint" title={`Ticket ${s.execution.order_id} on ${s.execution.venue}`}>
                     Ticket {s.execution.order_id.slice(0, 12)} on {s.execution.venue} · ledger #{s.ledger.publish_seq} {short(s.ledger.publish_hash)}
                     {s.ledger.resolve_seq !== undefined && ` → #${s.ledger.resolve_seq}`}
+                    {problem === null && ' · verified'}
                   </div>
+                  {typeof problem === 'string' && (
+                    <div role="alert" data-testid="signal-differs" className="text-down">
+                      Not what the ledger holds: {problem}.
+                    </div>
+                  )}
                 </article>
               );
             })}
@@ -328,7 +365,7 @@ function SocialDesk() {
           {preview !== null && <ScreenSummary report={preview} testId="social-screen-report" />}
           <p className="leading-snug text-ink-faint">
             The OMS links your call to its bracket when you publish it and resolves it when the bracket closes. You cannot edit, delete or hide a call afterwards. The OMS refuses calls on
-            brackets that filled earlier.
+            brackets that filled earlier. Readers see the prices, the venue, the id of the bracket and the result in R, but not your account, size or profit.
           </p>
         </section>
 
@@ -355,15 +392,18 @@ function SocialDesk() {
                 )}
                 {board.map((a) => (
                   <tr
-                    key={a.author_id}
+                    key={`${a.author_id} ${a.simulated}`}
                     data-testid="social-author"
                     data-author={a.author_id}
+                    data-kind={kind(a.simulated)}
                     data-score={a.score}
-                    aria-selected={selected?.author_id === a.author_id}
+                    aria-selected={selected?.author_id === a.author_id && selected.simulated === a.simulated}
                     className="cursor-pointer border-t border-panel-edge hover:bg-panel-hover aria-selected:bg-accent/10 [&>td]:px-1.5 [&>td]:py-1.5"
                     onClick={() => setSelected(a)}
                   >
-                    <td className="text-ink">{a.author_name}</td>
+                    <td className="text-ink">
+                      {a.author_name} <span className="ml-1 rounded bg-panel-hover px-1.5 text-[13px] text-ink-muted">{kind(a.simulated)}</span>
+                    </td>
                     <td className="text-right font-semibold text-ink">{fmt(a.score, 1)}</td>
                     <td className="text-right">{a.calls}</td>
                     <td className="text-right">{fmt(a.mean_r)}</td>
@@ -376,7 +416,9 @@ function SocialDesk() {
           </div>
           {selected !== null && (
             <div data-testid="social-reputation" data-author={selected.author_id} className="tnum flex flex-col gap-1 rounded-md bg-panel-raised p-2.5">
-              <span className="font-semibold text-ink">{selected.author_name}</span>
+              <span className="text-ink">
+                <span className="font-semibold">{selected.author_name}</span> · {kind(selected.simulated)} calls
+              </span>
               <span>
                 Score {fmt(selected.score, 1)} from raw {fmt(selected.raw, 3)} × confidence {fmt(selected.confidence, 3)} × decay {fmt(selected.decay, 3)}
               </span>
@@ -391,31 +433,51 @@ function SocialDesk() {
         <section {...pane('ledger')}>
           <p className="leading-snug text-ink-muted">
             The OMS signs each call and each resolution, and chains it by hash to the entry before it. Verify checks the links, hashes and signatures in this browser against the pinned
-            attestation key.
+            attestation key, compares the feed with the entries, and makes sure that no entry it has seen here before is gone.
           </p>
           <button
             type="button"
             className={`${button} h-7 self-start`}
             data-testid="ledger-verify"
             disabled={me === null || key === null || busy}
-            onClick={() =>
-              void run(async () => {
-                const [entries, server] = await Promise.all([ledgerEntries(oms), serverCheck(oms)]);
-                setCheck({
-                  local: await verifyLedger(entries, trusted),
-                  server,
-                });
-              })
-            }
+            onClick={() => void run(verify)}
           >
             Verify the whole ledger here
           </button>
           {check !== null && (
-            <span data-testid="ledger-check" data-ok={check.local.ok && check.server.ok} data-entries={check.local.entries} className={check.local.ok ? 'text-up' : 'text-down'}>
-              {check.local.ok
-                ? `${check.local.entries} entries: every link, hash and signature checks out in this browser (head ${short(check.local.head)}); the server agrees: ${check.server.ok ? 'yes' : 'no'}.`
-                : `Entry #${check.local.failedSeq}: ${check.local.problem}.`}
-            </span>
+            <div
+              data-testid="ledger-check"
+              data-ok={check.local.ok && check.problems.length === 0}
+              data-entries={check.local.entries}
+              className={`flex flex-col gap-1 ${check.local.ok && check.problems.length === 0 ? 'text-up' : 'text-down'}`}
+            >
+              {!check.local.ok && <span>{`Entry #${check.local.failedSeq}: ${check.local.problem}.`}</span>}
+              {check.local.ok && check.problems.length === 0 && (
+                <span>{`${check.local.entries} entries: every link, hash and signature checks out in this browser (head ${short(check.local.head)}), and the server and the feed agree with them.`}</span>
+              )}
+              {check.problems.map((p) => (
+                <span key={p}>{`The ledger checks out, but ${p}.`}</span>
+              ))}
+            </div>
+          )}
+          {check !== null && (check.local.problem === LEDGER_CUT || check.local.problem === LEDGER_REPLACED) && (
+            <div className="flex flex-col gap-1.5 text-ink-muted">
+              <span className="leading-snug">If you started this OMS again with an empty database, its ledger is a new one. Otherwise ask the administrator why entries are gone.</span>
+              <button
+                type="button"
+                className={`${button} h-7 self-start`}
+                data-testid="ledger-accept"
+                disabled={busy}
+                onClick={() =>
+                  void run(async () => {
+                    rememberHead(oms.url, { seq: 0, hash: '' });
+                    await verify();
+                  })
+                }
+              >
+                Accept the new ledger
+              </button>
+            </div>
           )}
         </section>
       </div>

@@ -42,6 +42,7 @@ from ..domain import (
 )
 from ..keys import Secret
 from .base import (
+    BookCache,
     BookLevel,
     ExecutionPreview,
     OrderBook,
@@ -71,6 +72,8 @@ HOSTS: dict[str, tuple[str, str, str]] = {
         "wss://md.tradovateapi.com/v1/websocket",
     ),
 }
+UNKNOWN_MS = 60_000
+"""How long a name that is no contract is not asked for again."""
 _RETRY_LATER = frozenset({"TooLate", "AnotherCommandPending"})
 _WORKING = frozenset({"PendingNew", "Working", "PendingReplace", "PendingCancel", "Suspended"})
 _CHART_MINUTES = {
@@ -167,7 +170,10 @@ class TradovateSocket:
         failures = 0
         while True:
             try:
-                await self._session()
+                try:
+                    await self._session()
+                finally:
+                    await self._closed()
                 failures = 0
             except asyncio.CancelledError:
                 raise
@@ -178,16 +184,18 @@ class TradovateSocket:
                     "%s socket: %s; reconnecting in %.1fs", self.name, type(error).__name__, delay
                 )
                 await asyncio.sleep(delay)
-            finally:
-                self.ready.clear()
-                ws, self._ws = self._ws, None
-                for future in self._pending.values():
-                    if not future.done():
-                        future.set_exception(ConnectionError(f"{self.name} socket closed"))
-                self._pending.clear()
-                if ws is not None:
-                    with contextlib.suppress(Exception):
-                        await ws.close()
+
+    async def _closed(self) -> None:
+        """The connection is over: nobody waits on it any longer."""
+        self.ready.clear()
+        ws, self._ws = self._ws, None
+        for future in self._pending.values():
+            if not future.done():
+                future.set_exception(ConnectionError(f"{self.name} socket closed"))
+        self._pending.clear()
+        if ws is not None:
+            with contextlib.suppress(Exception):
+                await ws.close()
 
     async def _session(self) -> None:
         ws = await self._connect(self.url)
@@ -334,9 +342,14 @@ class TradovateVenue(Venue):
         self._held: dict[int, asyncio.Task[None]] = {}
         self._held_fills: dict[int, dict[str, Any]] = {}
         self._reported: set[int] = set()
-        self._books: dict[str, OrderBook] = {}
+        self._books = BookCache(clock)
         self._last: dict[str, float] = {}
+        self._wanted: set[str] = set()
+        """Symbols whose quotes somebody needs."""
         self._subscribed: set[str] = set()
+        """Those the present socket sends."""
+        self._refused: dict[str, tuple[int, str]] = {}
+        """Names that are no contract: until when they are not looked up again, and why."""
         self._charts: dict[int, asyncio.Queue[dict[str, Any]]] = {}
 
     # -- authentication ---------------------------------------------------------------------------
@@ -487,10 +500,28 @@ class TradovateVenue(Venue):
                 self._track(client_id, int(order["id"]))
 
     async def _resubscribe(self, socket: TradovateSocket) -> None:
-        for symbol in sorted(self._subscribed):
+        self._books.clear()  # quotes from before the connection was lost
+        self._subscribed.clear()
+        asked: set[str] = set()
+        while missing := self._wanted - asked:  # it can grow while this asks
+            symbol = min(missing)
+            asked.add(symbol)
+            await self._quote(socket, symbol)
+
+    async def _quote(self, socket: TradovateSocket, symbol: str) -> None:
+        """Subscribes to a symbol's quotes. A refusal concerns this symbol only; it is asked for
+        again with the next connection, or when somebody needs it again."""
+        try:
             await socket.request("md/subscribeQuote", {"symbol": symbol})
+        except TradovateError as error:
+            log.warning("%s: quote subscription for %s failed: %s", self.name, symbol, error)
+        else:
+            self._subscribed.add(symbol)
 
     # -- account and contracts --------------------------------------------------------------------
+
+    def holds(self, account_id: str) -> bool:
+        return account_id == self.account_id
 
     async def _account(self) -> int:
         if self._account_num is None:
@@ -504,12 +535,18 @@ class TradovateVenue(Venue):
     async def _contract(self, symbol: str) -> dict[str, Any]:
         if symbol in self._contracts:
             return self._contracts[symbol]
+        until, reason = self._refused.get(symbol, (0, ""))
+        if self.clock() < until:
+            raise VenueConfigError(reason)
         try:
             contract = await self._rest("GET", "contract/find", params={"name": symbol})
         except VenueConfigError:
             contract = None  # 404 for a name Tradovate does not know
         if not contract or "id" not in contract:
-            raise VenueConfigError(f"Tradovate does not list {symbol}")
+            raise self._refuse(symbol, f"Tradovate does not list {symbol}")
+        if contract["name"] != symbol:
+            # One contract goes by one name here: prices and positions are matched by it.
+            raise self._refuse(symbol, f"{symbol} is called {contract['name']} at Tradovate")
         maturity = await self._rest(
             "GET", "contractMaturity/item", params={"id": contract["contractMaturityId"]}
         )
@@ -524,20 +561,24 @@ class TradovateVenue(Venue):
         self._symbol_of[int(contract["id"])] = symbol
         return info
 
+    def _refuse(self, symbol: str, reason: str) -> VenueConfigError:
+        now = self.clock()
+        self._refused = {name: kept for name, kept in self._refused.items() if kept[0] > now}
+        self._refused[symbol] = (now + UNKNOWN_MS, reason)
+        return VenueConfigError(reason)
+
     async def instrument(self, symbol: str) -> InstrumentSpec:
         info = await self._contract(symbol)
         return InstrumentSpec(symbol=symbol, tick_size=info["tick"], lot_size=1.0, min_qty=1.0)
 
     async def subscribe(self, symbol: str) -> None:
         await self._contract(symbol)
-        if symbol in self._subscribed:
-            return
-        self._subscribed.add(symbol)
+        self._wanted.add(symbol)
         socket = self.md_socket
-        if socket is not None and socket.ready.is_set():
+        if symbol not in self._subscribed and socket is not None and socket.ready.is_set():
             try:
-                await socket.request("md/subscribeQuote", {"symbol": symbol})
-            except (ConnectionError, TimeoutError, TradovateError) as error:
+                await self._quote(socket, symbol)
+            except (ConnectionError, TimeoutError) as error:
                 log.warning("%s: quote subscription for %s failed: %s", self.name, symbol, error)
 
     # -- events -----------------------------------------------------------------------------------
@@ -655,11 +696,12 @@ class TradovateVenue(Venue):
             entries = quote.get("entries") or {}
             bid, offer, trade = entries.get("Bid"), entries.get("Offer"), entries.get("Trade")
             if bid and offer:
-                self._books[symbol] = OrderBook(
+                book = OrderBook(
                     bids=(BookLevel(float(bid["price"]), float(bid.get("size") or 0)),),
                     asks=(BookLevel(float(offer["price"]), float(offer.get("size") or 0)),),
                     ts=_epoch_ms(str(quote["timestamp"])),
                 )
+                self._books.put(symbol, book)
             if trade and self._last.get(symbol) != float(trade["price"]):
                 price = float(trade["price"])
                 self._last[symbol] = price
@@ -669,8 +711,7 @@ class TradovateVenue(Venue):
     # -- requests ---------------------------------------------------------------------------------
 
     def _check(self, order: VenueOrder) -> int:
-        if order.account_id != self.account_id:
-            raise VenueConfigError(f"{self.name} trades account {self.account_id} only")
+        self.require_account(order.account_id)
         contracts = round(order.qty)
         if contracts < 1 or abs(contracts - order.qty) > 1e-9:
             raise VenueConfigError(f"Tradovate trades whole contracts, not {order.qty}")
@@ -853,7 +894,7 @@ class TradovateVenue(Venue):
             info = await self._contract(symbol)
             point = info["point_value"]
             entry = float(p.get("netPrice") or 0.0)
-            book = self._books.get(symbol)
+            book = self._books.latest(symbol)
             mark = self._last.get(symbol) or (book.mid if book else entry)
             out.append(
                 PortfolioPosition(
@@ -876,10 +917,12 @@ class TradovateVenue(Venue):
         return out
 
     async def preview(self, request: PreviewRequest) -> ExecutionPreview:
+        self.require_account(request.account_id)
         info = await self._contract(request.symbol)
         await self.subscribe(request.symbol)
-        book = self._books.get(request.symbol)
-        if book is None:
+        # Quotes come when they change, so the last one stands as long as the connection does.
+        book = self._books.latest(request.symbol)
+        if book is None or self.md_socket is None or not self.md_socket.ready.is_set():
             raise VenueUnavailableError(f"{self.name}: no quote for {request.symbol} yet")
         preview = preview_from_book(self.name, request, book, 0.0)
         fee = preview.fillable_qty * self.fee_per_contract

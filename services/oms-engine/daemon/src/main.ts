@@ -56,6 +56,7 @@ async function build(config: Config, emit: (event: VenueEvent) => void): Promise
       keys,
       venue: config.venue,
       slippage: config.slippage,
+      oracleBand: config.oracleBand,
       log,
     },
     emit,

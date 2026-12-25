@@ -75,6 +75,8 @@ log = logging.getLogger(__name__)
 SIGNAL_WAIT_MS = 15_000
 """How long an order may wait for the server's bar of the close that signalled it."""
 RETRY_S = 1.0
+MAX_ACTIVE = 20
+"""Active copy subscriptions of one user."""
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS copy_subscriptions (
@@ -335,6 +337,7 @@ class CopyRouter:
             )
         if body.account_id == listing["leader_account"]:
             raise CopyError("a leader account cannot copy itself")
+        self._check_room(who.user_id, body.listing_id, body.account_id, body.venue)
         sub_id = "s_" + secrets.token_hex(8)
         settings = CopySettings.model_validate(
             body.model_dump(include=set(CopySettings.model_fields))
@@ -359,6 +362,20 @@ class CopyRouter:
             )
             self._event(con, sub_id, "subscribed", {"settings": settings.model_dump()})
         return self.subscription(sub_id)
+
+    def _check_room(self, follower: str, listing_id: str, account_id: str, venue: str) -> None:
+        """An account copies a listing once per venue, and a follower has ``MAX_ACTIVE``
+        subscriptions at most (the administrator any number)."""
+        active = self._read(
+            "SELECT sub_id, listing_id, account_id, venue FROM copy_subscriptions"
+            " WHERE follower_id = ? AND status = 'active'",
+            (follower,),
+        )
+        for sub_id, *copied in active:
+            if copied == [listing_id, account_id, venue]:
+                raise CopyError(f"subscription {sub_id} copies this listing to that account")
+        if follower != ADMIN_ID and len(active) >= MAX_ACTIVE:
+            raise CopyError(f"you have {len(active)} active copy subscriptions; stop one first")
 
     def subscription(self, sub_id: str) -> dict[str, Any]:
         rows = self._read(
@@ -431,6 +448,10 @@ class CopyRouter:
         problem = _problem(view["settings"]) if status == "active" else None
         if problem is not None:
             raise CopyError(f"the settings are not valid: {problem}; subscribe again")
+        if status == "active" and view["status"] != "active":
+            self._check_room(
+                view["follower_id"], view["listing_id"], view["account_id"], view["venue"]
+            )
         equity = view["equity"]
         with self._transaction() as con:
             # Re-arming starts a fresh drawdown measurement from the current equity.
@@ -523,14 +544,7 @@ class CopyRouter:
     def _leader_listings(self, b: ManagedBracket) -> list[dict[str, Any]]:
         if b.strategy_hash is None:
             return []
-        out = []
-        for listing in self.marketplace.listings("strategy"):
-            if (
-                listing["module_hash"] == b.strategy_hash
-                and listing["leader_account"] == b.order.account_id
-            ):
-                out.append(listing)
-        return out
+        return self.marketplace.led_by(b.order.account_id, b.strategy_hash)
 
     async def _on_bracket(self, b: ManagedBracket) -> None:
         copy = self._read("SELECT sub_id FROM copy_orders WHERE copy_order_id = ?", (b.order_id,))
@@ -769,6 +783,8 @@ class CopyRouter:
                 "created_at": self.engine.clock(),
             }
         )
+        if not self._active(sub_id):  # it ended while the venue was asked for a preview
+            return
         try:
             await self.engine.submit(copy, leader.policy, strategy_hash=leader.strategy_hash)
         except StrategyNotGraduatedError as error:
@@ -786,6 +802,29 @@ class CopyRouter:
             None,
             {"copy": copy_id, "qty": qty, "expected": expected, "slippage_bps": slip},
         )
+        if not self._active(sub_id):  # nobody who stopped waits for this copy
+            await self._end(self.engine.get(copy_id), flatten=True)
+
+    def _active(self, sub_id: str) -> bool:
+        return bool(
+            self._read(
+                "SELECT 1 FROM copy_subscriptions WHERE sub_id = ? AND status = 'active'", (sub_id,)
+            )
+        )
+
+    async def _end(self, copy: ManagedBracket, *, flatten: bool) -> None:
+        """Closes a copy, whatever of it has filled; without ``flatten`` only one that nothing has
+        filled yet."""
+        now = self.engine.clock()
+        request: CancelRequested | FlattenRequested
+        if flatten:
+            request = FlattenRequested(ts=now, order_id=copy.order_id)
+        elif copy.progress.entry_filled == 0:
+            request = CancelRequested(ts=now, order_id=copy.order_id)
+        else:
+            return
+        with contextlib.suppress(InvalidRequestError):
+            await self.engine.request(request)
 
     async def _breaker(self, sub_id: str) -> None:
         view = self.subscription(sub_id)
@@ -815,17 +854,7 @@ class CopyRouter:
             )
         flatten = view["settings"]["on_trip"] == "flatten"
         for order_id in filter(self.engine.is_active, self._copy_ids(sub_id)):
-            b = self.engine.get(order_id)
-            now = self.engine.clock()
-            request: CancelRequested | FlattenRequested
-            if b.progress.entry_filled == 0:
-                request = CancelRequested(ts=now, order_id=b.order_id)
-            elif flatten:
-                request = FlattenRequested(ts=now, order_id=b.order_id)
-            else:
-                continue
-            with contextlib.suppress(InvalidRequestError):
-                await self.engine.request(request)
+            await self._end(self.engine.get(order_id), flatten=flatten)
 
     # -- routes ------------------------------------------------------------------------------------
 

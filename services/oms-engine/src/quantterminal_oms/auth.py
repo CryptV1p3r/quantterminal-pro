@@ -33,6 +33,7 @@ BEARER_PROTOCOL = "qt.bearer."
 """Prefix of the subprotocol that carries a token, base64url without padding."""
 FIRST_MESSAGE_S = 10.0
 """How long a signaling connection without credentials may take to send them."""
+UNKNOWN_CALLER = "missing or invalid bearer token"
 MAX_BODY_BYTES = 32 << 20
 """The largest request body: room for a marketplace module or 100,000 bars."""
 
@@ -74,6 +75,25 @@ class BodyLimit:
             return message
 
         await self.app(scope, counted, send)
+
+
+class KnownCaller:
+    """Answers 401 to a request with a body from an unknown caller before the body is read. The
+    routes ask for the caller too, but only after the framework has read and parsed the body."""
+
+    def __init__(self, app: ASGIApp, resolve: Resolve) -> None:
+        self.app = app
+        self.resolve = resolve
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope["method"] not in ("GET", "HEAD", "OPTIONS"):
+            client = scope.get("client")
+            header = Headers(scope=scope).get("authorization")
+            if self.resolve(header, client[0] if client else None) is None:
+                refusal = JSONResponse({"detail": UNKNOWN_CALLER}, status.HTTP_401_UNAUTHORIZED)
+                await refusal(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
 
 
 class LocalOnly:
@@ -140,7 +160,7 @@ async def caller(request: Request) -> Principal:
     resolve: Resolve = request.app.state.resolve
     who = resolve(request.headers.get("authorization"), host)
     if who is None:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "missing or invalid bearer token")
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, UNKNOWN_CALLER)
     return who
 
 

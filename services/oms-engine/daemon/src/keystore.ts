@@ -5,10 +5,15 @@
  * bytes (e.g. from the OS keychain or a secrets manager, passed in an environment variable) or
  * derived from a passphrase with scrypt. The store holds delegated trading keys only: a record
  * whose key is the owner's own key is refused, so a master key can never be saved here.
+ *
+ * The daemon and the `keys` commands share the file. Every change is made under a lock file to what
+ * the file holds at that moment, and `reload` brings in what another process changed, so a key that
+ * was forgotten there is neither used nor written back here.
  */
 import { createCipheriv, createDecipheriv, randomBytes, scrypt as scryptCallback } from 'node:crypto';
-import { chmod, mkdir, open, readFile, rename, stat } from 'node:fs/promises';
+import { chmod, mkdir, open, rename, rm, stat } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 import { Secret } from './secret.ts';
 
@@ -50,6 +55,11 @@ export class KeystoreError extends Error {
 const FORMAT = 'quantterminal-oms-daemon/trading-keys';
 const VERSION = 1;
 const AAD = Buffer.from(`${FORMAT}/v${VERSION}`);
+/** A new store takes no passphrase shorter than this; one that exists keeps the one it has. */
+const MIN_PASSPHRASE = 12;
+/** A change takes milliseconds: a lock file older than this was left by a process that died. */
+const LOCK_STALE_MS = 10_000;
+const LOCK_WAIT_MS = 15_000;
 const SCRYPT = { N: 1 << 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 } as const;
 
 interface Envelope {
@@ -102,76 +112,164 @@ function rawKey(secret: Secret): Buffer {
   return key;
 }
 
+function stampOf(info: { ino: bigint; mtimeNs: bigint; size: bigint }): string {
+  return `${info.ino}:${info.mtimeNs}:${info.size}`;
+}
+
+/** Holds `path` (created exclusively) while `work` runs. */
+async function locked<T>(path: string, work: () => Promise<T>): Promise<T> {
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  for (;;) {
+    try {
+      await (await open(path, 'wx', 0o600)).close();
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+    const held = await stat(path).catch(() => undefined);
+    if (held !== undefined && Date.now() - held.mtimeMs > LOCK_STALE_MS) await rm(path, { force: true });
+    else if (Date.now() > deadline) throw new KeystoreError(`another process keeps ${path}`);
+    else await sleep(10);
+  }
+  try {
+    return await work();
+  } finally {
+    await rm(path, { force: true });
+  }
+}
+
 export class KeyStore {
   readonly path: string;
+  readonly #secret: KeystoreSecret;
   readonly #records = new Map<string, TradingKeyRecord>();
   #key: Buffer;
   #kdf: Envelope['kdf'];
+  /** Which file the records are from: every write puts a new one in place. */
+  #stamp = '';
+  #changes: Promise<unknown> = Promise.resolve();
 
-  private constructor(path: string, key: Buffer, kdf: Envelope['kdf']) {
+  private constructor(path: string, secret: KeystoreSecret, key: Buffer, kdf: Envelope['kdf']) {
     this.path = path;
+    this.#secret = secret;
     this.#key = key;
     this.#kdf = kdf;
   }
 
   /** Opens the store at `path`, creating an empty one in memory if the file does not exist. */
   static async open(path: string, secret: KeystoreSecret): Promise<KeyStore> {
-    let text: string | undefined;
-    try {
-      text = await readFile(path, 'utf8');
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    const found = await KeyStore.#read(path);
+    if (found !== undefined) {
+      const store = new KeyStore(path, secret, await KeyStore.#keyOf(found.envelope.kdf, secret), found.envelope.kdf);
+      store.#take(found.envelope, found.stamp);
+      return store;
     }
-    if (text === undefined) {
-      if (secret.kind === 'key') {
-        return new KeyStore(path, rawKey(secret.key), { name: 'none' });
-      }
-      const salt = randomBytes(16);
-      const params = { N: SCRYPT.N, r: SCRYPT.r, p: SCRYPT.p };
-      const key = await scrypt(secret.passphrase.reveal(), salt, params);
-      return new KeyStore(path, key, { name: 'scrypt', salt: salt.toString('base64'), ...params });
+    if (secret.kind === 'key') {
+      return new KeyStore(path, secret, rawKey(secret.key), { name: 'none' });
     }
-    await KeyStore.#checkMode(path);
-    let envelope: Envelope;
-    try {
-      envelope = JSON.parse(text) as Envelope;
-    } catch {
-      throw new KeystoreError(`${path} is not a key store`);
+    if (secret.passphrase.reveal().length < MIN_PASSPHRASE) {
+      throw new KeystoreError(`the passphrase of a new key store must have at least ${MIN_PASSPHRASE} characters`);
     }
-    if (envelope.format !== FORMAT || envelope.version !== VERSION) {
-      throw new KeystoreError(`${path} is not a version ${VERSION} key store`);
-    }
-    let key: Buffer;
-    if (envelope.kdf.name === 'scrypt') {
+    const kdf = { name: 'scrypt' as const, salt: randomBytes(16).toString('base64'), N: SCRYPT.N, r: SCRYPT.r, p: SCRYPT.p };
+    return new KeyStore(path, secret, await KeyStore.#keyOf(kdf, secret), kdf);
+  }
+
+  static async #keyOf(kdf: Envelope['kdf'], secret: KeystoreSecret): Promise<Buffer> {
+    if (kdf.name === 'scrypt') {
       if (secret.kind !== 'passphrase') {
         throw new KeystoreError('this key store is protected by a passphrase, not a raw key');
       }
-      const { salt, N, r, p } = envelope.kdf;
-      key = await scrypt(secret.passphrase.reveal(), Buffer.from(salt, 'base64'), { N, r, p });
-    } else {
-      if (secret.kind !== 'key') {
-        throw new KeystoreError('this key store is protected by a raw key, not a passphrase');
+      const { salt, N, r, p } = kdf;
+      return scrypt(secret.passphrase.reveal(), Buffer.from(salt, 'base64'), { N, r, p });
+    }
+    if (secret.kind !== 'key') {
+      throw new KeystoreError('this key store is protected by a raw key, not a passphrase');
+    }
+    return rawKey(secret.key);
+  }
+
+  static async #read(path: string): Promise<{ envelope: Envelope; stamp: string } | undefined> {
+    let file;
+    try {
+      file = await open(path, 'r');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      throw error;
+    }
+    try {
+      const info = await file.stat({ bigint: true });
+      if (process.platform !== 'win32' && (info.mode & 0o077n) !== 0n) {
+        throw new KeystoreError(`${path} is readable by other users; run chmod 600 on it`);
       }
-      key = rawKey(secret.key);
+      let envelope: Envelope;
+      try {
+        envelope = JSON.parse(await file.readFile('utf8')) as Envelope;
+      } catch {
+        throw new KeystoreError(`${path} is not a key store`);
+      }
+      if (envelope.format !== FORMAT || envelope.version !== VERSION) {
+        throw new KeystoreError(`${path} is not a version ${VERSION} key store`);
+      }
+      return { envelope, stamp: stampOf(info) };
+    } finally {
+      await file.close();
     }
-    const store = new KeyStore(path, key, envelope.kdf);
-    for (const stored of store.#decrypt(envelope)) {
-      const record: TradingKeyRecord = { ...stored, privateKey: new Secret(stored.privateKey) };
-      store.#records.set(KeyStore.#id(record.owner, record.subaccount), record);
+  }
+
+  #take(envelope: Envelope, stamp: string): void {
+    const stored = this.#decrypt(envelope);
+    this.#records.clear();
+    for (const one of stored) {
+      this.#records.set(KeyStore.#id(one.owner, one.subaccount), { ...one, privateKey: new Secret(one.privateKey) });
     }
-    return store;
+    this.#stamp = stamp;
   }
 
   static #id(owner: string, subaccount: number): string {
     return `${owner}/${subaccount}`;
   }
 
-  static async #checkMode(path: string): Promise<void> {
-    if (process.platform === 'win32') return;
-    const info = await stat(path);
-    if ((info.mode & 0o077) !== 0) {
-      throw new KeystoreError(`${path} is readable by other users; run chmod 600 on it`);
+  /** Brings in what another process changed; whether anything did. */
+  async reload(): Promise<boolean> {
+    return this.#change(() => this.#refresh());
+  }
+
+  async #refresh(): Promise<boolean> {
+    const info = await stat(this.path, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return undefined;
+      throw error;
+    });
+    if (info !== undefined && stampOf(info) === this.#stamp) return false;
+    const found = info === undefined ? undefined : await KeyStore.#read(this.path);
+    if (found === undefined) {
+      const had = this.#stamp !== '';
+      this.#records.clear();
+      this.#stamp = '';
+      return had;
     }
+    if (JSON.stringify(found.envelope.kdf) !== JSON.stringify(this.#kdf)) {
+      this.#key = await KeyStore.#keyOf(found.envelope.kdf, this.#secret);
+      this.#kdf = found.envelope.kdf;
+    }
+    this.#take(found.envelope, found.stamp);
+    return true;
+  }
+
+  /** One change or reload at a time in this process. */
+  #change<T>(work: () => Promise<T>): Promise<T> {
+    const done = this.#changes.then(work);
+    this.#changes = done.catch(() => undefined);
+    return done;
+  }
+
+  /** One change at a time in every process, made to what the file holds now. */
+  #update<T>(work: () => Promise<T>): Promise<T> {
+    return this.#change(async () => {
+      await mkdir(dirname(this.path), { recursive: true, mode: 0o700 });
+      return locked(`${this.path}.lock`, async () => {
+        await this.#refresh();
+        return work();
+      });
+    });
   }
 
   get(owner: string, subaccount: number): TradingKeyRecord | undefined {
@@ -190,29 +288,33 @@ export class KeyStore {
       );
     }
     const id = KeyStore.#id(record.owner, record.subaccount);
-    const previous = this.#records.get(id);
-    this.#records.set(id, record);
-    try {
-      await this.#write();
-    } catch (error) {
-      if (previous === undefined) this.#records.delete(id);
-      else this.#records.set(id, previous);
-      throw error;
-    }
+    await this.#update(async () => {
+      const previous = this.#records.get(id);
+      this.#records.set(id, record);
+      try {
+        await this.#write();
+      } catch (error) {
+        if (previous === undefined) this.#records.delete(id);
+        else this.#records.set(id, previous);
+        throw error;
+      }
+    });
   }
 
   async remove(owner: string, subaccount: number): Promise<boolean> {
     const id = KeyStore.#id(owner, subaccount);
-    const previous = this.#records.get(id);
-    if (previous === undefined) return false;
-    this.#records.delete(id);
-    try {
-      await this.#write();
-    } catch (error) {
-      this.#records.set(id, previous);
-      throw error;
-    }
-    return true;
+    return this.#update(async () => {
+      const previous = this.#records.get(id);
+      if (previous === undefined) return false;
+      this.#records.delete(id);
+      try {
+        await this.#write();
+      } catch (error) {
+        this.#records.set(id, previous);
+        throw error;
+      }
+      return true;
+    });
   }
 
   #decrypt(envelope: Envelope): StoredRecord[] {
@@ -255,7 +357,6 @@ export class KeyStore {
       tag: cipher.getAuthTag().toString('base64'),
       data: data.toString('base64'),
     };
-    await mkdir(dirname(this.path), { recursive: true, mode: 0o700 });
     const temporary = `${this.path}.${process.pid}.tmp`;
     const handle = await open(temporary, 'w', 0o600);
     try {
@@ -266,5 +367,7 @@ export class KeyStore {
     }
     await chmod(temporary, 0o600);
     await rename(temporary, this.path);
+    const info = await stat(this.path, { bigint: true });
+    this.#stamp = stampOf(info);
   }
 }

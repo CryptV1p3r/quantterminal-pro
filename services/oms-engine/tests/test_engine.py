@@ -39,6 +39,7 @@ from quantterminal_oms.venues.base import (
     PreviewRequest,
     Sink,
     Venue,
+    VenueConfigError,
     VenueUnavailableError,
 )
 from quantterminal_oms.venues.paper import PaperConfig, PaperVenue
@@ -684,4 +685,112 @@ async def test_one_failing_bracket_does_not_hide_the_price_from_the_others(
     await market.trade(94.5)
     await settle(engine, paper)
     assert engine.get("b1").progress.close_reason == "stopped out"
+    await engine.stop()
+
+
+def atr_order(order_id: str, account_id: str = "acct") -> Any:
+    return bracket_order(
+        order_id=order_id,
+        oco_group_id=order_id,
+        account_id=account_id,
+        stop_loss_leg={
+            "stop_price": 95.0,
+            "trigger_type": "MARKET",
+            "trailing_config": {"trail_type": "ABSOLUTE", "trail_value": 5.0},
+            "status": "PENDING",
+        },
+    )
+
+
+async def test_atr_series_last_as_long_as_a_bracket_uses_them(tmp_path: Path) -> None:
+    clock = Clock()
+    paper = paper_venue(clock, tmp_path)
+    engine = await running(tmp_path, paper, clock)
+    await Market(paper, clock).quote(99.5, 100.5)
+
+    def policy(period: int, timeframe: str = "1m") -> BracketPolicy:
+        return BracketPolicy(atr_trail=AtrTrail(timeframe=timeframe, period=period))
+
+    await engine.submit(atr_order("a"), policy(14))
+    await engine.submit(atr_order("b"), policy(14))
+    await engine.submit(atr_order("c"), policy(50))
+    await engine.submit(atr_order("d"), policy(14, "1h"))
+    await settle(engine, paper)
+    key = ("paper", "BTC-USDT", "1m")
+    assert engine.atr.periods(*key) == {14, 50}
+    for order_id, left in (("a", {14, 50}), ("c", {14}), ("b", set())):
+        await engine.request(CancelRequested(ts=clock(), order_id=order_id))
+        await settle(engine, paper)
+        assert engine.atr.periods(*key) == left
+    assert engine.atr.periods("paper", "BTC-USDT", "1h") == {14}
+
+    # A bracket that ends while its history is still loading leaves nothing behind.
+    async def slow(symbol: str, timeframe: str, limit: int) -> list[NormalizedBar]:
+        await engine.request(CancelRequested(ts=clock(), order_id="e"))
+        await paper.idle()
+        await engine.idle()
+        return []
+
+    paper.history = slow  # type: ignore[method-assign]
+    await engine.submit(atr_order("e"), policy(20))
+    assert not engine.is_active("e")
+    assert engine.atr.periods(*key) == set()
+    await engine.stop()
+
+
+async def test_limits_of_a_new_bracket(tmp_path: Path) -> None:
+    clock = Clock()
+    paper = paper_venue(clock, tmp_path)
+    engine = Engine(
+        Store(tmp_path / "oms.sqlite"), {"paper": paper}, clock=clock, retry=FAST, max_active=2
+    )
+    await engine.start()
+    await Market(paper, clock).quote(99.5, 100.5)
+    too_long = BracketPolicy(atr_trail=AtrTrail(timeframe="1m", period=501))
+    with pytest.raises(InvalidRequestError, match="at most 500"):
+        await engine.submit(atr_order("a"), too_long)
+    legs = [
+        {"leg_id": f"tp{i}", "target_price": 110.0 + i, "qty_fraction": 0.01, "status": "PENDING"}
+        for i in range(21)
+    ]
+    with pytest.raises(InvalidRequestError, match="at most 20 take-profit"):
+        await engine.submit(bracket_order(take_profit_legs=legs), BracketPolicy())
+
+    await engine.submit(atr_order("a"), BracketPolicy())
+    await engine.submit(atr_order("b"), BracketPolicy())
+    with pytest.raises(InvalidRequestError, match="2 active brackets"):
+        await engine.submit(atr_order("c"), BracketPolicy())
+    await engine.submit(atr_order("c", "other"), BracketPolicy())
+    await engine.request(CancelRequested(ts=clock(), order_id="a"))
+    await settle(engine, paper)
+    await engine.submit(atr_order("d"), BracketPolicy())
+    await engine.stop()
+
+
+class OneAccount(Flaky):
+    """A venue that trades one account, like the adapters of real venues."""
+
+    def holds(self, account_id: str) -> bool:
+        return account_id == "theirs"
+
+
+async def test_positions_come_from_the_venues_that_trade_the_account(tmp_path: Path) -> None:
+    clock = Clock()
+    paper = paper_venue(clock, tmp_path)
+    engine = await running(tmp_path, OneAccount(paper), clock)
+    asked: list[str] = []
+
+    async def positions(account_id: str) -> list[Any]:
+        asked.append(account_id)
+        return []
+
+    engine.venues["paper"].positions = positions  # type: ignore[method-assign]
+    assert await engine.positions("mine") == []
+    assert asked == []
+    await engine.positions("theirs")
+    assert asked == ["theirs"]
+    with pytest.raises(VenueConfigError, match="does not trade account mine"):
+        await engine.preview(
+            "paper", PreviewRequest(account_id="mine", symbol="BTC-USDT", side="BUY", qty=1.0)
+        )
     await engine.stop()

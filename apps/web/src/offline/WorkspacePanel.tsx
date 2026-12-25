@@ -31,6 +31,7 @@ const SYNC_TEXT = {
   connecting: 'connecting to the OMS…',
   synced: 'synced with the OMS',
   offline: 'offline: this browser keeps your changes and merges them on reconnect',
+  full: 'full: the OMS takes no more changes, and this browser keeps them. Delete drawings, layouts or indicators you do not need and reload the page',
 } as const;
 
 const OFFLINE_TEXT: Record<OfflineState, string> = {
@@ -115,7 +116,7 @@ export function WorkspacePanel({ offline, collab, symbol, lastPrice, drawingCoun
           <span data-testid="network-state" data-online={offline.online} className={offline.online ? 'text-up' : 'text-down'}>
             Network: {offline.online ? 'online' : 'offline'}
           </span>
-          <span data-testid="workspace-sync" data-state={offline.sync} data-loaded={offline.loaded}>
+          <span data-testid="workspace-sync" data-state={offline.sync} data-loaded={offline.loaded} className={offline.sync === 'full' ? 'text-down' : ''}>
             Workspace{offline.workspace === null ? '' : ` (${workspaceName(offline.workspace.key)})`}: {offline.loaded ? SYNC_TEXT[offline.sync] : 'opening…'}
           </span>
           <span className="text-ink-muted">

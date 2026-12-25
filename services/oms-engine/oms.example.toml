@@ -11,6 +11,7 @@ token_file = "~/.quantterminal/oms.token"  # mode 600; or token_env = "QT_OMS_TO
 # cors_origins = ["http://localhost:5173"]  # web workstation origins allowed to call the API
 vault = "~/.quantterminal/oms-vault.sqlite"
 vault_key_file = "~/.quantterminal/oms-vault.key"
+max_active_brackets = 200             # active brackets of one account
 
 [venues.paper]
 kind = "paper"
@@ -59,7 +60,7 @@ device_id = "quantterminal-desk-1"
 
 [venues.dydx]
 kind = "remote"                       # the execution daemon (services/oms-engine/daemon)
-url = "ws://127.0.0.1:8765"
+url = "ws://127.0.0.1:8765"           # ws:// only to this machine, otherwise wss://
 token_file = "~/.quantterminal/daemon.token"
 
 [alerts]                              # screener alerts: English screens re-run on the lake
@@ -102,6 +103,7 @@ max_paper_drawdown = 0.25
 dispute_window_days = 30
 max_audit_bars = 100000               # an audit reads the latest bars up to this many
 max_fuel = 200000000000               # sandbox fuel of one audit, run or promotion
+max_listings = 50                     # listings of one creator, delisted ones included
 
 [copy]                                # copy trading of marketplace strategies
 mark_every_s = 1.0                    # how often copies are marked for drawdown breakers

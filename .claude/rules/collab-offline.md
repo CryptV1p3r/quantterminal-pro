@@ -39,3 +39,5 @@ Paths that start with `src/` or `e2e/` are in `apps/web`.
   is `admin`. A reload or a refused token keeps it open for offline work, signing out goes back to the local one.
 * Drawings of a room are other people's: `drawingSync.ts` takes 2,000 at most, the same number as the OMS (`MAX_ROOM_DRAWINGS`),
   and price alerts never follow them.
+* An edit that does not fit a document is dropped and answered with the protocol's "permission denied" message; `onRefused` (`src/collab/refused.ts`)
+  hears it and the panel says that the room or the workspace is full. The connection takes no more edits after that one, a new one does.

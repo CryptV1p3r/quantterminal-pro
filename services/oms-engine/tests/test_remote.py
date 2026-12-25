@@ -285,3 +285,84 @@ async def test_a_wrong_token_never_connects(daemon: Daemon) -> None:
 
 async def _ignore(_venue: str, _event: Event) -> None:
     return None
+
+
+class Wire:
+    """A daemon of a few lines: it answers as told and refuses to stream some markets."""
+
+    def __init__(self, refused: dict[str, int]) -> None:
+        self.refused = refused
+        self.asked: list[str] = []
+        self.connections = 0
+        self._replies: asyncio.Queue[str | None] = asyncio.Queue()
+
+    async def connect(self, _url: str, _token: Secret) -> Wire:
+        self.connections += 1
+        self._replies = asyncio.Queue()
+        return self
+
+    async def send(self, message: str) -> None:
+        request = json.loads(message)
+        reply: dict[str, Any] = {"jsonrpc": "2.0", "id": request["id"], "result": None}
+        if request["method"] == "hello":
+            reply["result"] = {"capabilities": DYDX_CAPABILITIES.model_dump()}
+        elif request["method"] == "subscribe":
+            symbol = request["params"]["symbol"]
+            self.asked.append(symbol)
+            if symbol in self.refused:
+                del reply["result"]
+                reply["error"] = {"code": self.refused[symbol], "message": f"no {symbol}"}
+        self._replies.put_nowait(json.dumps(reply))
+
+    async def recv(self) -> str:
+        reply = await self._replies.get()
+        if reply is None:
+            raise ConnectionError("dropped")
+        return reply
+
+    async def close(self) -> None:
+        self._replies.put_nowait(None)
+
+
+async def test_a_market_the_daemon_refuses_does_not_keep_the_venue_away() -> None:
+    wire = Wire({})
+    venue = RemoteVenue(
+        "ws://127.0.0.1:1",
+        Secret("test-token-0123456789"),
+        connect=wire.connect,
+        backoff_s=(0.01,),
+        resubscribe_s=0.05,
+    )
+    await started(venue)
+    for symbol in ("BTC-USD", "GONE-USD", "LATER-USD", "XRP-USD"):
+        await venue.subscribe(symbol)
+
+    # After a reconnect one market is no longer listed, and another has no answer yet.
+    wire.refused = {"GONE-USD": -32002, "LATER-USD": -32001}
+    wire.asked.clear()
+    await wire.close()
+    async with asyncio.timeout(5):
+        while venue.connections < 2 or "XRP-USD" not in wire.asked:
+            await asyncio.sleep(0.005)
+        assert venue.connected.is_set()
+        # The refused ones are asked for again until the daemon takes them, on the same connection.
+        wire.refused = {"GONE-USD": -32002}
+        while wire.asked.count("GONE-USD") < 4:
+            await asyncio.sleep(0.005)
+    assert wire.connections == 2
+    assert wire.asked.count("BTC-USD") == wire.asked.count("XRP-USD") == 1
+    assert 2 <= wire.asked.count("LATER-USD") < wire.asked.count("GONE-USD")
+    await venue.stop()
+
+
+async def test_one_spelling_of_an_account_counts() -> None:
+    venue = RemoteVenue("ws://127.0.0.1:1", Secret("test-token-0123456789"))
+    owner = "dydx1" + "q" * 38
+    assert venue.holds(f"{owner}/0")
+    assert venue.holds(f"{owner}/128000")
+    for other in (owner, f"{owner}/00", f"{owner}/01", f"{owner}/", f"{owner}/0\n", "main", ""):
+        assert not venue.holds(other)
+        with pytest.raises(VenueConfigError, match="does not trade account"):
+            await venue.positions(other)
+        with pytest.raises(VenueConfigError, match="does not trade account"):
+            await venue.preview(PreviewRequest(other, BTC, "BUY", 1.0))

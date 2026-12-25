@@ -6,9 +6,11 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import dataclasses
 import json
 import logging
 import secrets
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -20,7 +22,7 @@ from fake_hyperliquid import META, SPOT_META, FakeHyperliquid
 from hyperliquid.exchange import Exchange
 from hyperliquid.info import Info
 from hyperliquid.utils import constants
-from requests import ConnectionError
+from requests import ConnectionError, Session
 from websockets.asyncio.server import ServerConnection, serve
 
 from quantterminal_oms.domain import (
@@ -34,7 +36,13 @@ from quantterminal_oms.domain import (
     VenueOrder,
 )
 from quantterminal_oms.keys import DelegatedKey, KeyVault, RedactKeys, Secret, VaultError
-from quantterminal_oms.venues.base import PreviewRequest, VenueConfigError, VenueUnavailableError
+from quantterminal_oms.venues.base import (
+    BookLevel,
+    OrderBook,
+    PreviewRequest,
+    VenueConfigError,
+    VenueUnavailableError,
+)
 from quantterminal_oms.venues.hyperliquid import (
     HyperliquidAgents,
     HyperliquidVenue,
@@ -621,7 +629,7 @@ async def test_a_fill_that_beats_its_order_id_is_kept(vault: KeyVault) -> None:
         events.append(event)
 
     await venue.start(sink)
-    venue._exchange("main")
+    await venue._exchange("main")
     fill = {"tid": 5, "px": "100001", "sz": "0.01", "fee": "0.4", "time": NOW, "crossed": True}
     fills = [{**fill, "oid": fake.next_oid + 1}, {**fill, "oid": 1, "tid": 4}]
     await venue.handle({"channel": "userFills", "data": {"isSnapshot": False, "fills": fills}})
@@ -885,3 +893,77 @@ async def test_agent_routes_never_expose_keys(vault: KeyVault, tmp_path: Path) -
         assert no_master_key.status_code == 422  # no route accepts a private key
         revoked = await http.post(f"/v1/dex/keys/hyperliquid/main/{body['agent_address']}/revoke")
         assert revoked.json()["status"] == "REVOKED"
+
+
+async def test_the_sdk_has_deadlines_and_starts_off_the_event_loop(
+    vault: KeyVault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeHyperliquid()
+    clock = Clock()
+    asked: list[tuple[float | None, bool]] = []
+
+    def post(session: Any, url: str, json: Any = None, timeout: float | None = None) -> Any:
+        asked.append((timeout, threading.current_thread() is threading.main_thread()))
+        return fake.post(url, json=json)
+
+    monkeypatch.setattr(Session, "post", post)
+    agents = HyperliquidAgents(vault, clock=clock)
+    approval = agents.prepare("main", MASTER.address, valid_days=7)
+    await agents.approve(approval.agent_address, browser_sign(approval.typed_data))
+    venue = HyperliquidVenue(vault, clock=clock, websocket=False)
+    await venue.instrument("BTC-USD")
+    [accepted] = await venue.place(order("b1.ENTRY.1", "BUY", "LIMIT", 0.5, price=99_000.0))
+    assert isinstance(accepted, OrderAccepted)
+    assert len(asked) > 5
+    assert {main for _, main in asked} == {False}
+    assert all(timeout is not None and timeout <= 15 for timeout, _ in asked)
+
+
+async def test_a_preview_uses_no_old_book(vault: KeyVault) -> None:
+    fake = FakeHyperliquid()
+    clock = Clock()
+    await approved(vault, fake, clock)
+    info, exchange = wired(fake)
+    venue = HyperliquidVenue(
+        vault, clock=clock, info=info, exchange_factory=exchange, websocket=False
+    )
+    old = OrderBook(bids=(BookLevel(1.0, 1.0),), asks=(BookLevel(3.0, 1.0),))
+    venue._books.put("BTC-USD", old)
+    request = PreviewRequest(account_id="main", symbol="BTC-USD", side="BUY", qty=0.1)
+    assert (await venue.preview(request)).mid_price == 2.0
+    clock.now += 5_000
+    assert (await venue.preview(request)).mid_price == 100_000.0
+
+    # A name that is not listed is looked for once a minute at most.
+    fake.requests.clear()
+    unknown = dataclasses.replace(request, symbol="NOPE-USD")
+    for _ in range(3):
+        with pytest.raises(VenueConfigError, match="does not list NOPE"):
+            await venue.preview(unknown)
+    assert fake.requests == []
+    clock.now += 60_000
+    with pytest.raises(VenueConfigError, match="does not list NOPE"):
+        await venue.instrument("NOPE-USD")
+    assert [r["body"]["type"] for r in fake.requests] == ["meta"]
+
+
+async def test_accounts_are_those_with_an_agent(vault: KeyVault) -> None:
+    fake = FakeHyperliquid()
+    clock = Clock()
+    info, exchange = wired(fake)
+    venue = HyperliquidVenue(
+        vault, clock=clock, info=info, exchange_factory=exchange, websocket=False
+    )
+    assert not venue.holds("main")
+    with pytest.raises(VenueConfigError, match="no approved Hyperliquid agent for account main"):
+        venue.require_account("main")
+    await approved(vault, fake, clock)
+    assert venue.holds("main")
+    venue.require_account("main")
+    assert not venue.holds("other")
+    # Without an agent that may trade, its positions are an error and not an empty list.
+    [agent] = vault.keys("hyperliquid")
+    vault.set_status("hyperliquid", "main", agent.address, "REVOKED")
+    assert venue.holds("main")
+    with pytest.raises(VenueConfigError, match="no approved Hyperliquid agent"):
+        venue.require_account("main")

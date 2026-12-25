@@ -27,16 +27,14 @@ export interface VerifiedSignal {
   reputation_score: number;
 }
 
+/** The ticket of a call. Its account, size and P&L stay with the author. */
 export interface Execution {
   order_id: string;
-  account_id: string;
   venue: string;
   simulated: boolean;
   side: 'BUY' | 'SELL';
-  qty: number;
   entry_type: string;
   state: string;
-  entry_filled: number;
 }
 
 export interface SignalView {
@@ -47,12 +45,14 @@ export interface SignalView {
   screen: Pick<ScreenReport, 'score' | 'verdict' | 'findings'>;
   flagged: boolean;
   ledger: { publish_seq: number; publish_hash: string; resolve_seq?: number; resolve_hash?: string };
-  resolution: { close_reason: string | null; realized_pnl: number; fees: number; reputation_score: number } | null;
+  resolution: { close_reason: string | null; reputation_score: number } | null;
 }
 
 export interface AuthorReputation {
   author_id: string;
   author_name: string;
+  /** Counts the calls on simulated venues; the live ones have a record of their own. */
+  simulated: boolean;
   published: number;
   score: number;
   calls: number;
@@ -136,7 +136,8 @@ export async function publishCall(conn: OmsConnection, orderId: string, text: st
 export const feed = (conn: OmsConnection, filter: { author_id?: string; symbol?: string; before?: number; limit?: number } = {}) =>
   omsRequest<SignalView[]>(conn, 'GET', `/v1/social/signals${query(filter)}`);
 export const signal = (conn: OmsConnection, id: string) => omsRequest<SignalView>(conn, 'GET', `/v1/social/signals/${encodeURIComponent(id)}`);
-export const author = (conn: OmsConnection, id: string) => omsRequest<AuthorReputation>(conn, 'GET', `/v1/social/authors/${encodeURIComponent(id)}`);
+export const author = (conn: OmsConnection, id: string, simulated: boolean) =>
+  omsRequest<AuthorReputation>(conn, 'GET', `/v1/social/authors/${encodeURIComponent(id)}${query({ simulated: String(simulated) })}`);
 export const leaderboard = (conn: OmsConnection, limit = 50) => omsRequest<AuthorReputation[]>(conn, 'GET', `/v1/social/leaderboard${query({ limit })}`);
 export const ledgerKey = (conn: OmsConnection) => omsRequest<AttestationKey>(conn, 'GET', '/v1/social/ledger/key');
 export const serverCheck = (conn: OmsConnection) => omsRequest<ChainReport>(conn, 'GET', '/v1/social/ledger/verify');
@@ -146,6 +147,7 @@ export async function ledgerEntries(conn: OmsConnection): Promise<LedgerEntry[]>
   const out: LedgerEntry[] = [];
   for (;;) {
     const page = await omsRequest<LedgerEntry[]>(conn, 'GET', `/v1/social/ledger${query({ after: out.at(-1)?.seq ?? 0, limit: 1000 })}`);
+    if (page.length === 1000 && (page.at(-1)?.seq ?? 0) <= (out.at(-1)?.seq ?? 0)) throw new Error('the OMS sent the same ledger entries twice');
     out.push(...page);
     if (page.length < 1000) return out;
   }

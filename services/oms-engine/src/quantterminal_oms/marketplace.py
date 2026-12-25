@@ -50,10 +50,10 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import pyarrow as pa
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from quantterminal import sandbox, social
@@ -73,6 +73,8 @@ DAY_MS = 86_400_000
 MIN_TS_MS = -62_135_596_800_000
 MAX_TS_MS = 253_402_300_800_000
 MAX_MODULE_BYTES = 4 << 20
+MAX_MODULE_TEXT = (MAX_MODULE_BYTES + 2) // 3 * 4
+"""The longest base64 of a module."""
 REREAD_MS = 2_000
 """How soon the bars of a listing are read again while they do not reach an order yet; a module
 that takes long waits ten times as long as it ran."""
@@ -219,7 +221,9 @@ class ListingIn(BaseModel):
 
     title: str = Field(min_length=1, max_length=120)
     description: str = Field(default="", max_length=4_000)
-    module: str = Field(min_length=8, description="the WebAssembly module, base64")
+    module: str = Field(
+        min_length=8, max_length=MAX_MODULE_TEXT, description="the WebAssembly module, base64"
+    )
     pricing: Pricing
     audit: AuditData | None = None
     """Bars the audit runs on (the server default when omitted)."""
@@ -279,6 +283,8 @@ class MarketplaceSettings:
     min_paper_days: float = 14.0
     max_paper_drawdown: float = 0.25
     dispute_window_days: float = 30.0
+    max_listings: int = 50
+    """Listings of one creator, those taken down included: their modules stay."""
     max_run_bars: int = 100_000
     max_audit_bars: int = 100_000
     """Audits and promotions read the latest bars up to this many."""
@@ -492,6 +498,12 @@ class Marketplace:
         return self.attestor.attest(payload)
 
     def create(self, who: Principal, body: ListingIn) -> dict[str, Any]:
+        made = self._read("SELECT COUNT(*) FROM mk_listings WHERE creator_id = ?", (who.user_id,))
+        if not who.admin and made[0][0] >= self.settings.max_listings:
+            raise MarketplaceError(
+                f"you have {made[0][0]} listings, and a creator can have"
+                f" {self.settings.max_listings} (those taken down count)"
+            )
         module = self._decode(body.module)
         try:
             info = sandbox.inspect(module)
@@ -622,13 +634,27 @@ class Marketplace:
             "subscribers": subscribers,
         }
 
-    def listings(self, kind: Kind | None = None) -> list[dict[str, Any]]:
+    def listings(
+        self, kind: Kind | None = None, limit: int = 200, offset: int = 0
+    ) -> list[dict[str, Any]]:
+        """The newest first."""
         sql = "SELECT listing_id FROM mk_listings WHERE status = 'listed'"
         params: tuple[Any, ...] = ()
         if kind is not None:
             sql += " AND kind = ?"
             params = (kind,)
-        rows = self._read(sql + " ORDER BY created_at DESC", params)
+        rows = self._read(
+            sql + " ORDER BY created_at DESC, listing_id LIMIT ? OFFSET ?", (*params, limit, offset)
+        )
+        return [self.listing(r[0]) for r in rows]
+
+    def led_by(self, account_id: str, module_hash: str) -> list[dict[str, Any]]:
+        """The strategy listings whose leader trades ``module_hash`` on ``account_id``."""
+        rows = self._read(
+            "SELECT listing_id FROM mk_listings WHERE status = 'listed' AND kind = 'strategy'"
+            " AND module_hash = ? AND leader_account = ? ORDER BY created_at DESC",
+            (module_hash, account_id),
+        )
         return [self.listing(r[0]) for r in rows]
 
     def _creator_or_admin(self, who: Principal, listing_id: str) -> tuple[Any, ...]:
@@ -742,7 +768,10 @@ class Marketplace:
             con.execute(
                 "INSERT INTO mk_entitlements (listing_id, buyer_id, model, active_until, hwm,"
                 " created_at) VALUES (?, ?, ?, ?, 0, ?) ON CONFLICT (listing_id, buyer_id)"
-                " DO UPDATE SET active_until = excluded.active_until, model = excluded.model",
+                " DO UPDATE SET active_until = excluded.active_until, model = excluded.model,"
+                # Access without a gap has one start.
+                " created_at = CASE WHEN active_until <= excluded.created_at"
+                " THEN excluded.created_at ELSE created_at END",
                 (listing_id, who.user_id, pricing.model, until, now),
             )
         return {"listing_id": listing_id, "active_until": until, "charge_id": charge_id}
@@ -947,8 +976,11 @@ class Marketplace:
         with self._transaction() as con:
             if refund:
                 original = con.execute(
-                    "SELECT amount FROM mk_charges WHERE charge_id = ?", (dispute["charge_id"],)
+                    "SELECT amount, kind, ts, detail FROM mk_charges WHERE charge_id = ?",
+                    (dispute["charge_id"],),
                 ).fetchone()
+                if original[1] == "subscription":
+                    self._shorten(con, dispute, int(original[2]), json.loads(original[3]), now)
                 self._charge(
                     con,
                     self._row(dispute["listing_id"]),
@@ -964,6 +996,23 @@ class Marketplace:
                 (status, now, json.dumps(history), dispute["dispute_id"]),
             )
         return self._dispute(dispute["dispute_id"])
+
+    @staticmethod
+    def _shorten(
+        con: sqlite3.Connection,
+        dispute: dict[str, Any],
+        charged_at: int,
+        period: dict[str, Any],
+        now: int,
+    ) -> None:
+        """Takes what is left of a refunded period off the buyer's access. Later periods follow
+        without a gap, so all of them end earlier by that much."""
+        left = int(period["period_end"]) - max(int(period["period_start"]), now)
+        con.execute(
+            "UPDATE mk_entitlements SET active_until = active_until - ? WHERE listing_id = ?"
+            " AND buyer_id = ? AND active_until > ? AND created_at <= ?",
+            (max(left, 0), dispute["listing_id"], dispute["buyer_id"], now, charged_at),
+        )
 
     def respond(self, who: Principal, dispute_id: str, body: RespondIn) -> dict[str, Any]:
         dispute = self._dispute(dispute_id)
@@ -1153,15 +1202,25 @@ class Marketplace:
         return self.listing(listing_id)
 
     def suspend(self, who: Principal, listing_id: str, note: str) -> dict[str, Any]:
-        """Takes a listing out of live trading (and closes its graduation lock)."""
+        """Takes a listing out of live trading and closes the graduation lock of its module; a
+        creator leaves the lock open while another creator's listing of the module is live."""
         row = self._creator_or_admin(who, listing_id)
         now = self.engine.clock()
         with self._transaction() as con:
             self._stage(con, listing_id, "suspended", now, note or "suspended", {"by": who.user_id})
         graduation = self.engine.graduation
-        if graduation is not None:
+        if graduation is not None and (who.admin or not self._live_elsewhere(row)):
             graduation.revoke(row[5], now, by=who.user_id, name=json.loads(row[6])["name"])
         return self.listing(listing_id)
+
+    def _live_elsewhere(self, row: tuple[Any, ...]) -> bool:
+        """Whether another creator's listing of the same module trades live."""
+        others = self._read(
+            "SELECT listing_id FROM mk_listings WHERE module_hash = ? AND creator_id != ?"
+            " AND status = 'listed'",
+            (row[5], row[1]),
+        )
+        return any(self.stage(listing_id) == "live" for (listing_id,) in others)
 
     # -- routes ------------------------------------------------------------------------------------
 
@@ -1192,8 +1251,12 @@ class Marketplace:
             return made
 
         @router.get("/v1/marketplace/listings")
-        async def listings(kind: Kind | None = None) -> list[dict[str, Any]]:
-            return market.listings(kind)
+        async def listings(
+            kind: Kind | None = None,
+            limit: Annotated[int, Query(ge=1, le=500)] = 200,
+            offset: Annotated[int, Query(ge=0)] = 0,
+        ) -> list[dict[str, Any]]:
+            return market.listings(kind, limit, offset)
 
         @router.get("/v1/marketplace/listings/{listing_id}")
         async def listing(listing_id: str) -> dict[str, Any]:

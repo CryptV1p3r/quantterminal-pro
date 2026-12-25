@@ -3,6 +3,11 @@
 [tool.uv.workspace]
 members = ["packages/sdk-python", "crates/quant-py", "services/oms-engine"]
 
+[tool.uv]
+# ccxt reads JSON with orjson where it is installed and with the standard library otherwise. No
+# version of orjson is free of the open memory advisories (up to 3.13.0), so ccxt goes without it.
+exclude-dependencies = ["orjson"]
+
 [dependency-groups]
 dev = [
     "pytest>=8.3",

@@ -40,6 +40,7 @@ from ..domain import (
     VenueOrder,
 )
 from .base import (
+    BookCache,
     BookLevel,
     EarlyFills,
     ExecutionPreview,
@@ -109,16 +110,19 @@ class CcxtVenue(Venue):
         self._linked: dict[str, str] = {}  # order a triggered stop placed -> OMS client id
         self._early: EarlyFills[dict[str, Any]] = EarlyFills()  # by exchange order id
         self._amending: set[str] = set()
-        self._books: dict[str, OrderBook] = {}
+        self._books = BookCache(clock)
         self._symbols: set[str] = set()
         self._loaded = False
 
     # -- symbols ----------------------------------------------------------------------------------
 
+    def holds(self, account_id: str) -> bool:
+        return account_id == self.account_id
+
     def market_symbol(self, symbol: str) -> str:
         """``BTC-USDT`` is ``BTC/USDT`` on spot and ``BTC/USDT:USDT`` on linear swaps."""
         base, sep, quote = symbol.partition("-")
-        if not sep or not base or not quote:
+        if not sep or not base or not quote or set(symbol) & set("/:"):
             raise VenueConfigError(f"{symbol}: expected BASE-QUOTE")
         return f"{base}/{quote}:{quote}" if self.market_type == "swap" else f"{base}/{quote}"
 
@@ -131,9 +135,14 @@ class CcxtVenue(Venue):
             await self._call(self.exchange.load_markets)
             self._loaded = True
         try:
-            return dict(self.exchange.market(self.market_symbol(symbol)))
+            market = dict(self.exchange.market(self.market_symbol(symbol)))
         except ccxt.BadSymbol:
             raise VenueConfigError(f"{self.name} does not list {symbol}") from None
+        linear = self.market_type != "swap" or market.get("linear") is not False
+        if market.get("type") != self.market_type or not linear:
+            kind = "linear swap" if self.market_type == "swap" else self.market_type
+            raise VenueConfigError(f"{symbol} is not a {kind} market of {self.name}")
+        return market
 
     async def instrument(self, symbol: str) -> InstrumentSpec:
         market = await self._market(symbol)
@@ -249,7 +258,7 @@ class CcxtVenue(Venue):
 
         async def step() -> None:
             data = await self.exchange.watch_order_book(market)
-            self._books[symbol] = _book(data, self._contract_size(market))
+            self._books.put(symbol, _book(data, self._contract_size(market)))
 
         await self._forever(f"{symbol} book", step)
 
@@ -396,8 +405,7 @@ class CcxtVenue(Venue):
         return tuple(e for e in events if e is not None)
 
     def _account(self, order: VenueOrder) -> None:
-        if order.account_id != self.account_id:
-            raise VenueConfigError(f"{self.name} trades account {self.account_id} only")
+        self.require_account(order.account_id)
 
     def _venue_id(self, order: VenueOrder) -> str:
         venue_id = self._ids.get(order.client_id) or order.venue_order_id
@@ -408,7 +416,10 @@ class CcxtVenue(Venue):
     # -- requests ---------------------------------------------------------------------------------
 
     async def place(self, order: VenueOrder) -> list[Event]:
-        self._account(order)
+        try:
+            self._account(order)
+        except VenueConfigError as error:
+            return [OrderRejected(ts=self.clock(), client_id=order.client_id, reason=str(error))]
         await self._market(order.symbol)
         self._remember(order)
         kind, side, price, params = self._request(order)
@@ -586,7 +597,8 @@ class CcxtVenue(Venue):
             qty = float((balance.get(base) or {}).get("total") or 0.0)
             if not qty:
                 continue
-            mark = self._books[symbol].mid if symbol in self._books else 0.0
+            book = self._books.latest(symbol)
+            mark = book.mid if book is not None else 0.0
             out.append(
                 PortfolioPosition(
                     position_id=f"{account_id}:{self.name}:{symbol}",
@@ -607,8 +619,9 @@ class CcxtVenue(Venue):
         return out
 
     async def preview(self, request: PreviewRequest) -> ExecutionPreview:
+        self.require_account(request.account_id)
         market = await self._market(request.symbol)
-        book = self._books.get(request.symbol)
+        book = self._books.fresh(request.symbol)
         if book is None:
             name = self.market_symbol(request.symbol)
             data = await self._call(self.exchange.fetch_order_book, name, 50)

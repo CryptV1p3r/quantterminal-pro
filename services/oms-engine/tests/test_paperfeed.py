@@ -205,6 +205,10 @@ class Exchanges:
             if pair != "BTCUSDT":
                 raise lv.LiveHttpError(url, 400, None)
             return BTC_RULES
+        if "ticker/price" in url:
+            return [{"symbol": "BTCUSDT", "price": "1.0"}, {"symbol": "OLDUSDT", "price": "0"}]
+        if body is not None and b"perpDexs" in body:
+            return [None, {"name": "xyz", "fullName": "XYZ"}]
         return HL_META
 
 
@@ -356,7 +360,7 @@ async def test_a_hyperliquid_perp_fills_and_old_trades_are_not_replayed(
         stop_loss_leg={"stop_price": 6850.0, "trigger_type": "MARKET", "status": "PENDING"},
     )
     await engine.submit(order, BracketPolicy())
-    assert '"dex": "xyz"' in exchanges.fetched[0]
+    assert '"dex": "xyz"' in exchanges.fetched[1]
     await until(lambda: len(exchanges.sent) == 2)
     assert exchanges.paths == ["/hl"]
     assert [m["subscription"]["type"] for m in exchanges.sent] == ["trades", "l2Book"]
@@ -397,6 +401,82 @@ async def test_no_price_and_no_market(
         await engine.submit(bracket_order(order_id="b2", symbol="ABC-USDT"), BracketPolicy())
     with pytest.raises(VenueConfigError, match="has no live market"):
         await engine.submit(bracket_order(order_id="b3", symbol="abc"), BracketPolicy())
+
+
+async def test_names_that_no_exchange_lists_ask_the_exchange_nothing(
+    desk: tuple[Engine, PaperVenue, PaperFeed],
+    exchanges: Exchanges,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, _, feed = desk
+    unlisted = ["ABC1-USDT", "ABC2-USDT", "abc:X1-PERP", "abc:X2-PERP", "NO1-PERP", "xyz:NO-PERP"]
+    answers = await asyncio.gather(
+        *(feed.instrument(symbol) for symbol in unlisted * 5), return_exceptions=True
+    )
+    assert all("does not list" in str(a) or "does not trade" in str(a) for a in answers)
+    # The lists of both exchanges, and the rules of the two perp dexes that exist.
+    assert len(exchanges.fetched) == 4
+    for _ in range(3):
+        with pytest.raises(VenueConfigError, match="binance does not list OLDUSDT"):
+            await feed.instrument("OLD-USDT")
+    assert len(exchanges.fetched) == 5
+    assert (await feed.instrument("BTC-USDT")).tick_size == 0.01
+    assert (await feed.instrument("xyz:SP500-PERP")).tick_size == 0.1
+
+    # An exchange that does not answer is not asked again at once either.
+    asked: list[str] = []
+
+    def down(url: str, body: bytes | None) -> Any:
+        asked.append(url)
+        raise OSError("no route")
+
+    monkeypatch.setattr(feed, "_fetch", down)
+    monkeypatch.setattr(paperfeed, "LISTED_S", 0.0)
+    feed._answers.clear()
+    for _ in range(3):
+        with pytest.raises(VenueConfigError, match="no route"):
+            await feed.instrument("ETH-USDT")
+    assert len(asked) == 1
+
+
+async def test_many_markets_are_split_over_connections(
+    desk: tuple[Engine, PaperVenue, PaperFeed],
+    exchanges: Exchanges,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine, paper, feed = desk
+    monkeypatch.setattr(paperfeed, "MAX_MARKETS", 2)
+    for name in ("A1", "A2", "A3"):
+        feed.watch("paper", f"{name}-USDT")
+    await until(lambda: len(exchanges.sockets) == 2)
+    status = feed.status()["feeds"]
+    assert status["binance"]["markets"] == ["A1USDT", "A2USDT"]
+    assert status["binance 2"]["markets"] == ["A3USDT"]
+    assert set(status) == {"binance", "binance 2", "hyperliquid"}
+    # One connection that ends leaves the books of the other current.
+    for i, path in enumerate(exchanges.paths):
+        for name in ("A1", "A2", "A3"):
+            if f"{name.lower()}usdt@" in path:
+                monkeypatch.setattr(
+                    exchanges, "sockets", [*exchanges.sockets, exchanges.sockets[i]]
+                )
+                await exchanges.binance_book(f"{name}USDT", 9.0, 10.0)
+    await until(lambda: len(paper._books) == 3)
+    second = next(i for i, p in enumerate(exchanges.paths) if "a3usdt" in p)
+    await exchanges.sockets[second].close()
+    await until(lambda: set(paper._books) == {"A1-USDT", "A2-USDT"})
+
+    # A perp with an order comes before one that somebody only looked at.
+    for name in ("P1", "P2", "P3"):
+        feed.watch("paper", f"{name}-PERP")
+    assert len(feed.status()["feeds"]["hyperliquid"]["markets"]) == 2
+    monkeypatch.setattr(
+        paper, "_instruments", {"P9-PERP": _eth().model_copy(update={"symbol": "P9-PERP"})}
+    )
+    await engine.submit(bracket_order(symbol="P9-PERP"), BracketPolicy())
+    markets = feed.status()["feeds"]["hyperliquid"]["markets"]
+    assert len(markets) == 2
+    assert "P9" in markets
 
 
 async def test_an_order_beyond_any_value_leaves_the_prices_running(

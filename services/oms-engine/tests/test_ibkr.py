@@ -397,3 +397,25 @@ async def test_bracket_runs_end_to_end_on_ibkr(tmp_path: Path) -> None:
     assert all(t.isDone() for t in fake.orders.values())
     assert b.progress.fees == pytest.approx(4 * COMMISSION_PER_UNIT)
     await engine.stop()
+
+
+async def test_only_the_configured_account_reaches_tws() -> None:
+    fake = FakeIB()
+    venue, _ = await started(fake)
+    assert (venue.holds(ACCOUNT), venue.holds("U999")) == (True, False)
+    calls: list[str] = []
+    for name in (
+        "placeOrder",
+        "reqAllOpenOrdersAsync",
+        "reqCompletedOrdersAsync",
+        "whatIfOrderAsync",
+    ):
+        setattr(fake, name, lambda *_, name=name: calls.append(name))
+    [refused] = await venue.place(order(account_id="U999"))
+    assert isinstance(refused, OrderRejected)
+    assert ACCOUNT not in refused.reason
+    assert await venue.lookup(order(account_id="U999")) is None
+    with pytest.raises(VenueConfigError, match="does not trade account U999"):
+        await venue.preview(PreviewRequest(account_id="U999", symbol=ES, side="BUY", qty=1.0))
+    assert calls == []
+    await venue.stop()

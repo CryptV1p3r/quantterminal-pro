@@ -58,7 +58,9 @@ from quantterminal import social
 from .attest import Attestor, canonical, sha256_hex
 from .auth import Caller
 from .identity import ADMIN_ID, Identity, Principal, UnknownUserError
+from .limits import Rate
 from .marketplace import Marketplace
+from .workers import BusyError, Workers
 
 Provider = Literal["hyperliquid", "binance", "ibkr"]
 HyperliquidWindow = Literal[
@@ -82,6 +84,17 @@ _USD_STABLES = frozenset({"USDT", "USDC", "FDUSD", "BUSD", "USD"})
 _FLEX_RETRY = frozenset(
     {"1001", "1004", "1005", "1006", "1007", "1008", "1009", "1018", "1019", "1021"}
 )
+
+HOUR_MS = 3_600_000
+MAX_PER_HOUR = 6
+"""Verifications of one user in an hour, failed ones included: each asks the venue."""
+MAX_PROVIDER_PER_HOUR = 60
+"""Verifications of all users with one venue in an hour: the venue counts by this server's
+address, which its live orders use too."""
+MAX_RECORDS = 200
+"""Records of one user: they are kept for ever."""
+MAX_CHALLENGES = 5
+"""Open challenges of one user."""
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS tr_challenges (
@@ -348,6 +361,10 @@ class TrackRecords:
         self.clock = clock
         self._sleep = sleep
         self._lock = threading.RLock()
+        self._workers = Workers()
+        self._verifying: set[str] = set()
+        self._by_user = Rate(MAX_PER_HOUR, HOUR_MS)
+        self._by_provider = Rate(MAX_PROVIDER_PER_HOUR, HOUR_MS)
         self._con = sqlite3.connect(str(path), isolation_level=None, check_same_thread=False)
         self._con.execute("PRAGMA busy_timeout=5000")
         with self._transaction() as con:
@@ -363,7 +380,7 @@ class TrackRecords:
         return None
 
     async def stop(self) -> None:
-        return None
+        self._workers.close()
 
     @contextmanager
     def _transaction(self) -> Iterator[sqlite3.Connection]:
@@ -387,6 +404,30 @@ class TrackRecords:
             headers={"User-Agent": self.settings.user_agent},
             follow_redirects=False,
         )
+
+    @contextmanager
+    def _turn(self, who: Principal, provider: Provider) -> Iterator[None]:
+        """The user's place for one verification: one at a time, a few an hour (counted when
+        it starts, whatever its outcome). The administrator is not counted."""
+        if who.admin:
+            yield
+            return
+        user = who.user_id
+        if user in self._verifying:
+            raise BusyError("one verification at a time: yours is running")
+        [(kept,)] = self._read("SELECT count(*) FROM tr_records WHERE user_id = ?", (user,))
+        if kept >= MAX_RECORDS:
+            raise TrackRecordError(f"a user keeps at most {MAX_RECORDS} track records")
+        now = self.clock()
+        if self._by_user.full(user, now) or self._by_provider.full(provider, now):
+            raise BusyError("too many verifications in the last hour; try again later")
+        self._by_user.add(user, now)
+        self._by_provider.add(provider, now)
+        self._verifying.add(user)
+        try:
+            yield
+        finally:
+            self._verifying.discard(user)
 
     @staticmethod
     async def _call(provider: str, request: Awaitable[httpx.Response]) -> httpx.Response:
@@ -474,6 +515,9 @@ class TrackRecords:
             )
         return self.record(record_id)
 
+    async def _recorded(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        return await self._workers.run(None, lambda: self._record(*args, **kwargs))
+
     def record(self, record_id: str, *, series: bool = True) -> dict[str, Any]:
         rows = self._read(
             "SELECT record_id, user_id, provider, account, created_at, envelope, series"
@@ -529,6 +573,16 @@ class TrackRecords:
         )
         with self._transaction() as con:
             con.execute(
+                "DELETE FROM tr_challenges WHERE used = 1 OR expires_at <= ?", (self.clock(),)
+            )
+            (pending,) = con.execute(
+                "SELECT count(*) FROM tr_challenges WHERE user_id = ?", (who.user_id,)
+            ).fetchone()
+            if pending >= MAX_CHALLENGES:
+                raise TrackRecordError(
+                    f"{pending} challenges are open: sign one of them or wait until they expire"
+                )
+            con.execute(
                 "INSERT INTO tr_challenges (challenge_id, user_id, address, message, expires_at)"
                 " VALUES (?, ?, ?, ?, ?)",
                 (challenge_id, who.user_id, address, message, expires_at),
@@ -564,8 +618,7 @@ class TrackRecords:
         if r.status_code != 200:
             raise TrackRecordError(f"Hyperliquid answered HTTP {r.status_code}")
         points = hyperliquid_points(r.json(), body.window)
-        return await asyncio.to_thread(
-            self._record,
+        return await self._recorded(
             who,
             "hyperliquid",
             address,
@@ -624,8 +677,7 @@ class TrackRecords:
             )
         points, currency = binance_points(snapshot, body.snapshot)
         fingerprint = hashlib.sha256(body.api_key.get_secret_value().encode()).hexdigest()[:16]
-        return await asyncio.to_thread(
-            self._record,
+        return await self._recorded(
             who,
             "binance",
             f"key:{fingerprint}",
@@ -675,8 +727,7 @@ class TrackRecords:
             if statement is None:
                 raise TrackRecordError("IBKR did not finish the statement in time; try again")
         points, account, currency = flex_points(statement)
-        return await asyncio.to_thread(
-            self._record,
+        return await self._recorded(
             who,
             "ibkr",
             mask(account),
@@ -716,30 +767,39 @@ class TrackRecords:
     def routes(self, router: APIRouter) -> None:
         records = self
 
-        async def guard(call: Awaitable[dict[str, Any]]) -> dict[str, Any]:
+        async def verify[T](
+            who: Principal,
+            provider: Provider,
+            call: Callable[[Principal, T], Awaitable[dict[str, Any]]],
+            body: T,
+        ) -> dict[str, Any]:
             try:
-                return await call
+                with records._turn(who, provider):
+                    return await call(who, body)
             except TrackRecordError as e:
                 raise HTTPException(422, str(e)) from None
 
         @router.post("/v1/track-records/hyperliquid/challenge", status_code=201)
         async def challenge(body: ChallengeIn, who: Caller) -> dict[str, Any]:
             """A one-time message for the account's wallet to sign (``personal_sign``)."""
-            return records.challenge(who, body)
+            try:
+                return records.challenge(who, body)
+            except TrackRecordError as e:
+                raise HTTPException(422, str(e)) from None
 
         @router.post("/v1/track-records/hyperliquid", status_code=201)
         async def hyperliquid(body: HyperliquidIn, who: Caller) -> dict[str, Any]:
-            return await guard(records.hyperliquid(who, body))
+            return await verify(who, "hyperliquid", records.hyperliquid, body)
 
         @router.post("/v1/track-records/binance", status_code=201)
         async def binance(body: BinanceIn, who: Caller) -> dict[str, Any]:
             """Verifies with a read-only key; the key is used once and never stored."""
-            return await guard(records.binance(who, body))
+            return await verify(who, "binance", records.binance, body)
 
         @router.post("/v1/track-records/ibkr", status_code=201)
         async def ibkr(body: IbkrIn, who: Caller) -> dict[str, Any]:
             """Verifies with a Flex token; the token is used once and never stored."""
-            return await guard(records.ibkr(who, body))
+            return await verify(who, "ibkr", records.ibkr, body)
 
         @router.get("/v1/track-records")
         async def listing(who: Caller, user_id: str | None = None) -> list[dict[str, Any]]:

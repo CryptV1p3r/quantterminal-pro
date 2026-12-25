@@ -3,7 +3,7 @@ name = "quantterminal-desktop"
 version = "0.1.0"
 description = "QuantTerminal Pro desktop shell (Tauri v2) over the offline web workstation"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 publish = false
 
 # Its own workspace: Tauri needs the system WebView libraries, which the core crates do not.

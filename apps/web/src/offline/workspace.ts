@@ -23,6 +23,7 @@ import { IndexeddbPersistence } from 'y-indexeddb';
 import { WebsocketProvider } from 'y-websocket';
 import * as Y from 'yjs';
 
+import { onRefused } from '../collab/refused.ts';
 import { omsSocketBase, socketProtocols } from '../oms/socket.ts';
 import type { OmsConnection } from '../screener/omsAlerts.ts';
 import { databaseOf, legacyDatabase, legacyDone } from './workspaceKey.ts';
@@ -54,7 +55,8 @@ export interface QueuedOrder {
   result: OrderResult | null;
 }
 
-export type SyncState = 'local' | 'connecting' | 'synced' | 'offline';
+/** `full`: the server no longer takes changes of this workspace. */
+export type SyncState = 'local' | 'connecting' | 'synced' | 'offline' | 'full';
 
 const finite = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
 
@@ -159,6 +161,7 @@ export class OfflineWorkspace {
       else if (status === 'disconnected') this.setState('offline');
     });
     socket.on('sync', (synced) => this.setState(synced ? 'synced' : 'connecting'));
+    onRefused(socket, () => this.setState('full'));
     const goOffline = () => {
       socket.disconnect();
       this.setState('offline');

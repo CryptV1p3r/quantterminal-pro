@@ -73,4 +73,16 @@ describe('attestation checks', () => {
     const relinked = [entries[0], { ...entries[1], prev_hash: '1'.repeat(64) }] as LedgerEntry[];
     expect(await verifyLedger(relinked, s.trusted)).toMatchObject({ ok: false, failedSeq: 2, problem: 'broken link' });
   });
+
+  it('holds a ledger against the entry this browser checked last', async () => {
+    const s = await signer();
+    const entries = await chain(s, ['{"a":1}', '{"b":2}', '{"c":3}', '{"d":4}']);
+    const known = { seq: 3, hash: entries[2]?.hash ?? '' };
+    expect(await verifyLedger(entries, s.trusted, known)).toMatchObject({ ok: true, entries: 4 });
+    // Every link of a shortened ledger still checks out, and so does one written anew.
+    expect(await verifyLedger(entries.slice(0, 2), s.trusted, known)).toMatchObject({ ok: false, failedSeq: 3, problem: 'missing, although this browser checked it before' });
+    expect(await verifyLedger([], s.trusted, known)).toMatchObject({ ok: false, failedSeq: 3 });
+    const anew = await chain(s, ['{"a":1}', '{"b":2}', '{"c":9}', '{"d":4}']);
+    expect(await verifyLedger(anew, s.trusted, known)).toMatchObject({ ok: false, failedSeq: 3, problem: 'not the entry this browser checked before' });
+  });
 });
