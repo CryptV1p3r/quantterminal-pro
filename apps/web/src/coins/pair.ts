@@ -4,11 +4,14 @@ import sheet from './sheet.json' with { type: 'json' };
 
 const COINS = sheet.coins.split(' ');
 const FIAT = sheet.fiat.split(' ');
+/** The country of each flag: those of the currencies in their order, then a few without a currency of their own. */
+const FLAGS = sheet.flags.split(' ');
 const COIN_AT = new Map(COINS.map((ticker, i) => [ticker, i]));
 const FIAT_AT = new Map(FIAT.map((ticker, i) => [ticker, COINS.length + i]));
+const FLAG_AT = new Map(FLAGS.map((country, i) => [country, COINS.length + i]));
 
 export const SHEET_COLUMNS = sheet.columns;
-export const SHEET_ROWS = Math.ceil((COINS.length + FIAT.length) / sheet.columns);
+export const SHEET_ROWS = Math.ceil((COINS.length + FLAGS.length) / sheet.columns);
 
 /** Assets pairs are quoted in, the longest first so `FDUSD` is not read as `USD`. */
 const QUOTES = ['FDUSD', 'RLUSD', 'USDT', 'USDC', 'TUSD', 'BUSD', 'XUSD', 'USD1', 'USDE', 'USDH', 'USDP', 'EURI', 'DAI', 'BTC', 'ETH', 'BNB', 'SOL', 'TRX', 'XRP', 'DOGE', ...FIAT].sort((a, b) => b.length - a.length);
@@ -41,6 +44,9 @@ export function splitPair(symbol: string): { base: string; quote: string | null 
 function coinAt(ticker: string): number | null {
   return COIN_AT.get(ticker) ?? COIN_AT.get(ticker.replace(/^(k|1000000|1000|1M)(?=[A-Z])/, '')) ?? null;
 }
+
+/** Place of a country's flag on the sheet (`US`, `EU`, `UK` or `GB`); `null` for one that is not on it. */
+export const flagIcon = (country: string): number | null => FLAG_AT.get(country === 'UK' ? 'GB' : country) ?? null;
 
 const cache = new Map<string, PairIcon>();
 

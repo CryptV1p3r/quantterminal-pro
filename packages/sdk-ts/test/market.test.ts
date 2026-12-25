@@ -79,6 +79,9 @@ ism,${Date.UTC(2026, 11, 1, 15)},US,ISM manufacturing,2,48.2,48.5,48.7,index,man
     const filtered = await store.macroEvents({ from: Date.UTC(2026, 11, 1), minImportance: 3, countries: ['US'] });
     expect(filtered.map((e) => e.event_id)).toEqual(['nfp']);
     expect(await store.macroCountries()).toEqual(['EU', 'US']);
+    await store.removeMacroEvents(['ism', 'ecb', "it's not there"]);
+    await store.removeMacroEvents([]);
+    expect((await store.macroEvents()).map((e) => e.event_id)).toEqual(['cpi', 'nfp']);
   });
 
   it('reads Parquet written by another tool, with zoned timestamps and dates', async () => {

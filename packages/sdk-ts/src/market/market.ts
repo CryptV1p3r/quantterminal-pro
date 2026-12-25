@@ -388,6 +388,12 @@ export class MarketStore {
     return this.read('macro_events', where, params, 'ORDER BY ts, event_id');
   }
 
+  /** Takes events out of the calendar: a release that was moved or cancelled. */
+  async removeMacroEvents(ids: readonly string[]): Promise<void> {
+    if (ids.length === 0) return;
+    await this.engine.query(`DELETE FROM macro_events WHERE event_id IN (${ids.map(() => '?').join(', ')})`, [...ids]);
+  }
+
   /** Countries in the calendar. */
   async macroCountries(): Promise<string[]> {
     const rows = await this.engine.query('SELECT DISTINCT country FROM macro_events ORDER BY country');

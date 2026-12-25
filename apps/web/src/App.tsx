@@ -5,7 +5,6 @@ import {
   MarketStore,
   type DataLake,
   type ExportFormat,
-  type MacroEvent,
   type NormalizedBar,
 } from '@quantterminal/sdk';
 import { liveIntervals, supportsInterval, type LiveMarketInfo, type LiveVenue, type LiveWant } from '@quantterminal/sdk/live';
@@ -21,6 +20,8 @@ import { loadFillSound } from './alerts/fillSound.ts';
 import { notices } from './alerts/notices.ts';
 import { formatFor, usePriceAlerts } from './alerts/usePriceAlerts.ts';
 import { drawnLines } from './alerts/values.ts';
+import { CalendarPanel } from './calendar/CalendarPanel.tsx';
+import { useCalendar } from './calendar/useCalendar.ts';
 import { ChartPane, type ChartAlert, type ChartMarker, type ChartPriceLine, type CompareSeries, type NewDrawing, type RangeRequest } from './chart/ChartPane.tsx';
 import type { LegendStatus } from './chart/ChartLegend.tsx';
 import { ChartMenu } from './chart/ChartMenu.tsx';
@@ -35,8 +36,6 @@ import { DRAWING_KINDS, DRAWING_LABELS, TOOL_LABELS, type ChartTool, type Drawin
 import { HeatmapPage } from './heatmap/HeatmapPage.tsx';
 import { NO_PANE_INDICATORS, computePaneIndicators } from './indicators/compute.ts';
 import { VISIBLE_PROFILE } from './indicators/visibleProfile.ts';
-import { eventMarkers } from './market/calendar.ts';
-import { CalendarPanel } from './market/CalendarPanel.tsx';
 import { FundamentalsPanel } from './market/FundamentalsPanel.tsx';
 import { SeasonalsPanel } from './market/SeasonalsPanel.tsx';
 import { OrderBook } from './orderflow/OrderBook.tsx';
@@ -323,8 +322,6 @@ export function App() {
   const [activity, setActivity] = useState<string | null>(null);
   const [market, setMarket] = useState<MarketStore | null>(null);
   const [marketVersion, setMarketVersion] = useState(0);
-  const [calendarShown, setCalendarShown] = useState(false);
-  const [calendarEvents, setCalendarEvents] = useState<MacroEvent[]>([]);
   const [sessionSetup, setSessionSetup] = useState<SessionSetup>(loadSessionSetup);
   const [firedAlerts, setFiredAlerts] = useState<FiredAlert[]>([]);
   const [messages, setMessages] = useState<readonly Toast[]>([]);
@@ -427,7 +424,7 @@ export function App() {
   const onLakeWritten = useCallback(() => {
     if (openedLake !== null && lakePersistent) void openedLake.checkpoint();
   }, [openedLake, lakePersistent]);
-  const calendarMarkers = useMemo(() => (calendarShown ? eventMarkers(calendarEvents) : NO_MARKERS), [calendarShown, calendarEvents]);
+  const calendar = useCalendar(market, marketVersion, onMarketWritten);
 
   useEffect(() => {
     hub.settings = { crosshair: workspace.sync.crosshair, dateRange: workspace.sync.dateRange };
@@ -1437,16 +1434,9 @@ export function App() {
         );
       case 'calendar':
         return (
-          <Scroll>
-            <CalendarPanel
-              store={market}
-              showOnCharts={calendarShown}
-              onShowOnCharts={setCalendarShown}
-              onEvents={setCalendarEvents}
-              version={marketVersion}
-              onWritten={onMarketWritten}
-            />
-          </Scroll>
+          <Fill>
+            <CalendarPanel calendar={calendar} store={market} timeZone={timeZone} onTimeZone={setTimeZone} hours12={workspace.settings.hours12} onWritten={onMarketWritten} />
+          </Fill>
         );
       case 'sessions':
         return (
@@ -1616,7 +1606,7 @@ export function App() {
               onHover={(index) => isActive && hover.set(index)}
               markers={mergeMarkers(
                 replaying === null ? (testerMarkers.paneId === pane.id && testerMarkers.key === series.key ? testerMarkers.markers : NO_MARKERS) : replaying.markers,
-                calendarMarkers,
+                calendar.markers,
                 sessions.markers,
                 replaying === null ? (fillArrows[i] ?? NO_MARKERS) : NO_MARKERS,
               )}

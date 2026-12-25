@@ -24,6 +24,8 @@ interface Lock {
   coins: Record<string, string>;
   /** Currency → country of its flag. */
   fiat: Record<string, string>;
+  /** Countries without a currency of their own, whose flags the economic calendar shows. */
+  countries: string[];
 }
 
 const ROOT = resolve(import.meta.dirname, '..');
@@ -69,7 +71,8 @@ try {
 
   const coins = Object.keys(lock.coins).sort();
   const fiat = Object.keys(lock.fiat).sort();
-  const icons = [...coins.map((t) => [t, lock.coins[t] ?? ''] as const), ...fiat.map((t) => [t, `flag:${lock.fiat[t] ?? ''}`] as const)].map(([label, source]) => ({
+  const flags = [...fiat.map((t) => lock.fiat[t] ?? ''), ...lock.countries];
+  const icons = [...coins.map((t) => [t, lock.coins[t] ?? ''] as const), ...flags.map((c) => [c.toUpperCase(), `flag:${c}`] as const)].map(([label, source]) => ({
     label,
     source,
     url: `data:image/svg+xml;base64,${Buffer.from(svgOf(source)).toString('base64')}`,
@@ -155,8 +158,8 @@ try {
 
   const out = join(ROOT, 'src/coins');
   writeFileSync(join(out, 'coins.webp'), sheet);
-  writeFileSync(join(out, 'sheet.json'), `${JSON.stringify({ columns: COLUMNS, coins: coins.join(' '), fiat: fiat.join(' ') }, null, 2)}\n`);
-  console.log(`${coins.length} coins and ${fiat.length} flags, ${(sheet.length / 1024).toFixed(0)} KB`);
+  writeFileSync(join(out, 'sheet.json'), `${JSON.stringify({ columns: COLUMNS, coins: coins.join(' '), fiat: fiat.join(' '), flags: flags.join(' ').toUpperCase() }, null, 2)}\n`);
+  console.log(`${coins.length} coins and ${flags.length} flags, ${(sheet.length / 1024).toFixed(0)} KB`);
 } finally {
   rmSync(temp, { recursive: true, force: true });
 }
