@@ -31,6 +31,7 @@ from test_graduation import (
 )
 
 from quantterminal import quant, sandbox
+from quantterminal_oms import copytrade
 from quantterminal_oms.api import create_app
 from quantterminal_oms.attest import Attestor, verify_envelope
 from quantterminal_oms.copytrade import (
@@ -45,6 +46,7 @@ from quantterminal_oms.graduation import GraduationLock, GraduationSettings, per
 from quantterminal_oms.identity import Identity
 from quantterminal_oms.machine import ManagedBracket
 from quantterminal_oms.marketplace import Marketplace, MarketplaceSettings
+from quantterminal_oms.signals import Verdict
 from quantterminal_oms.store import Store
 from quantterminal_oms.venues.paper import PaperConfig, PaperVenue
 
@@ -55,16 +57,31 @@ EMA = (ROOT / "fixtures/marketplace/qt_ema_cross.wasm").read_bytes()
 ZSCORE = (ROOT / "fixtures/marketplace/qt_zscore.wasm").read_bytes()
 ADMIN = {"Authorization": f"Bearer {TOKEN}"}
 DAY_MS = 86_400_000
-AUDIT = {"symbol": "SYN-USD", "venue": "synthetic", "timeframe": "1d"}
+HOUR = 3_600_000
+AUDIT = {"symbol": "BTCUSDT", "venue": "synthetic", "timeframe": "1d"}
+"""The market of the brackets, under the name that Binance gives it."""
 
 
 def b64(data: bytes) -> str:
     return base64.b64encode(data).decode()
 
 
+def dated(bars: pa.Table) -> pa.Table:
+    """The bars, moved so that the EMA cross opens its thirteenth position on the first day of
+    the clock; five more follow."""
+    days = 861
+    ts = [t + days * DAY_MS for t in bars.column("ts_open").to_pylist()]
+    return bars.set_column(0, "ts_open", pa.array(ts, pa.int64()))
+
+
 def bars_for(symbol: str, venue: str, timeframe: str, start: int, end: int) -> pa.Table:
-    """Trending swings for SYN-USD, a driftless random walk for NOISE."""
-    return swing_bars(edge=symbol != "NOISE")
+    """Trending swings for BTCUSDT, a driftless random walk for NOISE."""
+    return dated(swing_bars(edge=symbol != "NOISE"))
+
+
+BARS = bars_for("BTCUSDT", "", "", 0, 0)
+SIGNALS = [t["entry_ts"] for t in sandbox.backtest(EMA, BARS)["trades"]]
+"""When the EMA cross goes long; it is never short."""
 
 
 class Market:
@@ -138,8 +155,12 @@ class Market:
         assert r.status_code == 201, r.text
         await self.settle()
 
+    def next_signal(self) -> None:
+        """Moves the clock to the bar in which the strategy opens its next position."""
+        self.clock.now = next(s for s in SIGNALS if s > self.clock.now) + HOUR
+
     async def earn(self, creator: dict[str, str], module_hash: str, name: str = "p") -> None:
-        """The paper record a promotion asks for: two winning trades, a day apart."""
+        """The paper record a promotion asks for: a win on each of two signals."""
         for n in (1, 2):
             await self.book("paper", BOOK["bids"], BOOK["asks"])
             r = await self.http.post(
@@ -149,7 +170,7 @@ class Market:
             await self.book("paper", [[99.5, 5.0]], [[100.0, 5.0]])
             await self.book("paper", [[110.0, 5.0]], [[110.5, 5.0]])
             assert self.engine.get(f"{name}{n}").terminal
-            self.clock.now += DAY_MS
+            self.next_signal()
 
     async def copies(self, sub_id: str) -> dict[str, dict[str, Any]]:
         """The copies of a subscription by leader order id."""
@@ -167,12 +188,24 @@ class Market:
 
 
 @pytest.fixture
+def unchecked(mk: Market, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every order of the leader is the strategy's: what is tested comes after that."""
+
+    async def signalled(*_: object) -> Verdict:
+        return Verdict()
+
+    monkeypatch.setattr(mk.market, "signalled", signalled)
+
+
+@pytest.fixture
 async def mk(tmp_path: Path) -> AsyncIterator[Market]:
     clock = Clock()
     db = tmp_path / "oms.sqlite"
     lake = tmp_path / "lake.duckdb"
-    write_lake(lake, {symbol: bars_for(symbol, "", "", 0, 0) for symbol in ("SYN-USD", "NOISE")})
-    lock = GraduationLock(db, GraduationSettings(validation={"max_trials": 12}, lake=lake))
+    write_lake(lake, {symbol: bars_for(symbol, "", "", 0, 0) for symbol in ("BTCUSDT", "NOISE")})
+    lock = GraduationLock(
+        db, GraduationSettings(validation={"max_trials": 12}, lake=lake, max_age_days=1_000)
+    )
     venues = {
         "paper": PaperVenue({"BTC-USDT": SPEC}, config=PaperConfig(latency_ms=0), clock=clock),
         "live": LiveStandIn(
@@ -290,9 +323,9 @@ async def test_listings_are_audited_signed_and_never_expose_the_module(mk: Marke
     # The badge is the server's own six-check run on the same bars and settings.
     report = sandbox.validate(
         EMA,
-        swing_bars(),
+        BARS,
         mk.lock.validation_config(
-            periods_per_year(swing_bars().column("ts_open").to_pylist()), "synthetic"
+            periods_per_year(BARS.column("ts_open").to_pylist()), "synthetic"
         ),
     )
     assert payload["metrics"]["sharpe"] == report["backtest"]["sharpe"]
@@ -426,7 +459,9 @@ async def test_users_see_only_the_validations_of_their_own_strategies(mk: Market
         assert r.status_code == status, r.text
 
     # Of the administrator's run, which counts for everyone, a user sees the outcome.
-    assert (await mk.http.post(route, json=noise, headers=ADMIN)).json()["status"] == "FAILED"
+    failing = columns(swing_bars(seed=3, edge=False))
+    made_up = {"spec": spec, "bars": failing, "symbol": "BTCUSDT"}
+    assert (await mk.http.post(route, json=made_up, headers=ADMIN)).json()["status"] == "FAILED"
     latest = (await mk.http.get(f"{route}/{h}", headers=carol)).json()
     assert latest["status"] == "FAILED"
     assert latest["failed"]
@@ -442,7 +477,7 @@ async def test_users_see_only_the_validations_of_their_own_strategies(mk: Market
     record = await mk.lock.graduate_module(
         EMA,
         swing_bars(),
-        symbol=None,
+        symbol="BTCUSDT",
         venue=None,
         timeframe=None,
         now=5,
@@ -456,7 +491,7 @@ async def test_only_the_administrator_validates_on_bars_of_their_own(mk: Market)
     """Bars in a request can be made up, so a user's strategy runs on the server's."""
     carol = await mk.user("carol", ["lead"])
     route = "/v1/strategies/graduations"
-    body = {"spec": robust_spec(), "bars": columns(swing_bars())}
+    body = {"spec": robust_spec(), "bars": columns(swing_bars()), "symbol": "BTCUSDT"}
     refused = await mk.http.post(route, json=body, headers=carol)
     assert refused.status_code == 403
     assert "`lake`" in refused.json()["detail"]
@@ -468,7 +503,7 @@ async def test_a_suspension_by_the_administrator_is_theirs_to_lift(mk: Market) -
     carol = await mk.user("carol", ["lead", "lead-2"])
     lid, h = await mk.listed(carol)
     graduated = await mk.lock.graduate_module(
-        EMA, swing_bars(), symbol=None, venue=None, timeframe=None, now=5, submitted_by="u"
+        EMA, swing_bars(), symbol="BTCUSDT", venue=None, timeframe=None, now=5, submitted_by="u"
     )
     assert graduated.status == "PASSED", graduated.failed
     listings = "/v1/marketplace/listings"
@@ -517,12 +552,17 @@ async def test_a_suspension_holds_for_a_strategy_that_never_graduated(mk: Market
     assert (lifted.status_code, lifted.json()["stage"]) == (200, "live")
 
 
+@pytest.mark.parametrize(
+    ("step", "refusal"), [("paper record", "is suspended"), ("six checks", "revoked while")]
+)
 async def test_a_suspension_during_a_promotion_wins(
-    mk: Market, monkeypatch: pytest.MonkeyPatch
+    mk: Market, monkeypatch: pytest.MonkeyPatch, step: str, refusal: str
 ) -> None:
     carol = await mk.user("carol", ["lead"])
     lid, h = await mk.listed(carol)
     await mk.earn(carol, h)
+    if step == "six checks":  # the signals are known by then, so the record reads no bars
+        await mk.http.get(f"/v1/marketplace/listings/{lid}/paper", headers=carol)
     running, go = threading.Event(), threading.Event()
     read = mk.market._audit_bars
 
@@ -542,7 +582,7 @@ async def test_a_suspension_during_a_promotion_wins(
         go.set()
     late = await promotion
     assert late.status_code == 422, late.text
-    assert "revoked while" in late.json()["detail"]
+    assert refusal in late.json()["detail"]
     assert mk.market.stage(lid) == "suspended"
     live = await mk.http.post("/v1/brackets", json=bracket("s1", "live", h), headers=carol)
     assert live.status_code == 403
@@ -856,6 +896,7 @@ async def test_paper_to_live_and_copy_trading(mk: Market) -> None:
     assert [ev["kind"] for ev in events] == ["subscribed", "placed", "tripped"]
 
     # A tripped subscription copies nothing; frank's copies the next trade and profits.
+    mk.next_signal()
     await mk.book("paper", [[100.0, 5.0]], [[100.5, 5.0]])
     r = await mk.http.post(
         "/v1/brackets",
@@ -887,6 +928,7 @@ async def test_paper_to_live_and_copy_trading(mk: Market) -> None:
     ).status_code == 403
 
     # A leader cancel is mirrored on resting copies.
+    mk.next_signal()
     r = await mk.http.post(
         "/v1/brackets", json=bracket("L3", "live", h, entry_price=99.0), headers=carol
     )
@@ -982,6 +1024,7 @@ async def test_the_breaker_reads_an_ended_copy_from_the_store_once(
         await mk.book("paper", [[99.5, 5.0]], [[100.0, 5.0]])
         await mk.book("paper", [[110.0, 5.0]], [[110.5, 5.0]])
         await mk.settle()
+        mk.next_signal()
     copies = [mk.engine.get(copy_order_id(sub_id, f"L{n}")) for n in range(3)]
     assert all(c.terminal and c.progress.realized_pnl > 0 for c in copies)
     earned = sum(c.progress.realized_pnl for c in copies)
@@ -1024,6 +1067,7 @@ async def test_a_follower_without_the_account_opens_no_more_copies(mk: Market, c
         method, f"/v1/users/{mk.ids['frank']}/{route}", json=body, headers=ADMIN
     )
     assert r.status_code == 200, r.text
+    mk.next_signal()
     await mk.lead("L2", h)
     copies = await mk.copies(sub)
     assert (copies["L2"]["status"], copies["L2"]["copy_order_id"]) == ("skipped", None)
@@ -1044,6 +1088,7 @@ async def test_a_follower_without_the_account_opens_no_more_copies(mk: Market, c
     assert (await mk.http.get(copy, headers=ADMIN)).json()["status"] == "stopped"
 
 
+@pytest.mark.usefixtures("unchecked")
 async def test_a_copy_is_sized_at_the_price_it_fills_at(mk: Market) -> None:
     carol = await mk.user("carol", ["lead"])
     frank = await mk.user("frank", ["frank-paper"])
@@ -1064,6 +1109,7 @@ async def test_a_copy_is_sized_at_the_price_it_fills_at(mk: Market) -> None:
         assert (copy["status"], copy["qty"]) == ("placed", 0.5)
 
 
+@pytest.mark.usefixtures("unchecked")
 async def test_the_slippage_guard_also_measures_from_the_market(mk: Market) -> None:
     carol = await mk.user("carol", ["lead"])
     frank = await mk.user("frank", ["frank-paper"])
@@ -1090,6 +1136,7 @@ async def test_the_slippage_guard_also_measures_from_the_market(mk: Market) -> N
     assert "price" in copies["L3"]["reason"]
 
 
+@pytest.mark.usefixtures("unchecked")
 async def test_a_stop_limit_copy_is_measured_at_its_limit(mk: Market) -> None:
     """Its limit, not the trigger, is the worst price it may fill at."""
     carol = await mk.user("carol", ["lead"])
@@ -1111,6 +1158,7 @@ async def test_a_stop_limit_copy_is_measured_at_its_limit(mk: Market) -> None:
     assert [copies[name]["status"] for name in ("L2", "L3")] == ["placed"] * 2
 
 
+@pytest.mark.usefixtures("unchecked")
 async def test_a_stop_limit_copy_is_sized_at_its_limit(mk: Market) -> None:
     carol = await mk.user("carol", ["lead"])
     frank = await mk.user("frank", ["frank-paper"])
@@ -1217,7 +1265,7 @@ async def test_an_audit_reads_the_latest_bars_up_to_the_limit(mk: Market) -> Non
     lid, _ = await mk.listed(carol)
     shown = (await mk.http.get(f"/v1/marketplace/listings/{lid}", headers=carol)).json()
     data = json.loads(shown["badge"]["payload"])["data"]
-    ts = swing_bars().column("ts_open").to_pylist()
+    ts = BARS.column("ts_open").to_pylist()
     assert (data["bars"], data["first_ts"], data["last_ts"]) == (600, ts[-600], ts[-1])
 
 
@@ -1269,6 +1317,27 @@ async def test_one_failing_subscription_does_not_stop_the_others(
     assert broken in caplog.text
 
 
+async def test_a_follower_who_stops_while_an_order_is_checked_gets_no_copy(
+    mk: Market, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    carol = await mk.user("carol", ["lead"])
+    frank = await mk.user("frank", ["frank-paper"])
+    lid, module_hash = await mk.listed(carol)
+    sub = await mk.copying(frank, lid, "frank-paper")
+    await mk.book("paper", [[99.5, 50.0]], [[100.0, 50.0]])
+
+    async def signalled(*_: object) -> Verdict:
+        r = await mk.http.post(f"/v1/copy/subscriptions/{sub}/stop", headers=frank)
+        assert r.status_code == 200, r.text
+        return Verdict()
+
+    monkeypatch.setattr(mk.market, "signalled", signalled)
+    await mk.lead("l1", module_hash)
+    await mk.settle()
+    assert await mk.copies(sub) == {}
+    assert not [b for b in mk.engine.store.brackets("frank-paper")]
+
+
 async def test_stored_settings_that_no_longer_hold_are_retired(mk: Market) -> None:
     """Subscriptions from before the limits: they stop copying, and can still be read."""
     creator, frank = await mk.user("carol", ["lead"]), await mk.user("frank", ["frank-paper"])
@@ -1307,3 +1376,165 @@ async def test_stored_settings_that_no_longer_hold_are_retired(mk: Market) -> No
     await mk.lead("l1", module_hash)
     assert await mk.copies(old) == {}
     assert (await mk.copies(sound))["l1"]["status"] == "placed"
+
+
+async def test_only_orders_that_the_strategy_signalled_are_copied(mk: Market) -> None:
+    carol = await mk.user("carol", ["lead"])
+    frank = await mk.user("frank", ["frank-paper"])
+    lid, h = await mk.listed(carol)
+    sub = await mk.copying(frank, lid, "frank-paper")
+    await mk.book("paper", [[100.5, 50.0]], [[101.0, 50.0]])
+
+    async def copied(order_id: str, **changes: Any) -> str:
+        await mk.lead(order_id, h, **changes)
+        copy = (await mk.copies(sub))[order_id]
+        assert (copy["copy_order_id"] is None) == (copy["status"] == "skipped")
+        return str(copy["reason"] or copy["status"])
+
+    short = {
+        "side": "SELL",
+        "entry_price": 105.0,
+        "take_profit_legs": [{"target_price": 90.0, "qty_fraction": 1.0}],
+        "stop_loss_leg": {"stop_price": 110.0},
+    }
+    # The strategy goes long today: one order is its own, unless it never became a position.
+    assert "did not signal" in await copied("short", **short)
+    assert await copied("first") == "placed"
+    assert "one order" in await copied("second")
+    await mk.http.post("/v1/brackets/first/cancel", headers=ADMIN)
+    await mk.http.post("/v1/brackets/second/cancel", headers=ADMIN)
+    await mk.settle()
+    assert await copied("again") == "placed"
+    # It is still long tomorrow, but opens nothing.
+    mk.clock.now += DAY_MS
+    assert "did not signal" in await copied("late")
+    mk.next_signal()
+    assert await copied("next") == "placed"
+
+    # A strategy that was audited on one market says nothing about another.
+    r = await mk.http.post(
+        "/v1/marketplace/listings",
+        json=strategy_listing(audit={**AUDIT, "symbol": "NOISE"}),
+        headers=carol,
+    )
+    elsewhere = await mk.copying(frank, r.json()["listing_id"], "frank-paper")
+    mk.next_signal()
+    await mk.lead("other", h)
+    reason = (await mk.copies(elsewhere))["other"]["reason"]
+    assert "another market" in reason
+
+
+async def test_a_copy_waits_for_the_bar_that_signals_it(
+    mk: Market, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The leader sees the close first: the server's own bar comes a moment later."""
+    monkeypatch.setattr(copytrade, "RETRY_S", 0.01)
+    carol = await mk.user("carol", ["lead"])
+    frank = await mk.user("frank", ["frank-paper"])
+    lid, h = await mk.listed(carol)
+    sub = await mk.copying(frank, lid, "frank-paper")
+    await mk.book("paper", [[100.5, 50.0]], [[101.0, 50.0]])
+    late = True
+
+    def bars(*_: Any) -> pa.Table:
+        closed = sum(t + DAY_MS <= mk.clock.now for t in BARS.column("ts_open").to_pylist())
+        return BARS.slice(0, closed - 1 if late else closed)
+
+    monkeypatch.setattr(mk.market, "_bars", bars)
+    await mk.lead("L1", h)
+    assert await mk.copies(sub) == {}
+    late = False
+    mk.clock.now += 3_000
+    await asyncio.sleep(0.05)
+    await mk.settle()
+    assert (await mk.copies(sub))["L1"]["status"] == "placed"
+
+    # Bars that never come leave the order out, with the reason.
+    late = True
+    mk.next_signal()
+    await mk.lead("L2", h)
+    assert "L2" not in await mk.copies(sub)
+    mk.clock.now += 60_000
+    await asyncio.sleep(0.05)
+    await mk.settle()
+    copy = (await mk.copies(sub))["L2"]
+    assert copy["status"] == "skipped"
+    assert "no bars" in copy["reason"]
+
+
+async def test_the_paper_record_holds_what_the_strategy_signalled(mk: Market) -> None:
+    carol = await mk.user("carol", ["lead"])
+    # The equity that the creator declares for sizing says nothing about the results.
+    r = await mk.http.post(
+        "/v1/marketplace/listings", json=strategy_listing(leader_equity=1e9), headers=carol
+    )
+    lid, h = r.json()["listing_id"], r.json()["module_hash"]
+
+    async def record() -> dict[str, Any]:
+        r = await mk.http.get(f"/v1/marketplace/listings/{lid}/paper", headers=carol)
+        assert r.status_code == 200, r.text
+        return dict(r.json())
+
+    async def trade(order_id: str, close: float | None, qty: float = 1.0) -> None:
+        await mk.book("paper", [[99.5, 50.0]], [[100.0, 50.0]])
+        await mk.lead(order_id, h, qty=qty, stop_loss_leg={"stop_price": 50.0})
+        if close is not None:
+            await mk.book("paper", [[close, 50.0]], [[close + 0.5, 50.0]])
+            await mk.http.post(f"/v1/brackets/{order_id}/flatten", headers=ADMIN)
+            await mk.settle()
+            assert mk.engine.get(order_id).terminal
+
+    empty = await record()
+    assert (empty["trades"], empty["days"], empty["track_record"]) == (0, 0.0, None)
+    await trade("win", 105.0, qty=10.0)
+    # Orders by hand carry the hash too, and count for nothing.
+    for n in range(3):
+        await trade(f"hand{n}", 109.0)
+    mk.next_signal()
+    await trade("loss", 80.0)
+    counted = await record()
+    assert (counted["trades"], counted["left_out"]) == (2, 3)
+    assert counted["net_pnl"] == pytest.approx(
+        sum(mk.engine.get(name).progress.realized_pnl for name in ("win", "loss"))
+    )
+    assert counted["net_pnl"] > 0
+    # Each trade counts by its return on the amount traded: +5 %, then -20 %.
+    assert counted["total_return"] == pytest.approx(1.05 * 0.8 - 1.0, abs=0.005)
+    assert counted["max_drawdown"] == pytest.approx(0.2, abs=0.005)
+    assert counted["track_record"]["max_drawdown"] == pytest.approx(counted["max_drawdown"])
+    listing = f"/v1/marketplace/listings/{lid}"
+    refused = await mk.http.post(f"{listing}/promote", headers=carol)
+    assert refused.status_code == 422
+    assert "not profitable" in refused.json()["detail"]
+
+    # A position that is still open counts at its last price.
+    mk.next_signal()
+    await trade("open", None)
+    await mk.trade("paper", 60.0)
+    assert not mk.engine.get("open").terminal
+    marked = await record()
+    assert (marked["trades"], marked["open"]) == (2, 1)
+    assert marked["days"] == counted["days"]
+    assert marked["max_drawdown"] == pytest.approx(1.0 - 0.8 * 0.6, abs=0.005)
+    assert marked["net_pnl"] == pytest.approx(counted["net_pnl"] - 40.0, abs=0.5)
+
+
+async def test_a_paper_record_that_lost_everything_ends(mk: Market) -> None:
+    """A price may fall below zero, and the return of a trade below -100 %."""
+    carol = await mk.user("carol", ["lead"])
+    lid, h = await mk.listed(carol)
+    await mk.book("paper", [[0.5, 50.0]], [[1.0, 50.0]])
+    low = {
+        "entry_price": 1.0,
+        "take_profit_legs": [{"target_price": 3.0, "qty_fraction": 1.0}],
+        "stop_loss_leg": {"stop_price": -50.0},
+    }
+    await mk.lead("down", h, **low)
+    await mk.book("paper", [[-5.0, 50.0]], [[-4.5, 50.0]])
+    await mk.http.post("/v1/brackets/down/flatten", headers=ADMIN)
+    await mk.settle()
+    assert mk.engine.get("down").terminal
+    r = await mk.http.get(f"/v1/marketplace/listings/{lid}/paper", headers=carol)
+    record = r.json()
+    assert (record["trades"], record["total_return"], record["max_drawdown"]) == (1, -1.0, 1.0)
+    assert record["track_record"] is None

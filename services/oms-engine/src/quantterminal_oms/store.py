@@ -319,7 +319,11 @@ class Store:
         return out
 
     def brackets(
-        self, account_id: str | None = None, state: str | None = None, limit: int | None = 200
+        self,
+        account_id: str | None = None,
+        state: str | None = None,
+        limit: int | None = 200,
+        created_from: int | None = None,
     ) -> list[ManagedBracket]:
         """Brackets, most recently updated first; ``limit=None`` returns all of them."""
         clauses: list[str] = []
@@ -330,6 +334,9 @@ class Store:
         if state is not None:
             clauses.append("state = ?")
             params.append(state)
+        if created_from is not None:
+            clauses.append("created_at >= ?")
+            params.append(created_from)
         where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
         sql = f"SELECT order_id, doc FROM brackets{where} ORDER BY updated_at DESC"
         if limit is not None:
