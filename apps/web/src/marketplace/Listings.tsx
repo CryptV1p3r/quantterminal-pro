@@ -252,6 +252,7 @@ function Detail({ ctx, listing, badge, entitled }: { ctx: MarketContext; listing
             </button>
           </div>
         )}
+        {mine && own.length > 0 && <span className="text-ink-muted">Linking shows the record's account and balances to everyone who can open this listing.</span>}
       </div>
 
       <div className="flex flex-col gap-1 rounded-md bg-panel-raised p-1.5">

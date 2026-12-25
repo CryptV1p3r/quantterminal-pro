@@ -397,7 +397,9 @@ async def test_ibkr_flex_statement_with_retries(
     assert "did not finish" in slow.json()["detail"]
 
 
-async def test_records_are_immutable_and_shown_on_the_creators_listings(desk: Desk) -> None:
+async def test_records_are_immutable_and_shown_only_where_their_owner_links_them(
+    desk: Desk,
+) -> None:
     alice = await desk.user("alice", ["a"])
     bob = await desk.user("bob", ["b"])
     record = (
@@ -420,6 +422,20 @@ async def test_records_are_immutable_and_shown_on_the_creators_listings(desk: De
     )
     lid = listing.json()["listing_id"]
     link = {"record_id": record["record_id"]}
+
+    # The account and what is in it are the owner's to show.
+    one = f"/v1/track-records/{record['record_id']}"
+    theirs = f"/v1/track-records?user_id={record['user_id']}"
+    assert (await desk.http.get("/v1/track-records", headers=bob)).json() == []
+    assert (await desk.http.get(theirs, headers=bob)).status_code == 403
+    assert (await desk.http.get(one, headers=bob)).status_code == 404
+    for who in (alice, ADMIN):
+        for path in ("/v1/track-records", theirs):
+            mine = (await desk.http.get(path, headers=who)).json()
+            assert [x["record_id"] for x in mine] == [record["record_id"]]
+            assert "series" not in mine[0]
+        assert (await desk.http.get(one, headers=who)).json()["series"]
+
     assert (
         await desk.http.post(
             f"/v1/marketplace/listings/{lid}/track-records", json=link, headers=bob
@@ -433,8 +449,8 @@ async def test_records_are_immutable_and_shown_on_the_creators_listings(desk: De
         await desk.http.get(f"/v1/marketplace/listings/{lid}/track-records", headers=bob)
     ).json()
     assert [x["record_id"] for x in shown] == [record["record_id"]]
-    mine = (await desk.http.get("/v1/track-records", headers=bob)).json()
-    assert "series" not in mine[0]
+    assert (await desk.http.get(one, headers=bob)).json()["record_id"] == record["record_id"]
+    assert (await desk.http.get("/v1/track-records", headers=bob)).json() == []
     with pytest.raises(sqlite3.DatabaseError, match="immutable"):
         desk.records._con.execute("UPDATE tr_records SET envelope = '{}'")
     with pytest.raises(sqlite3.DatabaseError, match="immutable"):
