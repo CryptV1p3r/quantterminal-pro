@@ -19,10 +19,14 @@ findings shown next to it.
 **Resolution.** When the bracket finishes, the call resolves on its own: the realized R
 multiple is the bracket's net P&L (``realized_pnl``, fees already deducted) over the risk it was
 published with, ``realized_pnl / (entry_filled * |entry_avg - stop_price|)``, and a bracket
-cancelled before any fill resolves at 0 R. The author's reputation (mean R, Sortino and Calmar
-of the R series, shrunk for short records and decayed toward neutral with inactivity; see
-:func:`quantterminal.social.reputation`) and the call's Sharpe contribution are computed at
-that moment.
+cancelled before any fill resolves at 0 R, on a live venue only once no late fill can come any
+more. The author's reputation (mean R, Sortino and Calmar of the R series, shrunk for short
+records and decayed toward neutral with inactivity; see :func:`quantterminal.social.reputation`)
+and the call's Sharpe contribution are computed at that moment, from the calls on simulated
+venues or from the live ones: one kind says nothing about the other.
+
+**What readers see.** The prices, the venue, the bracket's id and the R of a call. Its account,
+size, P&L and fees stay with the author, and so does the text of a venue's refusal.
 
 **Anti-hindsight.** Every publication and resolution is an entry of an append-only,
 hash-chained log, each entry signed with the OMS attestation key; SQLite triggers refuse any
@@ -38,9 +42,10 @@ import hashlib
 import json
 import sqlite3
 import threading
+from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -53,14 +58,27 @@ from quantterminal import VerifiedSignal, social
 from .attest import Attestor, canonical, verify
 from .auth import Caller, own
 from .domain import EntryMoveRequested, StopMoveRequested
-from .engine import Engine, UserRequest
+from .engine import LATE_FILL_MS, Engine, UserRequest
 from .identity import ADMIN_ID, Identity, Principal, UnknownUserError
 from .machine import InvalidRequestError, ManagedBracket
 from .numeric import to_step
+from .workers import Workers, owner_of
 
 GENESIS = "0" * 64
 HOUR_MS = 3_600_000
 DAY_MS = 86_400_000
+MAX_VIEWS = 2_000
+"""Calls kept ready for the feed."""
+BOARD_AGE_MS = 10 * 60_000
+"""How long the leaderboard shows a score that only time has changed."""
+_EXECUTION = ("order_id", "venue", "simulated", "side", "entry_type", "state")
+_CLOSE_REASONS = (
+    "entry rejected",
+    "cancelled before any fill",
+    "flattened",
+    "stopped out",
+    "take-profits filled",
+)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS ledger (
@@ -89,6 +107,7 @@ CREATE TABLE IF NOT EXISTS signals (
 );
 CREATE INDEX IF NOT EXISTS signals_author ON signals (author_id, published_at);
 CREATE INDEX IF NOT EXISTS signals_symbol ON signals (symbol, published_at);
+CREATE INDEX IF NOT EXISTS signals_time ON signals (published_at);
 CREATE TRIGGER IF NOT EXISTS ledger_no_update BEFORE UPDATE ON ledger
 BEGIN SELECT RAISE(ABORT, 'the signal ledger is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS ledger_no_delete BEFORE DELETE ON ledger
@@ -173,6 +192,13 @@ def call_stop(b: ManagedBracket) -> float:
     return farther(stop, b.progress.initial_stop)
 
 
+def public_reason(reason: str | None) -> str | None:
+    """Why a bracket closed, without what a venue wrote about it."""
+    if reason is None:
+        return None
+    return next((known for known in _CLOSE_REASONS if reason.startswith(known)), "closed")
+
+
 def realized_r(b: ManagedBracket, planned_entry: float, planned_stop: float) -> float:
     """The realized R multiple of a bracket published with ``planned_stop`` (0 when the entry
     never filled)."""
@@ -199,6 +225,17 @@ class Draft:
 def levels(b: ManagedBracket) -> tuple[float, float, float]:
     """Entry, stop and target as the bracket has them."""
     return (b.order.entry_price, b.order.stop_loss_leg.stop_price, weighted_target(b))
+
+
+@dataclass
+class _Record:
+    """The calls of one author on simulated venues, or on live ones."""
+
+    published: int = 0
+    last_activity: int = 0
+    resolved: list[dict[str, Any]] = field(default_factory=list)
+    shown: tuple[int, dict[str, Any]] | None = None
+    """Its row on the leaderboard and when it was computed."""
 
 
 MarketSource = Callable[[str, str], dict[str, list[float]] | None]
@@ -240,10 +277,12 @@ class SignalLedger:
         *,
         market: MarketSource | None = None,
     ) -> None:
+        self.path = path
         self.engine = engine
         self.identity = identity
         self.attestor = attestor
         self.settings = settings or LedgerSettings()
+        self.workers = Workers()
         self.market = market
         if market is None and self.settings.lake is not None:
             self.market = lake_market(
@@ -262,6 +301,10 @@ class SignalLedger:
             )
         self._unlisten: Callable[[], None] | None = None
         self._listeners: list[Callable[[dict[str, Any]], None]] = []
+        self._waiting: dict[str, asyncio.TimerHandle] = {}
+        self._views: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._checking: asyncio.Task[dict[str, Any]] | None = None
+        self._records = self._load_records()
         engine.guard(self._keep_published_call)
 
     def _keep_published_call(self, request: UserRequest) -> None:
@@ -287,6 +330,7 @@ class SignalLedger:
             )
 
     def close(self) -> None:
+        self.workers.close()
         with self._lock:
             self._con.close()
 
@@ -315,14 +359,15 @@ class SignalLedger:
             " (SELECT 1 FROM ledger l WHERE l.signal_id = s.signal_id AND l.kind = 'resolve')"
         ):
             with contextlib.suppress(KeyError):
-                b = self.engine.get(order_id)
-                if b.terminal:
-                    self._resolve(signal_id, b)
+                self._on_end(signal_id, self.engine.get(order_id))
 
     async def stop(self) -> None:
         if self._unlisten is not None:
             self._unlisten()
             self._unlisten = None
+        for timer in self._waiting.values():
+            timer.cancel()
+        self._waiting.clear()
 
     def listen(self, listener: Callable[[dict[str, Any]], None]) -> Callable[[], None]:
         """Calls ``listener`` with every new or resolved call (the feed view)."""
@@ -330,6 +375,7 @@ class SignalLedger:
         return lambda: self._listeners.remove(listener)
 
     def _emit(self, signal_id: str) -> None:
+        self._views.pop(signal_id, None)
         view = self.signal(signal_id)
         for listener in list(self._listeners):
             with contextlib.suppress(Exception):
@@ -414,6 +460,12 @@ class SignalLedger:
             "head": prev,
             "keys": [{"key_id": k, "public_key": v} for k, v in sorted(keys.items())],
         }
+
+    async def check(self) -> dict[str, Any]:
+        """:meth:`verify` on a worker thread, once for everyone who asks while it runs."""
+        if self._checking is None or self._checking.done():
+            self._checking = asyncio.create_task(self.workers.run(None, lambda: self.verify()))
+        return await asyncio.shield(self._checking)
 
     # -- publication -------------------------------------------------------------------------------
 
@@ -519,7 +571,9 @@ class SignalLedger:
             raise PublicationError(
                 f"bracket {b.order_id} changed while the call was checked: publish it again"
             )
-        reputation = self.reputation(who.user_id, now)
+        venue = self.engine.venues.get(b.order.venue)
+        simulated = bool(venue is not None and venue.simulated)
+        reputation = self.reputation(who.user_id, now, simulated=simulated)
         strategy_hash = (
             b.strategy_hash or hashlib.sha256(f"discretionary:{who.user_id}".encode()).hexdigest()
         )
@@ -546,21 +600,17 @@ class SignalLedger:
                 "the bracket does not make a valid call: "
                 + ", ".join(f"{i.code} {i.field}" for i in issues)
             )
-        venue = self.engine.venues.get(b.order.venue)
         payload = {
             "signal": signal.model_dump(mode="json", exclude_none=True),
             "text": body.text,
             "author_name": self._author_name(who.user_id),
             "execution": {
                 "order_id": b.order_id,
-                "account_id": b.order.account_id,
                 "venue": b.order.venue,
-                "simulated": bool(venue is not None and venue.simulated),
+                "simulated": simulated,
                 "side": b.order.side,
-                "qty": b.order.qty,
                 "entry_type": b.order.entry_type,
                 "state": b.state,
-                "entry_filled": b.progress.entry_filled,
             },
             "screen": {
                 "score": report["score"],
@@ -578,6 +628,7 @@ class SignalLedger:
                 (signal_id, who.user_id, b.order.symbol, b.order_id, now, body.text),
             )
             self._append(con, "publish", signal_id, payload, now)
+        self._note_published(self._records, who.user_id, simulated, now)
         self._emit(signal_id)
         return self.signal(signal_id)
 
@@ -590,7 +641,27 @@ class SignalLedger:
             "SELECT signal_id FROM signals WHERE linked_execution_id = ?", (b.order_id,)
         )
         if rows:
-            self._resolve(rows[0][0], b)
+            self._on_end(rows[0][0], b)
+
+    def _on_end(self, signal_id: str, b: ManagedBracket) -> None:
+        """Resolves a call whose bracket has ended. An entry cancelled on a live venue may still
+        be reported as filled, which brings the bracket back, so that call waits for it."""
+        waiting = self._waiting.pop(signal_id, None)
+        if waiting is not None:
+            waiting.cancel()
+        if not b.terminal:
+            return
+        left = b.updated_at + LATE_FILL_MS - self.engine.clock()
+        execution = self._publication(signal_id)["execution"]
+        if b.progress.entry_filled > 0 or execution["simulated"] or left <= 0:
+            self._resolve(signal_id, b)
+            return
+
+        def look_again() -> None:
+            self._on_end(signal_id, self.engine.get(b.order_id))
+
+        loop = asyncio.get_running_loop()
+        self._waiting[signal_id] = loop.call_later(left / 1000, look_again)
 
     def _publication(self, signal_id: str) -> dict[str, Any]:
         rows = self._read(
@@ -606,37 +677,28 @@ class SignalLedger:
             "SELECT 1 FROM ledger WHERE signal_id = ? AND kind = 'resolve'", (signal_id,)
         ):
             return
-        published = self._publication(signal_id)["signal"]
+        publication = self._publication(signal_id)
+        published = publication["signal"]
         now = max(self.engine.clock(), int(published["entry_ts"]))
         r = realized_r(b, float(published["entry_price"]), float(published["stop_price"]))
-        author = str(published["author_id"])
-        history = [c["r_multiple"] for c in self._calls(author)] + [r]
-        contributions = social.sharpe_contributions(history)
-        contribution = contributions[-1] if contributions else None
-        calls = [
-            *self._calls(author),
-            {
-                "entry_ts": int(published["entry_ts"]),
-                "resolution_ts": now,
-                "r_multiple": r,
-            },
-        ]
+        author, simulated = str(published["author_id"]), bool(publication["execution"]["simulated"])
+        call = {
+            "entry_ts": int(published["entry_ts"]),
+            "resolution_ts": now,
+            "r_multiple": r,
+        }
+        calls = [*self._record_of(author, simulated).resolved, call]
+        contributions = social.sharpe_contributions([c["r_multiple"] for c in calls])
         reputation = social.reputation(
-            calls,
-            last_activity_ts=max(now, self._last_activity(author)),
-            now_ts=now,
-            config=self.settings.reputation,
+            calls, last_activity_ts=now, now_ts=now, config=self.settings.reputation
         )
         payload = {
             "signal_id": signal_id,
             "resolution_ts": now,
             "realized_r_multiple": r,
-            "sharpe_contribution": contribution,
+            "sharpe_contribution": contributions[-1] if contributions else None,
             "reputation_score": reputation["score"],
-            "close_reason": b.progress.close_reason,
-            "realized_pnl": b.progress.realized_pnl,
-            "fees": b.progress.fees,
-            "entry_filled": b.progress.entry_filled,
+            "close_reason": public_reason(b.progress.close_reason),
             "entry_avg": b.progress.entry_avg,
             "stop_price": published["stop_price"],
         }
@@ -645,67 +707,101 @@ class SignalLedger:
                 self._append(con, "resolve", signal_id, payload, now)
         except sqlite3.IntegrityError:
             return  # resolved concurrently
+        self._note_resolved(self._records, author, simulated, call)
         self._emit(signal_id)
 
     # -- reading -----------------------------------------------------------------------------------
 
-    def _calls(self, author_id: str) -> list[dict[str, Any]]:
-        rows = self._read(
-            "SELECT p.payload, r.payload FROM ledger r JOIN ledger p ON p.signal_id = r.signal_id"
-            " AND p.kind = 'publish' JOIN signals s ON s.signal_id = r.signal_id"
-            " WHERE r.kind = 'resolve' AND s.author_id = ? ORDER BY r.seq",
-            (author_id,),
-        )
-        calls = []
-        for pub, res in rows:
-            p = json.loads(pub)["signal"]
-            q = json.loads(res)
-            calls.append(
-                {
-                    "entry_ts": int(p["entry_ts"]),
-                    "resolution_ts": int(q["resolution_ts"]),
-                    "r_multiple": float(q["realized_r_multiple"]),
+    def _load_records(self) -> dict[tuple[str, bool], _Record]:
+        """Every author's calls, from the ledger; publications and resolutions add to them."""
+        records: dict[tuple[str, bool], _Record] = {}
+        whose: dict[str, tuple[str, bool, int]] = {}
+        with self._lock:
+            for kind, signal_id, ts, payload in self._con.execute(
+                "SELECT kind, signal_id, ts, payload FROM ledger ORDER BY seq"
+            ):
+                body = json.loads(payload)
+                if kind == "publish":
+                    signal = body["signal"]
+                    author, simulated = signal["author_id"], bool(body["execution"]["simulated"])
+                    whose[signal_id] = (author, simulated, int(signal["entry_ts"]))
+                    self._note_published(records, author, simulated, ts)
+                    continue
+                author, simulated, entry_ts = whose[signal_id]
+                call = {
+                    "entry_ts": entry_ts,
+                    "resolution_ts": int(body["resolution_ts"]),
+                    "r_multiple": float(body["realized_r_multiple"]),
                 }
-            )
-        return calls
+                self._note_resolved(records, author, simulated, call)
+        return records
 
-    def _last_activity(self, author_id: str) -> int:
-        published = self._read(
-            "SELECT MAX(published_at) FROM signals WHERE author_id = ?", (author_id,)
-        )[0][0]
-        resolved = self._read(
-            "SELECT MAX(l.ts) FROM ledger l JOIN signals s ON s.signal_id = l.signal_id"
-            " WHERE l.kind = 'resolve' AND s.author_id = ?",
-            (author_id,),
-        )[0][0]
-        return max(int(published or 0), int(resolved or 0))
+    @staticmethod
+    def _note_published(
+        records: dict[tuple[str, bool], _Record], author_id: str, simulated: bool, ts: int
+    ) -> None:
+        record = records.setdefault((author_id, simulated), _Record())
+        record.published += 1
+        record.last_activity = max(record.last_activity, ts)
+        record.shown = None
 
-    def reputation(self, author_id: str, now: int | None = None) -> dict[str, Any]:
+    @staticmethod
+    def _note_resolved(
+        records: dict[tuple[str, bool], _Record],
+        author_id: str,
+        simulated: bool,
+        call: dict[str, Any],
+    ) -> None:
+        record = records.setdefault((author_id, simulated), _Record())
+        record.resolved.append(call)
+        record.last_activity = max(record.last_activity, call["resolution_ts"])
+        record.shown = None
+
+    def _record_of(self, author_id: str, simulated: bool) -> _Record:
+        return self._records.get((author_id, simulated), _Record())
+
+    def reputation(
+        self, author_id: str, now: int | None = None, *, simulated: bool = False
+    ) -> dict[str, Any]:
+        """An author's score from the live calls, or from the ``simulated`` ones."""
         now = self.engine.clock() if now is None else now
-        last = self._last_activity(author_id)
+        record = self._record_of(author_id, simulated)
+        last = record.last_activity
         result: dict[str, Any] = social.reputation(
-            self._calls(author_id),
+            record.resolved,
             last_activity_ts=min(last, now) if last else now,
             now_ts=now,
             config=self.settings.reputation,
         )
         result["author_id"] = author_id
         result["author_name"] = self._author_name(author_id)
-        result["published"] = self._read(
-            "SELECT COUNT(*) FROM signals WHERE author_id = ?", (author_id,)
-        )[0][0]
+        result["simulated"] = simulated
+        result["published"] = record.published
         return result
 
     def leaderboard(self, limit: int = 50) -> list[dict[str, Any]]:
-        authors = [r[0] for r in self._read("SELECT DISTINCT author_id FROM signals")]
+        """The live records by score, then the simulated ones."""
         now = self.engine.clock()
-        board = [self.reputation(a, now) for a in authors]
-        board.sort(key=lambda r: (-r["score"], r["author_name"]))
+        board = []
+        for (author_id, simulated), record in list(self._records.items()):
+            if record.shown is None or now - record.shown[0] > BOARD_AGE_MS:
+                record.shown = (now, self.reputation(author_id, now, simulated=simulated))
+            board.append(record.shown[1])
+        board.sort(key=lambda r: (r["simulated"], -r["score"], r["author_name"]))
         return board[:limit]
 
     def signal(self, signal_id: str) -> dict[str, Any]:
         """A call as the feed shows it: the canonical signal (resolved once its bracket
         finished), the thesis, the execution ticket, the screen and the ledger links."""
+        view = self._views.get(signal_id)
+        if view is None:
+            view = self._read_signal(signal_id)
+            self._views[signal_id] = view
+            if len(self._views) > MAX_VIEWS:
+                self._views.popitem(last=False)
+        return view
+
+    def _read_signal(self, signal_id: str) -> dict[str, Any]:
         rows = self._read(
             "SELECT seq, kind, payload, hash FROM ledger WHERE signal_id = ? ORDER BY seq",
             (signal_id,),
@@ -720,7 +816,8 @@ class SignalLedger:
                     "signal": body["signal"],
                     "text": body["text"],
                     "author_name": body["author_name"],
-                    "execution": body["execution"],
+                    # Older entries say more about the ticket than its readers need.
+                    "execution": {k: body["execution"][k] for k in _EXECUTION},
                     "screen": body["screen"],
                     "flagged": body["screen"]["verdict"] == "flag",
                     "ledger": {"publish_seq": seq, "publish_hash": digest},
@@ -738,7 +835,8 @@ class SignalLedger:
                     ),
                 }
                 view["resolution"] = {
-                    k: body[k] for k in ("close_reason", "realized_pnl", "fees", "reputation_score")
+                    "close_reason": public_reason(body["close_reason"]),
+                    "reputation_score": body["reputation_score"],
                 }
                 view["ledger"]["resolve_seq"] = seq
                 view["ledger"]["resolve_hash"] = digest
@@ -781,14 +879,15 @@ class SignalLedger:
         async def screen_call(body: PublishIn, who: Caller) -> dict[str, Any]:
             """Screens a call without publishing it."""
             try:
-                return await asyncio.to_thread(ledger.screen, who, body)
+                return await ledger.workers.run(owner_of(who), lambda: ledger.screen(who, body))
             except PublicationError as e:
                 raise HTTPException(422, str(e)) from None
 
         @router.post("/v1/social/signals", status_code=201, response_model=None)
         async def publish(body: PublishIn, who: Caller) -> dict[str, Any] | JSONResponse:
             try:
-                return ledger.record(await asyncio.to_thread(ledger.draft, who, body))
+                draft = await ledger.workers.run(owner_of(who), lambda: ledger.draft(who, body))
+                return ledger.record(draft)
             except PublicationError as e:
                 raise HTTPException(422, str(e)) from None
             except ScreenBlockedError as e:
@@ -811,8 +910,9 @@ class SignalLedger:
                 raise HTTPException(404, f"unknown signal {signal_id}") from None
 
         @router.get("/v1/social/authors/{author_id}")
-        async def author(author_id: str) -> dict[str, Any]:
-            return ledger.reputation(author_id)
+        async def author(author_id: str, simulated: bool = False) -> dict[str, Any]:
+            """The record of an author's live calls, or of the ``simulated`` ones."""
+            return ledger.reputation(author_id, simulated=simulated)
 
         @router.get("/v1/social/leaderboard")
         async def leaderboard(
@@ -829,7 +929,7 @@ class SignalLedger:
 
         @router.get("/v1/social/ledger/verify")
         async def verify_chain() -> dict[str, Any]:
-            return await asyncio.to_thread(ledger.verify)
+            return await ledger.check()
 
         @router.get("/v1/social/ledger/key")
         async def key() -> dict[str, str]:

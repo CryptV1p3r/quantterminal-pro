@@ -1340,9 +1340,10 @@ async def test_a_follower_who_stops_while_an_order_is_checked_gets_no_copy(
 
 async def test_stored_settings_that_no_longer_hold_are_retired(mk: Market) -> None:
     """Subscriptions from before the limits: they stop copying, and can still be read."""
-    creator, frank = await mk.user("carol", ["lead"]), await mk.user("frank", ["frank-paper"])
+    creator = await mk.user("carol", ["lead"])
+    frank = await mk.user("frank", ["frank-paper", "frank-2"])
     lid, module_hash = await mk.listed(creator)
-    old, sound = [await mk.copying(frank, lid, "frank-paper") for _ in range(2)]
+    old, sound = [await mk.copying(frank, lid, a) for a in ("frank-paper", "frank-2")]
     con = mk.copier._con
     con.execute(
         "UPDATE copy_subscriptions SET settings = json_set(settings, '$.follower_equity', NULL),"
@@ -1538,3 +1539,184 @@ async def test_a_paper_record_that_lost_everything_ends(mk: Market) -> None:
     record = r.json()
     assert (record["trades"], record["total_return"], record["max_drawdown"]) == (1, -1.0, 1.0)
     assert record["track_record"] is None
+
+
+def monthly(**changes: Any) -> dict[str, Any]:
+    """An indicator listing that costs 9 USD for 30 days."""
+    return {
+        "title": "Z-score monthly",
+        "module": b64(ZSCORE),
+        "pricing": {"model": "subscription", "price": 9.0, "period_days": 30},
+        "audit": AUDIT,
+        **changes,
+    }
+
+
+async def refund(
+    mk: Market, charge_id: str, buyer: dict[str, str], creator: dict[str, str]
+) -> None:
+    """A charge that its buyer disputes and the creator pays back."""
+    opened = await mk.http.post(
+        f"/v1/marketplace/charges/{charge_id}/dispute", json={"reason": "x"}, headers=buyer
+    )
+    assert opened.status_code == 201, opened.text
+    done = await mk.http.post(
+        f"/v1/marketplace/disputes/{opened.json()['dispute_id']}/respond",
+        json={"action": "refund"},
+        headers=creator,
+    )
+    assert done.json()["status"] == "refunded"
+
+
+async def test_a_creator_has_a_limited_number_of_listings(mk: Market) -> None:
+    carol, dave = await mk.user("carol", ["lead"]), await mk.user("dave", [])
+    mk.market.settings = replace(mk.market.settings, max_listings=2)
+    lid, _ = await mk.listed(carol)
+    path = "/v1/marketplace/listings"
+    assert (await mk.http.post(path, json=monthly(), headers=carol)).status_code == 201
+    # A listing that was taken down still keeps its module.
+    assert (await mk.http.post(f"{path}/{lid}/delist", headers=carol)).status_code == 200
+    refused = await mk.http.post(path, json=monthly(), headers=carol)
+    assert refused.status_code == 422
+    assert "2 listings" in refused.json()["detail"]
+    assert (await mk.http.post(path, json=monthly(), headers=dave)).status_code == 201
+    long = await mk.http.post(path, json=monthly(module="A" * (6 << 20)), headers=dave)
+    assert long.status_code == 422
+    assert "at most" in long.text
+
+
+async def test_the_list_of_listings_comes_in_pages(mk: Market) -> None:
+    carol = await mk.user("carol", ["lead"])
+    path = "/v1/marketplace/listings"
+    made = []
+    for n in range(3):
+        mk.clock.now += 1
+        r = await mk.http.post(path, json=monthly(title=f"n{n}"), headers=carol)
+        made.append(r.json()["listing_id"])
+    first = (await mk.http.get(path, params={"limit": 2}, headers=carol)).json()
+    rest = (await mk.http.get(path, params={"limit": 2, "offset": 2}, headers=carol)).json()
+    assert [x["listing_id"] for x in first + rest] == made[::-1]
+
+
+async def test_a_refund_takes_its_period_back(mk: Market) -> None:
+    carol, dave = await mk.user("carol", ["lead"]), await mk.user("dave", [])
+    listed = await mk.http.post("/v1/marketplace/listings", json=monthly(), headers=carol)
+    path = f"/v1/marketplace/listings/{listed.json()['listing_id']}"
+
+    async def subscribe() -> dict[str, Any]:
+        r = await mk.http.post(f"{path}/subscribe", headers=dave)
+        assert r.status_code == 201, r.text
+        body: dict[str, Any] = r.json()
+        return body
+
+    async def until() -> int:
+        [held] = (await mk.http.get("/v1/marketplace/entitlements", headers=dave)).json()
+        return int(held["active_until"])
+
+    first, second = await subscribe(), await subscribe()
+    start = first["active_until"] - 30 * DAY_MS
+    mk.clock.now = start + 10 * DAY_MS
+    # A third of the first period is used up; the rest of it goes, the second month stays.
+    await refund(mk, first["charge_id"], dave, carol)
+    assert await until() == pytest.approx(start + 40 * DAY_MS, abs=100)
+    await refund(mk, second["charge_id"], dave, carol)
+    assert await until() <= mk.clock.now
+    run = await mk.http.post(f"{path}/run", json=AUDIT, headers=dave)
+    assert run.status_code == 403
+
+    # A period from before a new start has nothing to do with it.
+    third = await subscribe()
+    assert (await mk.http.post(f"{path}/unsubscribe", headers=dave)).status_code == 204
+    mk.clock.now += DAY_MS
+    fourth = await subscribe()
+    await refund(mk, third["charge_id"], dave, carol)
+    assert await until() == fourth["active_until"]
+
+
+async def test_a_creator_does_not_suspend_the_strategy_of_another(mk: Market) -> None:
+    carol, dave = await mk.user("carol", ["lead"]), await mk.user("dave", ["lead-2"])
+    lid, h = await mk.listed(carol)
+    r = await mk.http.post(
+        "/v1/marketplace/listings", json=strategy_listing(leader_account="lead-2"), headers=dave
+    )
+    twin = r.json()["listing_id"]
+    await mk.earn(carol, h)
+    live = await mk.http.post(f"/v1/marketplace/listings/{lid}/promote", headers=carol)
+    assert live.status_code == 200, live.text
+
+    async def suspend(listing_id: str, who: dict[str, str]) -> None:
+        path = f"/v1/marketplace/listings/{listing_id}/suspend"
+        r = await mk.http.post(path, json={"note": ""}, headers=who)
+        assert r.json()["stage"] == "suspended", r.text
+
+    async def trades(order_id: str) -> int:
+        body = bracket(order_id, "live", h, entry_price=99.0)
+        return (await mk.http.post("/v1/brackets", json=body, headers=carol)).status_code
+
+    await suspend(twin, dave)
+    assert await trades("l1") == 201
+    await suspend(twin, ADMIN)  # the administrator's word is about the strategy
+    assert await trades("l2") == 403
+
+
+async def test_a_follower_copies_a_listing_once_per_account(
+    mk: Market, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    carol = await mk.user("carol", ["lead"])
+    frank = await mk.user("frank", ["frank-1", "frank-2", "frank-3"])
+    lid, _ = await mk.listed(carol)
+    first = await mk.copying(frank, lid, "frank-1")
+    path = "/v1/copy/subscriptions"
+    body = {"listing_id": lid, "venue": "paper", "follower_equity": 200.0}
+    twice = await mk.http.post(path, json={**body, "account_id": "frank-1"}, headers=frank)
+    assert twice.status_code == 422
+    assert first in twice.json()["detail"]
+    monkeypatch.setattr(copytrade, "MAX_ACTIVE", 2)
+    r = await mk.http.post(path, json={**body, "account_id": "frank-2"}, headers=frank)
+    assert r.status_code == 201, r.text
+    many = await mk.http.post(path, json={**body, "account_id": "frank-3"}, headers=frank)
+    assert many.status_code == 422
+    assert "2 active" in many.json()["detail"]
+
+    # Stopping one makes room, and it does not come back beside its successor.
+    assert (await mk.http.post(f"{path}/{first}/stop", headers=frank)).status_code == 200
+    again = await mk.http.post(path, json={**body, "account_id": "frank-1"}, headers=frank)
+    assert again.status_code == 201, again.text
+    back = await mk.http.post(f"{path}/{first}/resume", headers=frank)
+    assert back.status_code == 422
+    assert again.json()["sub_id"] in back.json()["detail"]
+
+
+@pytest.mark.usefixtures("unchecked")
+@pytest.mark.parametrize("moment", ["preview", "submit"])
+@pytest.mark.parametrize("filled", [False, True])
+async def test_a_follower_who_stops_while_a_copy_goes_out_keeps_no_position(
+    mk: Market, monkeypatch: pytest.MonkeyPatch, moment: str, filled: bool
+) -> None:
+    carol, frank = await mk.user("carol", ["lead"]), await mk.user("frank", ["frank-paper"])
+    lid, module_hash = await mk.listed(carol)
+    sub = await mk.copying(frank, lid, "frank-paper")
+    await mk.book("paper", [[99.5, 50.0]], [[100.0 if filled else 101.0, 50.0]])
+    call = getattr(mk.engine, moment)
+
+    async def stopping(*args: Any, **kwargs: Any) -> Any:
+        account = args[1].account_id if moment == "preview" else args[0].account_id
+        result = await call(*args, **kwargs)
+        if account == "frank-paper":
+            await mk.engine.idle()
+            r = await mk.http.post(f"/v1/copy/subscriptions/{sub}/stop", headers=frank)
+            assert r.status_code == 200, r.text
+        return result
+
+    monkeypatch.setattr(mk.engine, moment, stopping)
+    await mk.lead("l1", module_hash)
+    await mk.settle()
+    sent = mk.engine.store.brackets("frank-paper")
+    if moment == "preview":
+        assert sent == []
+        return
+    [copy] = [mk.engine.get(b.order_id) for b in sent]
+    assert copy.terminal
+    assert copy.progress.position == 0
+    assert (copy.progress.entry_filled > 0) == filled
+    assert not mk.engine.get("l1").terminal

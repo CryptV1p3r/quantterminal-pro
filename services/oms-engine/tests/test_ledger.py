@@ -3,8 +3,10 @@ brackets, resolved from their fills, screened, and kept in a signed, append-only
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
+import threading
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -13,10 +15,15 @@ import httpx
 import pytest
 from test_api import BOOK, BRACKET, TOKEN, make_engine, settle
 
-from quantterminal import VerifiedSignal
+from quantterminal import VerifiedSignal, social
 from quantterminal_oms.api import create_app
 from quantterminal_oms.attest import Attestor, verify
-from quantterminal_oms.domain import CancelRequested, StopMoveRequested
+from quantterminal_oms.domain import (
+    CancelRequested,
+    OrderFilled,
+    OrderRejected,
+    StopMoveRequested,
+)
 from quantterminal_oms.engine import Engine
 from quantterminal_oms.identity import ADMIN_ID, Identity, Principal
 from quantterminal_oms.ledger import (
@@ -143,7 +150,8 @@ async def test_a_call_is_published_from_its_bracket_and_resolved_by_it(desk: Des
     assert r_multiple == realized_r(b, 100.0, 95.0)
     assert resolved["signal"]["resolution_ts"] >= signal.entry_ts
     assert VerifiedSignal.model_validate(resolved["signal"]).issues() == []
-    author = (await desk.http.get(f"/v1/social/authors/{desk.ids['alice']}", headers=bob)).json()
+    path = f"/v1/social/authors/{desk.ids['alice']}"
+    author = (await desk.http.get(path, params={"simulated": True}, headers=bob)).json()
     assert author["calls"] == 1
     assert author["score"] > 50.0
     assert resolved["resolution"]["reputation_score"] == pytest.approx(author["score"], abs=1e-6)
@@ -363,3 +371,181 @@ async def test_calls_resolve_after_a_restart(tmp_path: Path) -> None:
 
 def desk_signal_unresolved(ledger: SignalLedger, signal_id: str) -> bool:
     return ledger.signal(signal_id)["resolution"] is None
+
+
+async def published(desk: Desk, who: dict[str, str], order_id: str, **changes: Any) -> str:
+    """A new bracket of ``who`` and the call it backs; the call's id."""
+    r = await desk.http.post("/v1/brackets", json=bracket(order_id, **changes), headers=who)
+    assert r.status_code == 201, r.text
+    call = {"order_id": order_id, "text": f"Long {order_id}."}
+    r = await desk.http.post("/v1/social/signals", json=call, headers=who)
+    assert r.status_code == 201, r.text
+    return str(r.json()["signal"]["signal_id"])
+
+
+async def test_a_call_does_not_show_the_account_or_its_money(desk: Desk) -> None:
+    alice, bob = await desk.user("alice", ["acct"]), await desk.user("bob", [])
+    await desk.book(BOOK["bids"], BOOK["asks"])
+    signal_id = await published(desk, alice, "b1", qty=0.75)
+    await desk.book([[99.5, 5.0]], [[100.0, 5.0]])
+    await desk.book([[120.0, 5.0]], [[120.5, 5.0]])
+    view = (await desk.http.get(f"/v1/social/signals/{signal_id}", headers=bob)).json()
+    assert view["execution"] == {
+        "order_id": "b1",
+        "venue": "paper",
+        "simulated": True,
+        "side": "BUY",
+        "entry_type": "LIMIT",
+        "state": "ENTRY_SUBMITTED",
+    }
+    assert view["resolution"]["close_reason"] == "take-profits filled"
+    assert sorted(view["resolution"]) == ["close_reason", "reputation_score"]
+    entries = (await desk.http.get("/v1/social/ledger", headers=bob)).text
+    for private in ("account_id", "acct", "qty", "0.75", "realized_pnl", "fees", "entry_filled"):
+        assert private not in entries, private
+
+
+async def test_a_call_gives_the_reason_of_a_rejection_in_fixed_words(desk: Desk) -> None:
+    alice = await desk.user("alice", ["acct"])
+    await desk.book(BOOK["bids"], BOOK["asks"])
+    signal_id = await published(desk, alice, "b1")
+    [entry] = desk.engine.get("b1").orders.values()
+    refusal = OrderRejected(
+        ts=desk.engine.clock(), client_id=entry.client_id, reason="account 12345 has 17.20 USD"
+    )
+    await desk.engine._on_venue_event("paper", refusal)
+    assert "17.20" in (desk.engine.get("b1").progress.close_reason or "")
+    view = desk.ledger.signal(signal_id)
+    assert view["resolution"]["close_reason"] == "entry rejected"
+
+
+async def test_paper_and_live_calls_are_scored_apart(desk: Desk) -> None:
+    alice, bob = await desk.user("alice", ["acct"]), await desk.user("bob", ["bob-acct"])
+
+    async def win(who: dict[str, str], order_id: str, account: str) -> dict[str, Any]:
+        await desk.book(BOOK["bids"], BOOK["asks"])
+        signal_id = await published(desk, who, order_id, account_id=account)
+        await desk.book([[99.5, 5.0]], [[100.0, 5.0]])
+        await desk.book([[120.0, 5.0]], [[120.5, 5.0]])
+        return desk.ledger.signal(signal_id)
+
+    for n in range(3):
+        await win(alice, f"p{n}", "acct")
+    desk.paper.simulated = False
+    first = await win(alice, "l0", "acct")
+    assert first["signal"]["reputation_score"] == 50.0  # three paper wins say nothing about it
+    for n in range(2):
+        await win(bob, f"b{n}", "bob-acct")
+    board = (await desk.http.get("/v1/social/leaderboard", headers=bob)).json()
+    assert [(a["author_name"], a["simulated"], a["calls"], a["published"]) for a in board] == [
+        ("bob", False, 2, 2),
+        ("alice", False, 1, 1),
+        ("alice", True, 3, 3),
+    ]
+    path = f"/v1/social/authors/{desk.ids['alice']}"
+    live = (await desk.http.get(path, headers=bob)).json()
+    paper = (await desk.http.get(path, params={"simulated": True}, headers=bob)).json()
+    assert (live["calls"], live["simulated"]) == (1, False)
+    assert (paper["calls"], paper["simulated"]) == (3, True)
+    assert paper["score"] > live["score"] > 50.0
+
+    # A new server reads the same records from the ledger.
+    again = SignalLedger(desk.ledger.path, desk.engine, desk.ledger.identity, desk.ledger.attestor)
+    assert [(a["author_name"], a["calls"]) for a in again.leaderboard()] == [
+        ("bob", 2),
+        ("alice", 1),
+        ("alice", 3),
+    ]
+    again.close()
+
+
+async def test_a_live_call_waits_for_the_fill_that_may_still_come(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    alice = await desk.user("alice", ["acct"])
+    await desk.book(BOOK["bids"], BOOK["asks"])
+    desk.paper.simulated = False
+    monkeypatch.setattr("quantterminal_oms.ledger.LATE_FILL_MS", 200)
+    crossed, unfilled = [await published(desk, alice, order_id) for order_id in ("c1", "c2")]
+    for order_id in ("c1", "c2"):
+        r = await desk.http.post(f"/v1/brackets/{order_id}/cancel", headers=alice)
+        assert r.status_code == 200, r.text
+    await settle(desk.engine, desk.paper)
+    assert desk.engine.get("c1").terminal
+    assert desk_signal_unresolved(desk.ledger, crossed)
+    # The venue reports a fill of the first entry that crossed its cancel.
+    [entry] = desk.engine.get("c1").orders.values()
+    fill = OrderFilled(
+        ts=desk.engine.clock(), client_id=entry.client_id, trade_id="t9", qty=1.0, price=100.0
+    )
+    await desk.engine._on_venue_event("paper", fill)
+    assert not desk.engine.get("c1").terminal
+    await asyncio.sleep(0.05)
+    desk.engine.clock.now += 200  # type: ignore[attr-defined]
+    await asyncio.sleep(0.4)
+    assert desk_signal_unresolved(desk.ledger, crossed)
+    view = desk.ledger.signal(unfilled)
+    assert view["signal"]["realized_r_multiple"] == 0.0
+    assert view["resolution"]["close_reason"] == "cancelled before any fill"
+
+
+async def test_reading_the_feed_and_the_board_again_costs_little(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    alice = await desk.user("alice", ["acct"])
+    await desk.book(BOOK["bids"], BOOK["asks"])
+    first = await published(desk, alice, "b0")
+    for n in range(1, 4):
+        await published(desk, alice, f"b{n}")
+    scored: list[object] = []
+    score = social.reputation
+
+    def counted(*args: Any, **kwargs: Any) -> Any:
+        scored.append(args)
+        return score(*args, **kwargs)
+
+    monkeypatch.setattr(social, "reputation", counted)
+    feed, board = desk.ledger.feed(), desk.ledger.leaderboard()
+    reads: list[str] = []
+    desk.ledger._con.set_trace_callback(reads.append)
+    scored.clear()
+    assert desk.ledger.feed() == feed
+    assert desk.ledger.leaderboard() == board
+    assert len(reads) == 1  # the ids of the calls
+    assert scored == []
+    desk.ledger._con.set_trace_callback(None)
+    # What changes is read again.
+    await desk.http.post("/v1/brackets/b0/cancel", headers=alice)
+    await settle(desk.engine, desk.paper)
+    changed = desk.ledger.feed()
+    assert [v["resolution"] is not None for v in changed] == [False, False, False, True]
+    assert changed[-1]["signal"]["signal_id"] == first
+    assert desk.ledger.leaderboard()[0]["calls"] == 1
+
+
+async def test_a_check_of_the_ledger_serves_everyone_who_asks(desk: Desk) -> None:
+    alice = await desk.user("alice", ["acct"])
+    await desk.book(BOOK["bids"], BOOK["asks"])
+    await published(desk, alice, "b0")
+    checks: list[int] = []
+    go = threading.Event()
+    check = desk.ledger.verify
+
+    def slow() -> dict[str, Any]:
+        checks.append(1)
+        assert go.wait(20)
+        return check()
+
+    desk.ledger.verify = slow  # type: ignore[method-assign]
+    asked = [
+        asyncio.create_task(desk.http.get("/v1/social/ledger/verify", headers=alice))
+        for _ in range(3)
+    ]
+    while not checks:
+        await asyncio.sleep(0.01)
+    await asyncio.sleep(0.05)
+    go.set()
+    answers = [r.json() for r in await asyncio.gather(*asked)]
+    assert len(checks) == 1
+    assert answers[0]["ok"] is True
+    assert answers[0] == answers[1] == answers[2]

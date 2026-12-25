@@ -45,6 +45,11 @@ class FakeTradovate:
     def __init__(self) -> None:
         self.account = {"id": 7001, "name": "DEMO123", "userId": 501, "active": True}
         self.contract = {"id": 4001, "name": "ESH6", "contractMaturityId": 3001}
+        self.contracts = {"ESH6": self.contract}
+        """What ``contract/find`` answers, by the name that is asked for."""
+        self.no_quotes: set[str] = set()
+        """Contracts whose quotes are refused (no market data subscription for them)."""
+        self.quoted: list[str] = []
         self.product = {"id": 2001, "name": "ES", "tickSize": 0.25, "valuePerPoint": 50.0}
         self.last = 6_000.0
         self.orders: dict[int, dict[str, Any]] = {}
@@ -177,7 +182,11 @@ class FakeTradovate:
                 },
             )
         elif endpoint == "md/subscribeQuote":
-            conn.quotes = payload.get("symbol") == self.contract["name"]
+            self.quoted.append(payload["symbol"])
+            if payload["symbol"] in self.no_quotes:
+                self._reply(conn, request_id, "no market data for this contract", 403)
+                return
+            conn.quotes = conn.quotes or payload["symbol"] == self.contract["name"]
             self._reply(conn, request_id, {"mode": "RealTime"})
             if conn.quotes:
                 self._quote(only=conn)
@@ -308,9 +317,8 @@ class FakeTradovate:
         return [self.account]
 
     def _contract_find(self, body: Any, params: dict[str, str]) -> Any:
-        if params.get("name") != self.contract["name"]:
-            return httpx.Response(404, text="Contract not found")
-        return self.contract
+        found = self.contracts.get(params["name"])
+        return found or httpx.Response(404, text="Contract not found")
 
     def _contract_item(self, body: Any, params: dict[str, str]) -> Any:
         return self.contract

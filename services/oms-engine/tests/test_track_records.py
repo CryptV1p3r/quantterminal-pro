@@ -4,6 +4,7 @@ records, and credentials that never reach storage, logs or responses."""
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -23,11 +24,14 @@ from test_api import TOKEN, make_engine
 from test_graduation import swing_bars
 
 from quantterminal import social
+from quantterminal_oms import track_records
 from quantterminal_oms.api import create_app
 from quantterminal_oms.attest import Attestor, canonical, sha256_hex, verify_envelope
 from quantterminal_oms.identity import Identity
 from quantterminal_oms.marketplace import Marketplace
 from quantterminal_oms.track_records import (
+    MAX_CHALLENGES,
+    MAX_PER_HOUR,
     TrackRecords,
     TrackRecordSettings,
     hyperliquid_points,
@@ -470,3 +474,88 @@ async def test_records_are_immutable_and_shown_only_where_their_owner_links_them
         desk.records._con.execute("UPDATE tr_records SET envelope = '{}'")
     with pytest.raises(sqlite3.DatabaseError, match="immutable"):
         desk.records._con.execute("DELETE FROM tr_records")
+
+
+async def test_a_user_verifies_one_account_at_a_time_and_a_few_an_hour(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    alice = await desk.user("alice", ["a"])
+    bob = await desk.user("bob", ["b"])
+    desk.upstream.flex_pending = 1
+    body = {"token": FLEX_TOKEN, "query_id": "123456"}
+    waits = asyncio.Event()
+    polled = asyncio.Event()
+
+    async def sleep(_: float) -> None:
+        polled.set()
+        await waits.wait()
+
+    monkeypatch.setattr(desk.records, "_sleep", sleep)
+    first = asyncio.ensure_future(
+        desk.http.post("/v1/track-records/ibkr", json=body, headers=alice)
+    )
+    await polled.wait()
+    asked = len(desk.upstream.seen)
+    second = await desk.http.post("/v1/track-records/ibkr", json=body, headers=alice)
+    assert second.status_code == 429
+    assert "one verification at a time" in second.json()["detail"]
+    assert len(desk.upstream.seen) == asked
+    # Another user does not wait for alice, and hers ends as usual.
+    key = {"api_key": API_KEY, "api_secret": API_SECRET}
+    other = await desk.http.post("/v1/track-records/binance", json=key, headers=bob)
+    assert other.status_code == 201
+    waits.set()
+    assert (await first).status_code == 201
+
+    # Failed ones count as well: they ask the exchange just the same.
+    now = desk.records.clock()
+    monkeypatch.setattr(desk.records, "clock", lambda: now)
+    wrong = {"api_key": "example" * 4, "api_secret": API_SECRET}
+    codes = [
+        (await desk.http.post("/v1/track-records/binance", json=wrong, headers=alice)).status_code
+        for _ in range(MAX_PER_HOUR)
+    ]
+    assert codes == [422] * (MAX_PER_HOUR - 1) + [429]
+    monkeypatch.setattr(desk.records, "clock", lambda: now + 3_600_001)
+    r = await desk.http.post("/v1/track-records/binance", json=key, headers=alice)
+    assert r.status_code == 201
+
+
+async def test_a_user_keeps_a_limited_number_of_records(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(track_records, "MAX_RECORDS", 1)
+    alice = await desk.user("alice", ["a"])
+    key = {"api_key": API_KEY, "api_secret": API_SECRET}
+    first = await desk.http.post("/v1/track-records/binance", json=key, headers=alice)
+    assert first.status_code == 201
+    asked = len(desk.upstream.seen)
+    r = await desk.http.post("/v1/track-records/binance", json=key, headers=alice)
+    assert r.status_code == 422
+    assert "at most 1 " in r.json()["detail"]
+    assert len(desk.upstream.seen) == asked
+
+
+async def test_open_challenges_are_few_and_old_ones_are_removed(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    alice = await desk.user("alice", ["a"])
+    bob = await desk.user("bob", ["b"])
+    now = desk.records.clock()
+    monkeypatch.setattr(desk.records, "clock", lambda: now)
+
+    async def ask(who: dict[str, str]) -> httpx.Response:
+        return await desk.http.post(
+            "/v1/track-records/hyperliquid/challenge",
+            json={"address": Account.create().address},
+            headers=who,
+        )
+
+    assert [(await ask(alice)).status_code for _ in range(MAX_CHALLENGES)] == [201] * MAX_CHALLENGES
+    refused = await ask(alice)
+    assert refused.status_code == 422
+    assert "wait" in refused.json()["detail"]
+    assert (await ask(bob)).status_code == 201
+    monkeypatch.setattr(desk.records, "clock", lambda: now + 600_001)
+    assert (await ask(alice)).status_code == 201
+    assert desk.records._read("SELECT count(*) FROM tr_challenges") == [(1,)]

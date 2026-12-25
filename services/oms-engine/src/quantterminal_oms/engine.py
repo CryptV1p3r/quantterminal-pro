@@ -52,6 +52,7 @@ from .domain import (
 )
 from .graduation import GraduationLock, StrategyNotGraduatedError
 from .machine import (
+    CANCELLED_MS,
     InvalidRequestError,
     InvariantViolationError,
     ManagedBracket,
@@ -76,10 +77,12 @@ Listener = Callable[[ManagedBracket], None]
 Guard = Callable[[UserRequest], None]
 """Raises ``InvalidRequestError`` for a user request another part of the server must refuse."""
 
-LATE_FILL_MS = 15 * 60_000
+LATE_FILL_MS = CANCELLED_MS
 """A fill this old for a bracket that has ended is not acted on: the position may have been
 closed by hand since (streams replay past fills when they connect)."""
 CONFIRM_ATTEMPTS = 5
+MAX_ACTIVE = 200
+"""Active brackets of one account: every price works through all of them on its market."""
 
 
 def now_ms() -> int:
@@ -114,6 +117,7 @@ class Engine:
         audit_s: float | None = 30.0,
         confirm_s: float | None = 5.0,
         graduation: GraduationLock | None = None,
+        max_active: int = MAX_ACTIVE,
     ) -> None:
         self.store = store
         self.graduation = graduation
@@ -121,6 +125,7 @@ class Engine:
         self.clock = clock
         self.retry = retry or RetryPolicy()
         self.quiet_save_ms = quiet_save_ms
+        self.max_active = max_active
         self.audit_s = audit_s
         self.confirm_s = confirm_s
         """How long after an order is cancelled it is looked up once more for missed fills."""
@@ -225,6 +230,7 @@ class Engine:
         market (without a lock, only to simulated venues); raises ``StrategyNotGraduatedError``
         otherwise."""
         venue = self._venue(order.venue)
+        venue.require_account(order.account_id)
         now = self.clock()
         if self.graduation is not None:
             self.graduation.require(
@@ -240,6 +246,12 @@ class Engine:
             b = b.model_copy(update={"strategy_hash": strategy_hash})
         if b.order_id in self._brackets:
             raise InvalidRequestError(f"bracket {b.order_id} already exists")
+        active = sum(o.order.account_id == order.account_id for o in self._brackets.values())
+        if active >= self.max_active:
+            raise InvalidRequestError(
+                f"account {order.account_id} has {active} active brackets, the most this server"
+                " manages for one account"
+            )
         async with self._locks[b.order_id]:
             commands = start(b, now)
             self.store.create(b, commands)
@@ -270,14 +282,20 @@ class Engine:
         return list(self._brackets.values())
 
     async def positions(self, account_id: str, venue: str | None = None) -> list[PortfolioPosition]:
-        names = [venue] if venue is not None else sorted(self.venues)
+        names = (
+            [venue]
+            if venue is not None
+            else [name for name in sorted(self.venues) if self.venues[name].holds(account_id)]
+        )
         out: list[PortfolioPosition] = []
         for name in names:
             out += await self._venue(name).positions(account_id)
         return out
 
     async def preview(self, venue: str, request: PreviewRequest) -> ExecutionPreview:
-        return await self._venue(venue).preview(request)
+        found = self._venue(venue)
+        found.require_account(request.account_id)
+        return await found.preview(request)
 
     # -- events -----------------------------------------------------------------------------------
 
@@ -291,7 +309,7 @@ class Engine:
             return
         order_id = self._by_client.get(client_id) or self.store.bracket_of(client_id)
         if order_id is None or (
-            order_id not in self._brackets and not self._is_late_fill(venue, event)
+            order_id not in self._brackets and not self._is_late_fill(venue, order_id, event)
         ):
             log.info(
                 "%s reported %s for order %s, not a working bracket", venue, event.kind, client_id
@@ -300,9 +318,9 @@ class Engine:
         self._attempts.pop(client_id, None)
         await self._apply(order_id, event)
 
-    def _is_late_fill(self, venue: str, event: Event) -> bool:
+    def _is_late_fill(self, venue: str, order_id: str, event: Event) -> bool:
         """Whether ``event`` is a new fill of a bracket that has only just ended."""
-        if not isinstance(event, OrderFilled) or self.store.has_fill(venue, event.trade_id):
+        if not isinstance(event, OrderFilled) or self.store.has_fill(order_id, event.trade_id):
             return False
         if self.clock() - event.ts <= LATE_FILL_MS:
             return True
@@ -321,7 +339,7 @@ class Engine:
             try:
                 await self._apply(b.order_id, event)
                 for update in updates:
-                    if _wants_atr(b, update):
+                    if _trails(b, update.venue, update.symbol, update.timeframe, update.period):
                         await self._apply(b.order_id, update)
             except Exception:  # the other brackets on this instrument still need the price
                 log.exception("bracket %s: price %s was not applied", b.order_id, event.price)
@@ -333,9 +351,7 @@ class Engine:
                 if not isinstance(event, OrderFilled):
                     return
                 current = self.store.load(order_id)
-            if isinstance(event, OrderFilled) and self.store.has_fill(
-                current.order.venue, event.trade_id
-            ):
+            if isinstance(event, OrderFilled) and self.store.has_fill(order_id, event.trade_id):
                 return
             nxt = current.model_copy(deep=True)
             try:
@@ -361,6 +377,8 @@ class Engine:
             self._quiet_saved[order_id] = nxt.updated_at
             self._dirty.discard(order_id)
             self._remember(nxt)
+            for client_id in current.orders.keys() - nxt.orders.keys():
+                self._by_client.pop(client_id, None)
             self._notify(nxt)
             self._send(order_id, commands)
             self._wake_for_retry(nxt)
@@ -568,6 +586,11 @@ class Engine:
                 self._attempts.pop(client_id, None)
             self._quiet_saved.pop(b.order_id, None)
             self._dirty.discard(b.order_id)
+            trail = b.policy.atr_trail
+            if trail is not None:
+                key = (b.order.venue, b.order.symbol, trail.timeframe, trail.period)
+                if not any(_trails(other, *key) for other in self._brackets.values()):
+                    self.atr.release(*key)
         else:
             self._brackets[b.order_id] = b
 
@@ -607,6 +630,8 @@ class Engine:
         if trail is None:
             return
         history = await venue.history(b.order.symbol, trail.timeframe, max(200, 10 * trail.period))
+        if b.order_id not in self._brackets:
+            return  # it ended meanwhile
         update = self.atr.track(
             b.order.venue, b.order.symbol, trail.timeframe, trail.period, history, self.clock()
         )
@@ -641,13 +666,13 @@ def _on(b: ManagedBracket, venue: str, symbol: str) -> bool:
     return b.order.venue == venue and b.order.symbol == symbol
 
 
-def _wants_atr(b: ManagedBracket, update: AtrUpdate) -> bool:
+def _trails(b: ManagedBracket, venue: str, symbol: str, timeframe: str, period: int) -> bool:
     trail = b.policy.atr_trail
     return (
         trail is not None
-        and _on(b, update.venue, update.symbol)
-        and trail.timeframe == update.timeframe
-        and trail.period == update.period
+        and _on(b, venue, symbol)
+        and trail.timeframe == timeframe
+        and trail.period == period
     )
 
 

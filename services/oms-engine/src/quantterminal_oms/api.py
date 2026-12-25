@@ -21,6 +21,7 @@ import asyncio
 import contextlib
 import re
 import uuid
+from collections import Counter
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from typing import Annotated, Any, Literal
@@ -48,6 +49,7 @@ from .auth import (
     AdminOnly,
     BodyLimit,
     Caller,
+    KnownCaller,
     LocalOnly,
     accept,
     accept_with_first_message,
@@ -78,6 +80,7 @@ from .graduation import (
 )
 from .identity import ADMIN_ID, Identity, IdentityError, Principal, UnknownUserError, User
 from .keys import DelegatedKey, KeyVault, VaultError
+from .limits import Rate
 from .machine import InvalidRequestError, ManagedBracket
 from .notify import PushNotifier, PushSubscription
 from .reverse import StillClosingError, reverse
@@ -93,6 +96,13 @@ from .venues.base import BookLevel, ExecutionPreview, OrderBook, PreviewRequest,
 from .venues.hyperliquid import HyperliquidAgents
 from .venues.paper import PaperVenue
 from .workers import BusyError, owner_of
+
+MAX_STREAMS = 20
+"""Open ``/v1/stream`` connections of one user (the administrator has no limit)."""
+STREAM_QUEUE = 1_000
+"""Updates a stream may be behind before it is closed (4408)."""
+MAX_MOVES = 120
+"""Moved stops, targets and entries of one user in a minute."""
 
 # -- request and response models ------------------------------------------------------------------
 
@@ -561,6 +571,7 @@ def create_app(
     app = FastAPI(title="QuantTerminal OMS", version=__version__, lifespan=lifespan)
     app.state.resolve = resolve
     app.add_middleware(BodyLimit)
+    app.add_middleware(KnownCaller, resolve=resolve)
     if cors_origins:
         app.add_middleware(
             CORSMiddleware,
@@ -572,6 +583,19 @@ def create_app(
         )
     if token is None:
         app.add_middleware(LocalOnly, origins=cors_origins)
+
+    moves = Rate(MAX_MOVES, 60_000)
+    streams: Counter[str] = Counter()
+
+    def may_move(who: Principal) -> None:
+        """Some venues can only replace an order to move it, and each of them counts the orders
+        this server sends."""
+        if who.admin:
+            return
+        now = engine.clock()
+        if moves.full(who.user_id, now):
+            raise BusyError("too many moved orders in a minute; wait a moment")
+        moves.add(who.user_id, now)
 
     def own_bracket(who: Principal, order_id: str) -> ManagedBracket:
         b = engine.get(order_id)
@@ -836,12 +860,14 @@ def create_app(
     @router.patch("/v1/brackets/{order_id}/stop")
     async def move_stop(order_id: str, body: StopIn, who: Caller) -> BracketView:
         own_bracket(who, order_id)
+        may_move(who)
         event = StopMoveRequested(ts=engine.clock(), order_id=order_id, stop_price=body.stop_price)
         return BracketView.of(await engine.request(event))
 
     @router.patch("/v1/brackets/{order_id}/targets/{leg_id}")
     async def move_target(order_id: str, leg_id: str, body: TargetIn, who: Caller) -> BracketView:
         own_bracket(who, order_id)
+        may_move(who)
         event = TargetMoveRequested(
             ts=engine.clock(), order_id=order_id, leg_id=leg_id, target_price=body.target_price
         )
@@ -851,6 +877,7 @@ def create_app(
     async def move_entry(order_id: str, body: EntryIn, who: Caller) -> BracketView:
         """Moves a resting entry nothing has filled yet, with its exits or without them."""
         own_bracket(who, order_id)
+        may_move(who)
         event = EntryMoveRequested(
             ts=engine.clock(),
             order_id=order_id,
@@ -1399,36 +1426,47 @@ def create_app(
         who = await accept(socket)
         if who is None:
             return
-        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=10_000)
+        if not who.admin and streams[who.user_id] >= MAX_STREAMS:
+            await socket.close(code=4429)
+            return
+        streams[who.user_id] += 1
+        queue: asyncio.Queue[ManagedBracket | AlertEvent | SmartAlertEvent] = asyncio.Queue(
+            maxsize=STREAM_QUEUE
+        )
+        ended = asyncio.Event()
+        code = 4401
 
-        def put(message: dict[str, Any]) -> None:
+        def end(why: int) -> None:
+            nonlocal code
+            if not ended.is_set():
+                code = why
+                ended.set()
+                sender.cancel()  # nothing that is queued goes out any more
+
+        def put(item: ManagedBracket | AlertEvent | SmartAlertEvent) -> None:
+            # A client that does not keep up starts again from the current brackets.
             if queue.full():
-                queue.get_nowait()  # a slow client loses the oldest update, never the newest
-            queue.put_nowait(message)
+                end(4408)
+            else:
+                queue.put_nowait(item)
 
         def push(b: ManagedBracket) -> None:
             if who.owns(b.order.account_id):
-                put({"type": "bracket", "data": _json(BracketView.of(b))})
-
-        def push_alert(event: AlertEvent) -> None:
-            put({"type": "alert", "data": event.model_dump(mode="json")})
-
-        def push_smart(event: SmartAlertEvent) -> None:
-            put({"type": "smart_alert", "data": event.model_dump(mode="json")})
+                put(b)
 
         unsubscribe = engine.listen(push)
-        unsubscribe_alerts = alerts.listen(push_alert) if alerts is not None and who.admin else None
+        unsubscribe_alerts = alerts.listen(put) if alerts is not None and who.admin else None
         unsubscribe_smart = (
-            smart_alerts.listen(push_smart) if smart_alerts is not None and who.admin else None
+            smart_alerts.listen(put) if smart_alerts is not None and who.admin else None
         )
 
         async def pump() -> None:
             for b in engine.active():
                 if not who.owns(b.order.account_id):
                     continue
-                await socket.send_json({"type": "bracket", "data": _json(BracketView.of(b))})
+                await socket.send_json(_stream_message(b))
             while True:
-                await socket.send_json(await queue.get())
+                await socket.send_json(_stream_message(await queue.get()))
 
         async def read() -> None:
             # Reading is how a disconnect (or server shutdown) is noticed; clients send nothing.
@@ -1436,18 +1474,19 @@ def create_app(
                 continue
 
         sender, reader = asyncio.create_task(pump()), asyncio.create_task(read())
-        revoked = asyncio.Event()
 
         def changed(user_id: str) -> None:
             if user_id == who.user_id:
-                sender.cancel()  # not even what is queued goes out with the old access
-                revoked.set()
+                end(4401)
 
         unsubscribe_identity = identity.listen(changed) if identity is not None else None
-        ended = asyncio.create_task(revoked.wait())
+        ending = asyncio.create_task(ended.wait())
         try:
-            await asyncio.wait({reader, ended}, return_when=asyncio.FIRST_COMPLETED)
+            await asyncio.wait({reader, ending}, return_when=asyncio.FIRST_COMPLETED)
         finally:
+            streams[who.user_id] -= 1
+            if not streams[who.user_id]:
+                del streams[who.user_id]
             if unsubscribe_identity is not None:
                 unsubscribe_identity()
             unsubscribe()
@@ -1455,18 +1494,21 @@ def create_app(
                 unsubscribe_alerts()
             if unsubscribe_smart is not None:
                 unsubscribe_smart()
-            for task in (sender, reader, ended):
+            for task in (sender, reader, ending):
                 task.cancel()
-            await asyncio.gather(sender, reader, ended, return_exceptions=True)
-        if revoked.is_set():
+            await asyncio.gather(sender, reader, ending, return_exceptions=True)
+        if ended.is_set():
             with contextlib.suppress(Exception):  # the client may have left meanwhile
-                await socket.close(code=4401)
+                await socket.close(code=code)
 
     return app
 
 
-def _json(view: BracketView) -> dict[str, Any]:
-    return view.model_dump(mode="json")
+def _stream_message(item: ManagedBracket | AlertEvent | SmartAlertEvent) -> dict[str, Any]:
+    if isinstance(item, ManagedBracket):
+        return {"type": "bracket", "data": BracketView.of(item).model_dump(mode="json")}
+    kind = "alert" if isinstance(item, AlertEvent) else "smart_alert"
+    return {"type": kind, "data": item.model_dump(mode="json")}
 
 
 def _span(message: str) -> tuple[int, int]:

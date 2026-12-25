@@ -134,6 +134,7 @@ class VenueOrder(_Model):
     filled_qty: float = 0.0
     avg_fill_price: float | None = None
     reason: str | None = None
+    cancelled_at: int | None = None
 
     @property
     def remaining(self) -> float:

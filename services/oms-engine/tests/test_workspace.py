@@ -10,14 +10,17 @@ from typing import Any
 
 import pytest
 import websockets
+from helpers import bracket_order
 from pycrdt import Doc, Map
 from test_api import BOOK, BRACKET, TOKEN
 from test_collab import ADMIN, YClient, eventually, running, user
 from test_graduation import SPEC, Clock, LiveStandIn
 
+from quantterminal_oms import workspace
 from quantterminal_oms.collab import Collab
+from quantterminal_oms.domain import BracketPolicy
 from quantterminal_oms.engine import Engine, RetryPolicy
-from quantterminal_oms.identity import Identity
+from quantterminal_oms.identity import Identity, Principal
 from quantterminal_oms.store import Store
 from quantterminal_oms.venues.paper import PaperConfig, PaperVenue
 from quantterminal_oms.workspace import WorkspaceReconciler, WorkspaceSettings
@@ -153,3 +156,99 @@ async def test_live_venues_are_refused_and_pending_orders_survive_a_restart(
     await reconciler.stop()
     await engine.stop()
     assert TOKEN
+
+
+async def test_a_long_queue_leaves_time_for_the_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(workspace, "MAX_PER_PASS", 5)
+    clock = Clock()
+    db = tmp_path / "oms.sqlite"
+    paper = PaperVenue({"BTC-USDT": SPEC}, config=PaperConfig(latency_ms=0), clock=clock)
+    engine = Engine(Store(db), {"paper": paper}, clock=clock)
+    await engine.start()
+    identity = Identity(db)
+    collab = Collab(db, identity, clock=clock)
+    names = {}
+    for who in ("dave", "erin"):
+        user, _ = identity.create(who, [who], clock())
+        names[who] = f"workspace:{user.user_id}"
+    dave = Principal(user_id=names["dave"][10:], name="dave", admin=False)
+    reconciler = WorkspaceReconciler(collab, engine, identity)
+    await reconciler.start()
+
+    def many(doc: Doc[Any]) -> None:
+        for i in range(12):
+            queue_order(doc, f"d{i:02}", clock(), account_id="nobody")
+
+    collab.write(names["dave"], many)
+    collab.write(names["erin"], lambda doc: queue_order(doc, "e1", clock(), account_id="erin"))
+    done: list[tuple[str, int]] = []
+    inner = reconciler.reconcile
+
+    async def seen(name: str) -> list[dict[str, Any]]:
+        written = await inner(name)
+        done.append((name, len(written)))
+        return written
+
+    monkeypatch.setattr(reconciler, "reconcile", seen)
+    # Many updates of one document wait in the queue once.
+    for _ in range(50):
+        reconciler._on_update(names["dave"], collab.document(names["dave"]), dave)
+    reconciler._on_update(names["erin"], collab.document(names["erin"]), dave)
+    await reconciler.idle()
+    d, e = names["dave"], names["erin"]
+    assert done == [(d, 5), (e, 1), (d, 5), (d, 2)]
+    assert len(collab.document(d).get("results", type=Map)) == 12
+
+    # A workspace with too many orders is left alone.
+    monkeypatch.setattr(workspace, "MAX_ORDERS", 13)
+    for i in range(13):
+        collab.write(e, lambda doc, i=i: queue_order(doc, f"m{i}", clock()))  # type: ignore[misc]
+    assert await inner(e) == []
+    await reconciler.stop()
+    await engine.stop()
+
+
+async def test_settled_orders_are_removed_after_a_while(tmp_path: Path) -> None:
+    clock = Clock()
+    db = tmp_path / "oms.sqlite"
+    paper = PaperVenue({"BTC-USDT": SPEC}, config=PaperConfig(latency_ms=0), clock=clock)
+    engine = Engine(Store(db), {"paper": paper}, clock=clock)
+    await engine.start()
+    identity = Identity(db)
+    collab = Collab(db, identity, clock=clock)
+    user, _ = identity.create("frank", ["frank"], clock())
+    name = f"workspace:{user.user_id}"
+    reconciler = WorkspaceReconciler(collab, engine, identity)
+    collab.write(name, lambda doc: queue_order(doc, "a", clock(), account_id="frank"))
+    assert [r["status"] for r in await reconciler.reconcile(name)] == ["placed"]
+    clock.now += workspace.KEEP_MS + 1
+    collab.write(name, lambda doc: queue_order(doc, "b", clock(), account_id="frank"))
+    await reconciler.reconcile(name)
+    doc = collab.document(name)
+    assert set(doc.get("orders", type=Map).keys()) == {"b"}
+    assert set(doc.get("results", type=Map).keys()) == {"b"}
+    # The same order again, from a copy of the queue: it is too old by now, or placed already.
+    collab.write(name, lambda doc: queue_order(doc, "a", clock(), account_id="frank"))
+    assert [r["status"] for r in await reconciler.reconcile(name)] == ["placed"]
+    assert len(engine.store.brackets(limit=None)) == 2
+    await engine.stop()
+
+
+async def test_a_bracket_of_someone_else_is_not_the_queued_order(tmp_path: Path) -> None:
+    clock = Clock()
+    db = tmp_path / "oms.sqlite"
+    paper = PaperVenue({"BTC-USDT": SPEC}, config=PaperConfig(latency_ms=0), clock=clock)
+    engine = Engine(Store(db), {"paper": paper}, clock=clock)
+    await engine.start()
+    await engine.submit(bracket_order(order_id="ws-x1", account_id="mallory"), BracketPolicy())
+    identity = Identity(db)
+    collab = Collab(db, identity, clock=clock)
+    user, _ = identity.create("grace", ["grace"], clock())
+    name = f"workspace:{user.user_id}"
+    collab.write(name, lambda doc: queue_order(doc, "x1", clock(), account_id="grace"))
+    [result] = await WorkspaceReconciler(collab, engine, identity).reconcile(name)
+    assert result["status"] == "refused"
+    assert "already in use" in result["reason"]
+    await engine.stop()

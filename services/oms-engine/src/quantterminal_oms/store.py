@@ -27,6 +27,8 @@ from .machine import ManagedBracket
 log = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
+MARKET_MARK = "\x1f"
+"""Between a trade id and its symbol in the key of a fill, see ``_stored_as``."""
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -119,6 +121,20 @@ class Fill:
     ts: int
 
 
+def _stored_as(con: sqlite3.Connection, venue: str, symbol: str, trade_id: str) -> str | None:
+    """The key a new trade is stored under, ``None`` if it is stored already. Some venues number
+    the trades of each market from one: a number that another market has taken gets the symbol."""
+    marked = f"{trade_id}{MARKET_MARK}{symbol}"
+    rows = con.execute(
+        "SELECT f.trade_id, b.symbol FROM fills f JOIN brackets b ON b.order_id = f.order_id"
+        " WHERE f.venue = ? AND f.trade_id IN (?, ?)",
+        (venue, trade_id, marked),
+    ).fetchall()
+    if any(key == marked or taken_by == symbol for key, taken_by in rows):
+        return None
+    return marked if rows else trade_id
+
+
 _ROLES: dict[str, OrderRole] = {"ENTRY": "ENTRY", "STOP": "STOP", "FLATTEN": "FLATTEN"}
 
 
@@ -131,7 +147,7 @@ def _fill(row: tuple[Any, ...]) -> Fill:
     exit_side: Side = "SELL" if entry == "BUY" else "BUY"
     return Fill(
         order_id=str(order_id),
-        trade_id=str(trade_id),
+        trade_id=str(trade_id).removesuffix(f"{MARKET_MARK}{symbol}"),
         role=role,
         venue=str(venue),
         symbol=str(symbol),
@@ -229,18 +245,15 @@ class Store:
             if updated.rowcount != 1:
                 raise UnknownBracketError(b.order_id)
             if isinstance(event, OrderFilled):
-                seen = con.execute(
-                    "SELECT 1 FROM fills WHERE venue = ? AND trade_id = ?",
-                    (b.order.venue, event.trade_id),
-                ).fetchone()
-                if seen:
+                key = _stored_as(con, b.order.venue, b.order.symbol, event.trade_id)
+                if key is None:
                     raise DuplicateFillError(f"{b.order.venue} trade {event.trade_id}")
                 con.execute(
                     "INSERT INTO fills (venue, trade_id, client_id, order_id, qty, price, fee, ts)"
                     " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         b.order.venue,
-                        event.trade_id,
+                        key,
                         event.client_id,
                         b.order_id,
                         event.qty,
@@ -348,10 +361,16 @@ class Store:
         rows = self._read("SELECT order_id FROM venue_orders WHERE client_id = ?", (client_id,))
         return str(rows[0][0]) if rows else None
 
-    def has_fill(self, venue: str, trade_id: str) -> bool:
-        return bool(
-            self._read("SELECT 1 FROM fills WHERE venue = ? AND trade_id = ?", (venue, trade_id))
-        )
+    def has_fill(self, order_id: str, trade_id: str) -> bool:
+        """Whether a trade on the market of bracket ``order_id`` is stored already."""
+        with self._lock:
+            market = self._con.execute(
+                "SELECT venue, symbol FROM brackets WHERE order_id = ?", (order_id,)
+            ).fetchone()
+            if market is None:
+                return False
+            venue, symbol = market
+            return _stored_as(self._con, venue, symbol, trade_id) is None
 
     def fills(
         self,

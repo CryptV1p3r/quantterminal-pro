@@ -12,6 +12,7 @@ brackets use)::
     database = "~/.quantterminal/oms.sqlite"
     token_file = "~/.quantterminal/oms.token"  # mode 600; or token_env = "QT_OMS_TOKEN"
     # cors_origins = ["http://localhost:5173"]  # web workstation origins allowed to call the API
+    max_active_brackets = 200             # active brackets of one account
     vault = "~/.quantterminal/oms-vault.sqlite"
     vault_key_file = "~/.quantterminal/oms-vault.key"
 
@@ -120,6 +121,7 @@ brackets use)::
     dispute_window_days = 30
     max_audit_bars = 100000               # an audit reads the latest bars up to this many
     max_fuel = 200000000000               # sandbox fuel of one audit, run or promotion
+    max_listings = 50                     # listings of one creator, delisted ones included
 
     [copy]                                # verified copy trading of marketplace strategies
     mark_every_s = 1.0                    # how often copies are marked for drawdown breakers
@@ -158,7 +160,7 @@ from .attest import Attestor
 from .collab import Collab
 from .copytrade import CopyRouter
 from .domain import InstrumentSpec, VenueCapabilities
-from .engine import Engine, now_ms
+from .engine import MAX_ACTIVE, Engine, now_ms
 from .extension import Extension
 from .graduation import GraduationLock, GraduationSettings
 from .identity import Identity
@@ -206,6 +208,7 @@ class ServerSettings:
     vault_key_file: Path = field(default_factory=lambda: Path("~/.quantterminal/oms-vault.key"))
     cors_origins: tuple[str, ...] = ()
     """Browser origins (the web workstation) allowed to call the API. Empty: none."""
+    max_active_brackets: int = MAX_ACTIVE
     attestation_key_file: Path | None = None
     """Ed25519 key signing the ledger, badges and track records (default: beside the
     database, ``oms-attest.pem``)."""
@@ -592,6 +595,7 @@ def settings_of(raw: Mapping[str, Any], environ: Mapping[str, str] = os.environ)
         vault=_path(server, "vault", where, ServerSettings().vault),
         vault_key_file=_path(server, "vault_key_file", where, ServerSettings().vault_key_file),
         cors_origins=_origins(server, where),
+        max_active_brackets=_int(server, "max_active_brackets", where, MAX_ACTIVE),
         attestation_key_file=(
             _path(server, "attestation_key_file", where, Path())
             if "attestation_key_file" in server
@@ -600,6 +604,8 @@ def settings_of(raw: Mapping[str, Any], environ: Mapping[str, str] = os.environ)
     )
     if not 0 <= settings.port <= 65_535:
         raise ConfigError("server.port must be between 0 and 65535")
+    if settings.max_active_brackets < 1:
+        raise ConfigError("server.max_active_brackets must be at least 1")
     if settings.token is None and not _is_loopback(settings.host):
         raise ConfigError(
             f"server.host {settings.host} is reachable from other machines: set server.token_env"
@@ -839,9 +845,7 @@ def _remote(name: str, raw: Mapping[str, Any], ctx: _Context) -> Venue:
     from .venues.remote import DYDX_CAPABILITIES, RemoteVenue
 
     where = f"venues.{name}"
-    url = _str(raw, "url", where, "ws://127.0.0.1:8765")
-    if not url.startswith(("ws://", "wss://")):
-        raise ConfigError(f"{where}.url must be a ws:// or wss:// address")
+    url = _live_url(raw, "url", where, "ws://127.0.0.1:8765", "wss")
     token = read_secret(raw, "token", where, environ=ctx.environ)
     assert token is not None
     capabilities = DYDX_CAPABILITIES
@@ -917,6 +921,7 @@ def marketplace_of(raw: Mapping[str, Any]) -> MarketplaceSettings | None:
             "max_run_bars",
             "max_audit_bars",
             "max_fuel",
+            "max_listings",
         },
     )
     if not _enabled(table, where):
@@ -936,6 +941,7 @@ def marketplace_of(raw: Mapping[str, Any]) -> MarketplaceSettings | None:
         max_run_bars=_int(table, "max_run_bars", where, defaults.max_run_bars),
         max_audit_bars=_int(table, "max_audit_bars", where, defaults.max_audit_bars),
         max_fuel=_int(table, "max_fuel", where, defaults.max_fuel),
+        max_listings=_int(table, "max_listings", where, defaults.max_listings),
     )
     if settings.min_audit_bars < 50 or settings.max_run_bars < 1:
         raise ConfigError(f"{where}: min_audit_bars must be >= 50 and max_run_bars >= 1")
@@ -943,6 +949,8 @@ def marketplace_of(raw: Mapping[str, Any]) -> MarketplaceSettings | None:
         raise ConfigError(f"{where}.max_audit_bars must be at least min_audit_bars")
     if settings.max_fuel < 1:
         raise ConfigError(f"{where}.max_fuel must be at least 1")
+    if settings.max_listings < 1:
+        raise ConfigError(f"{where}.max_listings must be at least 1")
     if not 0 < settings.max_paper_drawdown < 1:
         raise ConfigError(f"{where}.max_paper_drawdown must be between 0 and 1")
     return settings
@@ -1093,7 +1101,13 @@ def build(
     paper_live, prices = paper_prices_of(raw)
     settings.database.parent.mkdir(parents=True, exist_ok=True)
     graduation = GraduationLock(settings.database, graduation_settings)
-    engine = Engine(Store(settings.database), venues, clock=clock, graduation=graduation)
+    engine = Engine(
+        Store(settings.database),
+        venues,
+        clock=clock,
+        graduation=graduation,
+        max_active=settings.max_active_brackets,
+    )
     alerts: ScreenerAlerts | None = None
     smart: SmartAlerts | None = None
     push: PushNotifier | None = None

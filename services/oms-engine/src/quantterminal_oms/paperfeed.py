@@ -8,16 +8,18 @@ say which one (:func:`market_of`):
 * ``BTC-USDT`` (or ``BTCUSDT``) is the Binance spot pair ``BTCUSDT``;
 * ``BTC-PERP`` and ``xyz:SP500-PERP`` are the Hyperliquid perps ``BTC`` and ``xyz:SP500``.
 
-Tick and lot sizes come from the exchange unless the configuration names the instrument. Only
+Tick and lot sizes come from the exchange unless the configuration names the instrument; a name
+that is not in the exchange's list of markets is refused without a request of its own. Only
 the markets that are needed are streamed: those with a working bracket, a resting order or an
 open position, and for :data:`HOLD_S` those somebody asked about (a preview, a new order). With
 none of them the OMS opens no connection.
 
-One connection per exchange carries ``<symbol>@aggTrade`` and ``<symbol>@depth20@100ms``
+A connection carries ``<symbol>@aggTrade`` and ``<symbol>@depth20@100ms``
 (Binance) or ``trades`` and the fast ``l2Book`` (Hyperliquid); markets are added and dropped on
-the open socket. Trades that arrive together are matched together. When a connection ends, the
-books it carried are dropped, so a market order waits for the next one instead of filling at an
-old price; trades made meanwhile are not replayed.
+the open socket, and Binance gets another connection when one is full. Markets with orders or
+positions come before those somebody only asked about. Trades that arrive together are matched
+together. When a connection ends, the books it carried are dropped, so a market order waits for
+the next one instead of filling at an old price; trades made meanwhile are not replayed.
 """
 
 from __future__ import annotations
@@ -57,6 +59,15 @@ BATCH_S = 0.05
 """Trades and books that arrive within this time are applied together."""
 CHECK_S = 2.0
 """How often the list of needed markets is compared with the streamed ones."""
+LISTED_S = 300.0
+"""How long the exchanges' lists of markets and their trading rules are kept."""
+FAILED_S = 10.0
+"""How long an exchange that did not answer is left alone."""
+MAX_MARKETS = 500
+"""Markets on one connection, two streams each. Binance allows 1,024 streams on a socket,
+Hyperliquid 1,000 subscriptions from one address."""
+CONNECTIONS: dict[lv.LiveVenue, int] = {"binance": 4, "hyperliquid": 1}
+"""How many connections the markets of an exchange are split over at most."""
 STALE_TRADE_MS = 2_000
 """Hyperliquid opens a ``trades`` subscription with recent trades; older ones than this before
 the first book are not replayed into resting orders."""
@@ -285,12 +296,17 @@ def hyperliquid_spec(symbol: str, coin: str, answer: object) -> InstrumentSpec:
 
 @dataclass(slots=True)
 class _Connection:
+    live: lv.LiveVenue
+    label: str
     state: str = "idle"
     connects: int = 0
     last_frame_ms: int | None = None
     last_error: str | None = None
     parse_errors: int = 0
     markets: set[str] = field(default_factory=set)
+    """What it should stream."""
+    streamed: set[str] = field(default_factory=set)
+    """What the present socket streams."""
     changed: asyncio.Event = field(default_factory=asyncio.Event)
 
 
@@ -330,9 +346,12 @@ class PaperFeed:
         self._held: dict[tuple[str, str], float] = {}
         self._books: defaultdict[Market, asyncio.Event] = defaultdict(asyncio.Event)
         """Set while the market's book is current."""
-        self._connections: dict[lv.LiveVenue, _Connection] = {
-            v: _Connection() for v in lv.LIVE_VENUES
-        }
+        self._connections = [
+            _Connection(v, v if i == 1 else f"{v} {i}")
+            for v in lv.LIVE_VENUES
+            for i in range(1, CONNECTIONS[v] + 1)
+        ]
+        self._answers: dict[tuple[str, bytes | None], tuple[float, asyncio.Task[Any]]] = {}
         self._rest: dict[lv.LiveVenue, lv.BinanceRest | lv.HyperliquidRest] = {
             "binance": lv.BinanceRest(self.settings.binance_rest, fetch),
             "hyperliquid": lv.HyperliquidRest(self.settings.hyperliquid_info, fetch),
@@ -353,17 +372,54 @@ class PaperFeed:
             )
         return market
 
+    async def _answer(self, url: str, body: bytes | None = None) -> Any:
+        """An exchange's answer, asked for once and then kept for a while."""
+        now = time.monotonic()
+        self._answers = {
+            key: (until, task)
+            for key, (until, task) in self._answers.items()
+            if until > now or not task.done()
+        }
+        kept = self._answers.get((url, body))
+        if kept is None:
+
+            async def ask() -> Any:
+                hold = FAILED_S
+                try:
+                    answer = await asyncio.to_thread(self._fetch, url, body)
+                    hold = LISTED_S
+                    return answer
+                except lv.LiveHttpError as error:
+                    if error.status == 400:
+                        hold = LISTED_S
+                    raise
+                finally:
+                    self._answers[(url, body)] = (time.monotonic() + hold, task)
+
+            task = asyncio.create_task(ask())
+            # Whoever asked may be gone when it fails.
+            task.add_done_callback(lambda t: t.cancelled() or t.exception())
+            kept = self._answers[(url, body)] = (now, task)
+        return await asyncio.shield(kept[1])
+
     async def instrument(self, symbol: str) -> InstrumentSpec:
         live, name = self._market(symbol)
         try:
             if live == "binance":
-                url = f"{self.settings.binance_rest.rstrip('/')}/api/v3/exchangeInfo?symbol={name}"
-                return binance_spec(symbol, name, await asyncio.to_thread(self._fetch, url, None))
+                base = f"{self.settings.binance_rest.rstrip('/')}/api/v3"
+                listed = _list(await self._answer(f"{base}/ticker/price"), "ticker/price")
+                if not any(isinstance(row, dict) and row.get("symbol") == name for row in listed):
+                    raise VenueConfigError(f"{live} does not list {name}")
+                answer = await self._answer(f"{base}/exchangeInfo?symbol={name}")
+                return binance_spec(symbol, name, answer)
+            info = self.settings.hyperliquid_info
             request = {"type": "metaAndAssetCtxs"}
             if ":" in name:
-                request["dex"] = name.partition(":")[0]
-            body = json.dumps(request).encode()
-            answer = await asyncio.to_thread(self._fetch, self.settings.hyperliquid_info, body)
+                request["dex"] = dex = name.partition(":")[0]
+                dexes = _list(await self._answer(info, b'{"type":"perpDexs"}'), "perpDexs")
+                if not any(isinstance(row, dict) and row.get("name") == dex for row in dexes):
+                    raise VenueConfigError(f"{live} does not list {name}")
+            answer = await self._answer(info, json.dumps(request).encode())
             return hyperliquid_spec(symbol, name, answer)
         except lv.LiveHttpError as error:
             if error.status == 400:
@@ -400,28 +456,37 @@ class PaperFeed:
     # -- which markets -----------------------------------------------------------------------------
 
     def _wanted(self) -> dict[Market, list[tuple[PaperVenue, str]]]:
-        """The markets to stream and the venues and symbols each one feeds."""
+        """The markets to stream and the venues and symbols each one feeds, those with orders
+        and positions first."""
         now = time.monotonic()
         self._held = {key: until for key, until in self._held.items() if until > now}
         keys = {key for key in self._working() if key[0] in self._venues}
-        keys |= set(self._held)
         for venue in self._venues.values():
             keys |= {(venue.name, symbol) for symbol in venue.in_use()}
         out: dict[Market, list[tuple[PaperVenue, str]]] = {}
-        for name, symbol in sorted(keys):
+        for name, symbol in [*sorted(keys), *sorted(set(self._held) - keys)]:
             market = market_of(symbol)
             if market is not None:
                 out.setdefault(market, []).append((self._venues[name], symbol))
         return out
 
     def _refresh(self) -> None:
-        wanted: dict[lv.LiveVenue, set[str]] = {v: set() for v in lv.LIVE_VENUES}
+        wanted: dict[lv.LiveVenue, list[str]] = {v: [] for v in lv.LIVE_VENUES}
         for live, name in self._wanted():
-            wanted[live].add(name)
-        for live, connection in self._connections.items():
-            if wanted[live] != connection.markets:
-                connection.markets = wanted[live]
-                connection.changed.set()
+            wanted[live].append(name)
+        for live, names in wanted.items():
+            connections = [c for c in self._connections if c.live == live]
+            chosen = names[: MAX_MARKETS * len(connections)]
+            # A market stays on its connection; a new one goes to the first that has room.
+            markets = [c.markets & set(chosen) for c in connections]
+            placed = set().union(*markets)
+            for name in chosen:
+                if name not in placed:
+                    next(m for m in markets if len(m) < MAX_MARKETS).add(name)
+            for connection, new in zip(connections, markets, strict=True):
+                if new != connection.markets:
+                    connection.markets = new
+                    connection.changed.set()
 
     # -- lifecycle ---------------------------------------------------------------------------------
 
@@ -431,7 +496,10 @@ class PaperFeed:
         self._refresh()
         self._tasks = [
             asyncio.create_task(self._watch_markets(), name="paper-markets"),
-            *(asyncio.create_task(self._run(v), name=f"paper-{v}") for v in lv.LIVE_VENUES),
+            *(
+                asyncio.create_task(self._run(c), name=f"paper-{c.label}")
+                for c in self._connections
+            ),
         ]
 
     async def stop(self) -> None:
@@ -439,7 +507,7 @@ class PaperFeed:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-        for connection in self._connections.values():
+        for connection in self._connections:
             connection.state = "stopped"
 
     async def _watch_markets(self) -> None:
@@ -447,8 +515,7 @@ class PaperFeed:
             await asyncio.sleep(CHECK_S)
             self._refresh()
 
-    async def _run(self, live: lv.LiveVenue) -> None:
-        connection = self._connections[live]
+    async def _run(self, connection: _Connection) -> None:
         attempt = 0
         while True:
             if not connection.markets:
@@ -458,28 +525,28 @@ class PaperFeed:
                 continue
             opened = connection.connects
             try:
-                await self._session(live, connection)
+                await self._session(connection)
                 attempt = 0
                 continue
             except _ERRORS as error:
                 connection.last_error = f"{type(error).__name__}: {error}"
-                log.warning("paper prices from %s: %s", live, connection.last_error)
+                log.warning("paper prices from %s: %s", connection.label, connection.last_error)
             except Exception as error:  # the orders of every account wait for these prices
                 connection.last_error = f"{type(error).__name__}: {error}"
-                log.exception("paper prices from %s stopped and start again", live)
+                log.exception("paper prices from %s stopped and start again", connection.label)
             finally:
-                self._forget(live)
+                self._forget(connection.live, connection.streamed)
             connection.state = "reconnecting"
             attempt = 0 if connection.connects > opened else attempt + 1
             await asyncio.sleep(lv.backoff_delay(attempt, self._rng, *self._backoff))
 
-    def _forget(self, live: lv.LiveVenue, names: Iterable[str] | None = None) -> None:
-        """The books of these markets (all of ``live`` without ``names``) are no longer current."""
+    def _forget(self, live: lv.LiveVenue, names: set[str]) -> None:
+        """The books of these markets are no longer current."""
         for market, current in self._books.items():
-            if market[0] == live and (names is None or market[1] in names):
+            if market[0] == live and market[1] in names:
                 current.clear()
         for market, targets in self._wanted().items():
-            if market[0] == live and (names is None or market[1] in names):
+            if market[0] == live and market[1] in names:
                 for venue, symbol in targets:
                     venue.drop_book(symbol)
 
@@ -503,9 +570,10 @@ class PaperFeed:
             return [json.dumps({"method": method.upper(), "params": streams, "id": self._requests})]
         return [json.dumps({"method": method, "subscription": json.loads(s)}) for s in streams]
 
-    async def _session(self, live: lv.LiveVenue, connection: _Connection) -> None:
+    async def _session(self, connection: _Connection) -> None:
         """Streams until the socket ends or its lifetime is over; raises on failure."""
-        names = set(connection.markets)
+        live = connection.live
+        names = connection.streamed = set(connection.markets)
         connection.changed.clear()
         connection.state = "connecting"
         url = self.settings.hyperliquid_ws
@@ -526,14 +594,14 @@ class PaperFeed:
             connection.last_error = None
             helpers = [
                 asyncio.create_task(self._read(ws, frames)),
-                asyncio.create_task(self._align(ws, live, connection, names)),
+                asyncio.create_task(self._align(ws, connection)),
             ]
             if live == "hyperliquid":
                 helpers.append(asyncio.create_task(self._ping(ws)))
                 for message in self._control(live, "subscribe", self._streams(live, names)):
                     await ws.send(message)
             try:
-                await self._consume(live, connection, frames)
+                await self._consume(connection, frames)
             finally:
                 for helper in helpers:
                     helper.cancel()
@@ -550,10 +618,9 @@ class PaperFeed:
             await asyncio.sleep(self._ping_s)
             await ws.send(lv.HYPERLIQUID_PING)
 
-    async def _align(
-        self, ws: ClientConnection, live: lv.LiveVenue, connection: _Connection, names: set[str]
-    ) -> None:
+    async def _align(self, ws: ClientConnection, connection: _Connection) -> None:
         """Adds and drops markets on the open socket (one control message a second at most)."""
+        live, names = connection.live, connection.streamed
         while True:
             await connection.changed.wait()
             connection.changed.clear()
@@ -569,10 +636,8 @@ class PaperFeed:
                 return
             await asyncio.sleep(1.0)
 
-    async def _consume(
-        self, live: lv.LiveVenue, connection: _Connection, frames: asyncio.Queue[Any]
-    ) -> None:
-        parse = parse_binance if live == "binance" else parse_hyperliquid
+    async def _consume(self, connection: _Connection, frames: asyncio.Queue[Any]) -> None:
+        parse = parse_binance if connection.live == "binance" else parse_hyperliquid
         ends = time.monotonic() + self._rotate_s
         while True:
             left = ends - time.monotonic()
@@ -600,7 +665,7 @@ class PaperFeed:
             for event in events:
                 if isinstance(event, Notice) and event.kind == "error":
                     connection.last_error = event.detail
-                    log.warning("paper prices from %s: %s", live, event.detail)
+                    log.warning("paper prices from %s: %s", connection.label, event.detail)
             if closed and connection.markets:
                 raise ConnectionResetError("the connection was closed")
             if closed:
@@ -653,18 +718,21 @@ class PaperFeed:
             "running": bool(self._tasks),
             "venues": sorted(self._venues),
             "feeds": {
-                live: {
+                c.label: {
                     "state": c.state,
                     "markets": sorted(c.markets),
                     "current": sorted(
-                        n for (v, n), e in self._books.items() if v == live and e.is_set()
+                        n
+                        for (v, n), e in self._books.items()
+                        if v == c.live and e.is_set() and n in c.markets
                     ),
                     "connects": c.connects,
                     "last_frame_ms": c.last_frame_ms,
                     "parse_errors": c.parse_errors,
                     "last_error": c.last_error,
                 }
-                for live, c in self._connections.items()
+                for c in self._connections
+                if c.label == c.live or c.markets or c.connects
             },
         }
 

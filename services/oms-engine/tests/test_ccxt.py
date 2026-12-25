@@ -5,6 +5,7 @@ stream reconnects, and a bracket run end to end through the engine."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 from pathlib import Path
 from typing import Any
@@ -31,7 +32,13 @@ from quantterminal_oms.domain import (
 from quantterminal_oms.engine import Engine, RetryPolicy
 from quantterminal_oms.store import Store
 from quantterminal_oms.venues import ccxt_venue
-from quantterminal_oms.venues.base import PreviewRequest, VenueConfigError, VenueUnavailableError
+from quantterminal_oms.venues.base import (
+    BookLevel,
+    OrderBook,
+    PreviewRequest,
+    VenueConfigError,
+    VenueUnavailableError,
+)
 from quantterminal_oms.venues.ccxt_venue import CcxtVenue, exchange_client_id
 
 pytestmark = pytest.mark.anyio
@@ -664,3 +671,48 @@ async def test_real_ccxt_sends_binance_the_requests_we_mean() -> None:
     )
     assert binance_order.client_id == "b1.ENTRY.1"
     await exchange.close()
+
+
+async def test_a_venue_trades_only_the_kind_of_market_it_was_set_up_for() -> None:
+    fake = FakeExchange(market_type="spot")
+    spot = venue_for(fake)
+    for symbol in ("BTC-USDT:USDT", "BTC-USDT:USDT-261225", "BTC/USDT-USDT"):
+        with pytest.raises(VenueConfigError, match="BASE-QUOTE"):
+            await spot.instrument(symbol)
+    # An exchange that answers with another kind of market than the one asked for.
+    for kind in ("swap", "future"):
+        fake.markets["BTC/USDT"]["type"] = kind
+        with pytest.raises(VenueConfigError, match="is not a spot market"):
+            await spot.instrument("BTC-USDT")
+    swap = venue_for(inverse := FakeExchange())
+    inverse.markets["BTC/USDT:USDT"]["linear"] = False
+    with pytest.raises(VenueConfigError, match="is not a linear swap market"):
+        await swap.instrument("BTC-USDT")
+
+
+async def test_a_preview_uses_no_old_book_and_only_its_own_account(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeExchange()
+    venue = venue_for(fake)
+    old = OrderBook(bids=(BookLevel(1.0, 1.0),), asks=(BookLevel(3.0, 1.0),))
+    venue._books.put("BTC-USDT", old)
+    request = PreviewRequest(account_id="main", symbol="BTC-USDT", side="BUY", qty=0.01)
+    assert (await venue.preview(request)).mid_price == 2.0
+    venue.clock.now += 5_000  # type: ignore[attr-defined]
+    assert (await venue.preview(request)).mid_price == pytest.approx(100_000.0, rel=1e-3)
+
+    engine = Engine(Store(tmp_path / "oms.sqlite"), {"cex": venue}, clock=Clock())
+    await engine.start()
+    asked: list[str] = []
+    for name in ("load_markets", "fetch_order_book", "create_order"):
+        monkeypatch.setattr(fake, name, lambda *_, name=name: asked.append(name))
+    foreign = dataclasses.replace(request, account_id="someone")
+    with pytest.raises(VenueConfigError, match="does not trade account someone"):
+        await engine.preview("cex", foreign)
+    with pytest.raises(VenueConfigError, match="does not trade account someone"):
+        await engine.submit(bracket_order(venue="cex", account_id="someone"), BracketPolicy())
+    [refused] = await venue.place(order(account_id="someone"))
+    assert isinstance(refused, OrderRejected)
+    assert asked == []
+    await engine.stop()

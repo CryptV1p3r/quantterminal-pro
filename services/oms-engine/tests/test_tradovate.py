@@ -405,3 +405,70 @@ async def test_bracket_runs_end_to_end_on_tradovate(fake: FakeTradovate, tmp_pat
     assert not [o for o in fake.orders.values() if o["ordStatus"] == "Working"]
     assert b.progress.fees == pytest.approx(4 * FEE_PER_CONTRACT)
     await engine.stop()
+
+
+async def test_one_refused_quote_leaves_the_others_running(
+    fake: FakeTradovate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tradovate, "_RECONNECT_BACKOFF_S", (0.01,))
+    venue, sink = await started(fake)
+    fake.contracts["NQH6"] = {"id": 4002, "name": "NQH6", "contractMaturityId": 3001}
+    fake.no_quotes.add("NQH6")
+    await venue.subscribe("NQH6")
+    fake.drop("md")
+    await settle(lambda: fake.connections["md"] == 2)
+    assert venue.md_socket is not None
+    await asyncio.wait_for(venue.md_socket.ready.wait(), 2)
+    fake.trade(5_995.0)
+    await settle(lambda: sink.of(PriceUpdate) and sink.of(PriceUpdate)[-1].price == 5_995.0)
+    # Asked for again when it is needed again, and after the next connection.
+    fake.no_quotes.clear()
+    await venue.subscribe("NQH6")
+    assert fake.quoted[-1] == "NQH6"
+    fake.drop("md")
+    await settle(lambda: fake.connections["md"] == 3 and venue.md_socket.ready.is_set())
+    assert sorted(fake.quoted[-2:]) == [ES, "NQH6"]
+    await venue.stop()
+
+
+async def test_contracts_go_by_the_name_tradovate_gives_them(fake: FakeTradovate) -> None:
+    venue, sink = await started(fake)
+    fake.contracts["esh6"] = fake.contract
+    with pytest.raises(VenueConfigError, match="is called ESH6"):
+        await venue.instrument("esh6")
+    fake.trade(5_995.0)
+    await settle(lambda: sink.of(PriceUpdate) and sink.of(PriceUpdate)[-1].price == 5_995.0)
+    assert {p.symbol for p in sink.of(PriceUpdate)} == {ES}
+
+    def finds() -> int:
+        return sum(path == "contract/find" for _, path, _ in fake.requests)
+
+    before = finds()
+    for _ in range(3):
+        with pytest.raises(VenueConfigError, match="does not list"):
+            await venue.instrument("NOPE")
+        with pytest.raises(VenueConfigError, match="is called ESH6"):
+            await venue.instrument("esh6")
+    assert finds() == before + 1
+    foreign = PreviewRequest(account_id="OTHER", symbol="WHAT", side="BUY", qty=1)
+    assert not venue.holds("OTHER")
+    with pytest.raises(VenueConfigError, match="does not trade account OTHER"):
+        await venue.preview(foreign)
+    assert finds() == before + 1
+    await venue.stop()
+
+
+async def test_a_quote_from_before_a_lost_connection_is_not_a_preview(
+    fake: FakeTradovate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tradovate, "_RECONNECT_BACKOFF_S", (0.3,))
+    venue, _ = await started(fake)
+    request = PreviewRequest(account_id="DEMO123", symbol=ES, side="BUY", qty=1)
+    await settle(lambda: venue._books.latest(ES) is not None)
+    await venue.preview(request)
+    fake.drop("md")
+    assert venue.md_socket is not None
+    await settle(lambda: not venue.md_socket.ready.is_set())
+    with pytest.raises(VenueUnavailableError, match="no quote"):
+        await venue.preview(request)
+    await venue.stop()

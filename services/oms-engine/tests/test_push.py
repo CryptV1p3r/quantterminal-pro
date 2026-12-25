@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import os
 import stat
 from collections.abc import Callable
@@ -28,6 +29,7 @@ from quantterminal_oms.notify import (
     encrypt,
     generate_vapid_key,
     load_vapid_key,
+    post_webhook,
     public_key_b64,
     vapid_authorization,
 )
@@ -306,3 +308,36 @@ def test_push_configuration(tmp_path: Path) -> None:
             alerts_of({"alerts": {"lake": lake, "push": push_table}}, {"VAPID": "not a key!"})
     with pytest.raises(ConfigError, match="true or false"):
         alerts_of({"alerts": {"lake": lake, "live_actions": "yes"}})
+
+
+async def test_no_address_that_is_a_secret_reaches_the_log(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200)
+
+    push = notifier_for(tmp_path, handle)
+    browser = Browser()
+    push.subscribe(ENDPOINT, browser.p256dh, b64(browser.auth), "desk")
+    await push.send({"title": "t"})
+    push.close()
+    await post_webhook(
+        Secret("https://hooks.example.com/services/T0/B0/test-token?key=test-key"),
+        {"a": 1},
+        event_id="e1",
+        secret=None,
+        timeout_s=1.0,
+        retry_delays_s=(),
+        clock=lambda: 1,
+        transport=httpx.MockTransport(handle),
+    )
+    lines = [r.getMessage() for r in caplog.records if r.name == "httpx"]
+    assert [line.split('"')[0].strip() for line in lines] == [
+        "HTTP Request: POST https://fcm.googleapis.com",
+        "HTTP Request: POST https://hooks.example.com",
+    ]
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as http:
+        await http.get("https://api.example.com/v1/time")
+    assert "https://api.example.com/v1/time" in caplog.records[-1].getMessage()

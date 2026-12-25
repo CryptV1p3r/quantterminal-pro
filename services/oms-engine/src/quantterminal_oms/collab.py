@@ -34,6 +34,10 @@ to peer.
 the server a few megabytes at most: a document's connection is closed (the browser connects again
 and gets the document), a signaling connection loses its oldest messages. A presence state is
 small, and a user holds a limited number of connections.
+
+**Storage.** A document, all documents of one user and the rooms they own are limited in size. An
+edit that does not fit is dropped like a viewer's, and its connection is told so (the protocol's
+"permission denied" message).
 """
 
 from __future__ import annotations
@@ -76,6 +80,16 @@ MAX_PRESENCE_BYTES = 16 << 10
 MAX_CONNECTIONS = 64
 """Per user, documents and signaling together: a browser tab in a room holds four or five."""
 COMPACT_AFTER = 200
+MAX_DOC_BYTES = 8 << 20
+"""Stored updates of one document. A chart room with 2,000 drawings takes about one megabyte."""
+MAX_OWNER_BYTES = 64 << 20
+"""All documents of one user: their workspace and the rooms they own, whoever writes there."""
+OWNER_CHECK_BYTES = 256 << 10
+"""A document asks for its owner's total each time it has grown by this much."""
+MAX_ROOMS = 100
+"""Rooms one user owns."""
+MAX_COMMENT_BYTES = 12_000
+"""What a comment or thread can add to its document at most."""
 MAX_COMMENT_CHARS = 2_000
 MAX_ROOM_NAME = 80
 MAX_ROOM_DRAWINGS = 2_000
@@ -263,6 +277,8 @@ class Peer:
     readonly: bool
     outbox: Outbox[bytes] = field(default_factory=lambda: Outbox(maxsize=4_096))
     client_ids: set[int] = field(default_factory=set)
+    refused: bool = False
+    """An edit of this connection did not fit; later ones may build on it."""
     closed: bool = False
     close_code: int = 4000
 
@@ -289,6 +305,12 @@ class LiveDoc:
     doc: Doc[Any]
     peers: set[Peer] = field(default_factory=set)
     awareness: dict[int, tuple[int, str, Peer]] = field(default_factory=dict)
+    stored: int = 0
+    """Bytes of its updates in the database."""
+    compacted: int = 0
+    """``stored`` after the updates were last merged into one."""
+    counted: int = 0
+    """``stored`` when the owner's total was last looked at."""
 
 
 UpdateListener = Callable[[str, Doc[Any], Principal | None], None]
@@ -340,6 +362,11 @@ class Collab:
         room_id = secrets.token_hex(8)
         now = self.clock()
         with self._transaction() as con:
+            (owned,) = con.execute(
+                "SELECT count(*) FROM rooms WHERE owner_id = ?", (principal.user_id,)
+            ).fetchone()
+            if owned >= MAX_ROOMS and not principal.admin:
+                raise CollabError(f"you own {owned} rooms, the most one user can have")
             con.execute(
                 "INSERT INTO rooms (room_id, name, owner_id, created_at) VALUES (?, ?, ?, ?)",
                 (room_id, name, principal.user_id, now),
@@ -538,23 +565,62 @@ class Collab:
         doc: Doc[Any] = Doc()
         with self._lock:
             rows = self._con.execute(
-                "SELECT seq, data FROM doc_updates WHERE doc = ? ORDER BY seq", (name,)
+                "SELECT data FROM doc_updates WHERE doc = ? ORDER BY seq", (name,)
             ).fetchall()
-        for _, data in rows:
+        for (data,) in rows:
             doc.apply_update(data)
+        live = LiveDoc(name=name, doc=doc, stored=sum(len(data) for (data,) in rows))
         if len(rows) > COMPACT_AFTER:
-            merged = doc.get_update()
-            with self._transaction() as con:
-                con.execute(
-                    "DELETE FROM doc_updates WHERE doc = ? AND seq <= ?", (name, rows[-1][0])
-                )
-                con.execute(
-                    "INSERT INTO doc_updates (doc, ts, data) VALUES (?, ?, ?)",
-                    (name, self.clock(), merged),
-                )
-        live = LiveDoc(name=name, doc=doc)
+            self._compact(live)
         self._docs[name] = live
         return live
+
+    def _compact(self, live: LiveDoc) -> None:
+        """Replaces the document's stored updates with one that has its present state."""
+        merged = live.doc.get_update()
+        with self._transaction() as con:
+            con.execute("DELETE FROM doc_updates WHERE doc = ?", (live.name,))
+            con.execute(
+                "INSERT INTO doc_updates (doc, ts, data) VALUES (?, ?, ?)",
+                (live.name, self.clock(), merged),
+            )
+        live.stored = live.compacted = len(merged)
+
+    def _fits(self, live: LiveDoc, size: int) -> bool:
+        """Whether ``size`` more bytes may be stored for a document."""
+        if live.stored + size > MAX_DOC_BYTES:
+            # Merging takes time, so only when a good part of the log came since the last time.
+            if live.stored - live.compacted > MAX_DOC_BYTES // 4:
+                self._compact(live)
+            if live.stored + size > MAX_DOC_BYTES:
+                return False
+        if live.stored + size - live.counted > OWNER_CHECK_BYTES:
+            if self._owner_total(live.name) + size > MAX_OWNER_BYTES:
+                return False
+            live.counted = live.stored + size
+        return True
+
+    def _owner_total(self, name: str) -> int:
+        """Stored bytes of everything that belongs to the owner of a document."""
+        kind, _, rest = name.partition(":")
+        with self._lock:
+            owner = rest
+            if kind == "room":
+                row = self._con.execute(
+                    "SELECT owner_id FROM rooms WHERE room_id = ?", (rest.partition(":")[0],)
+                ).fetchone()
+                owner = "" if row is None else str(row[0])
+            if owner == ADMIN_ID:
+                return 0
+            (total,) = self._con.execute(
+                "SELECT COALESCE(SUM(length(data)), 0) FROM doc_updates WHERE doc IN ("
+                " SELECT 'workspace:' || ?1"
+                " UNION ALL SELECT 'room:' || room_id FROM rooms WHERE owner_id = ?1"
+                " UNION ALL SELECT 'room:' || room_id || ':comments' FROM rooms"
+                " WHERE owner_id = ?1)",
+                (owner,),
+            ).fetchone()
+        return int(total)
 
     def _release(self, live: LiveDoc) -> None:
         if not live.peers and self._docs.get(live.name) is live:
@@ -580,6 +646,7 @@ class Collab:
                 "INSERT INTO doc_updates (doc, ts, data) VALUES (?, ?, ?)",
                 (live.name, self.clock(), update),
             )
+        live.stored += len(update)
         message = sync_message(SYNC_UPDATE, update)
         for peer in live.peers:
             if peer is not origin:
@@ -613,8 +680,13 @@ class Collab:
         return remove
 
     def _apply(self, live: LiveDoc, peer: Peer, update: bytes) -> None:
-        if peer.readonly:
+        if peer.readonly or peer.refused:
             return  # a viewer's edits never reach the room
+        if not self._fits(live, len(update)):
+            peer.refused = True
+            reason = write_var_string("the document is full")
+            peer.send(write_var_uint(MESSAGE_AUTH) + write_var_uint(0) + reason)
+            return
         # What the update changed, as the document reports it. Comparing state vectors would miss
         # deletions: they add nothing to a state vector, so a drawing someone deleted would stay
         # on everyone else's chart and come back on the next load.
@@ -792,6 +864,14 @@ class Collab:
         if role != "edit":
             raise ForbiddenError("viewers read comments; co-editors write them")
 
+    def _comment(self, room_id: str, size: int, change: Callable[[Doc[Any]], None]) -> None:
+        name = f"room:{room_id}:comments"
+        live = self._load(name)
+        if not self._fits(live, size):
+            self._release(live)
+            raise CollabError("the room's comments are full")
+        self.write(name, change)
+
     @staticmethod
     def _text(text: str) -> str:
         text = text.strip()
@@ -838,7 +918,7 @@ class Collab:
             threads = doc.get("threads", type=Map)
             threads[thread_id] = Map({**thread, "messages": Array([Map(message)])})
 
-        self.write(f"room:{room_id}:comments", change)
+        self._comment(room_id, MAX_COMMENT_BYTES, change)
         return {**thread, "messages": [message]}
 
     def reply(
@@ -862,7 +942,7 @@ class Collab:
                 found = True
                 threads[thread_id]["messages"].append(Map(message))
 
-        self.write(f"room:{room_id}:comments", change)
+        self._comment(room_id, MAX_COMMENT_BYTES, change)
         if not found:
             raise KeyError(thread_id)
         return message
@@ -880,7 +960,7 @@ class Collab:
                 found = True
                 threads[thread_id]["resolved"] = resolved
 
-        self.write(f"room:{room_id}:comments", change)
+        self._comment(room_id, 100, change)
         if not found:
             raise KeyError(thread_id)
 

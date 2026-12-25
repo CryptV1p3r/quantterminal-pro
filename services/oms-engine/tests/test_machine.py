@@ -27,7 +27,14 @@ from quantterminal_oms.domain import (
     StopMoveRequested,
     TargetMoveRequested,
 )
-from quantterminal_oms.machine import MAX_REJECTIONS, InvalidRequestError, start, step
+from quantterminal_oms.machine import (
+    CANCELLED_MS,
+    MAX_CANCELLED,
+    MAX_REJECTIONS,
+    InvalidRequestError,
+    start,
+    step,
+)
 
 
 def price(script: Script, value: float) -> None:
@@ -662,6 +669,18 @@ def test_an_entry_fill_that_crossed_the_cancel_is_protected() -> None:
     assert s.b.progress.close_reason == "take-profits filled"
 
 
+def test_an_entry_fill_that_crossed_a_flatten_is_closed() -> None:
+    s = Script(managed())
+    s.start()
+    s.send(FlattenRequested(ts=s.tick(), order_id="b1"))
+    assert s.b.terminal
+    late_entry_fill(s, 0.4)
+    assert sorted(s.working()) == ["FLATTEN"]
+    s.fill("FLATTEN", price=101.0)
+    assert s.b.state == "CLOSED"
+    assert s.b.progress.close_reason == "flattened"
+
+
 def test_an_entry_fill_after_a_flatten_is_flattened_too() -> None:
     s = Script(managed())
     s.start()
@@ -787,3 +806,41 @@ def test_a_part_of_a_lot_left_by_the_fee_does_not_hold_the_bracket_open() -> Non
     s.fill("TP:tp2")
     assert s.b.state == "CLOSED"
     assert s.b.progress.alerts[-1] == "0.0006 stays in the account: too little for an order"
+
+
+def test_cancelled_orders_are_kept_only_while_a_fill_could_still_come() -> None:
+    s = Script(managed(caps=NO_AMEND))
+    s.start()
+
+    def move(value: float) -> None:
+        s.send(EntryMoveRequested(ts=s.tick(), order_id="b1", entry_price=value))
+
+    move(101.0)
+    move(102.0)
+    old = [o.client_id for o in s.b.orders.values() if o.status == "CANCELLED"]
+    assert old == ["b1.ENTRY.1", "b1.ENTRY.2"]
+    s.ts += CANCELLED_MS
+    move(103.0)
+    move(104.0)
+    # What was cancelled long ago is gone; what was cancelled just now stays.
+    assert [o.client_id for o in s.b.orders.values()] == [f"b1.ENTRY.{i}" for i in (3, 4, 5)]
+    for i in range(MAX_CANCELLED + 5):
+        move(105.0 + i % 2)
+    assert len(s.b.orders) == MAX_CANCELLED + 1
+    assert s.working()["ENTRY"].price == 105.0 + (MAX_CANCELLED + 4) % 2
+
+
+def test_a_cancelled_order_with_a_fill_is_kept() -> None:
+    s = Script(managed(caps=NO_AMEND))
+    s.start()
+    s.fill("ENTRY", qty=0.4)
+    s.send(StopMoveRequested(ts=s.tick(), order_id="b1", stop_price=96.0))
+    first = next(o for o in s.b.orders.values() if o.slot == "STOP")
+    assert first.status == "CANCELLED"
+    s.b.orders[first.client_id] = first.model_copy(update={"filled_qty": 0.1})
+    s.ts += CANCELLED_MS
+    for value in (97.0, 98.0, 97.0):
+        s.send(StopMoveRequested(ts=s.tick(), order_id="b1", stop_price=value))
+        s.ts += CANCELLED_MS
+    assert first.client_id in s.b.orders
+    assert len([o for o in s.b.orders.values() if o.slot == "STOP"]) == 3

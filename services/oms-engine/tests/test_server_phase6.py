@@ -107,6 +107,8 @@ def test_services_can_be_turned_off_and_are_checked(tmp_path: Path) -> None:
         ({"marketplace": {"min_audit_bars": 10}}, "min_audit_bars"),
         ({"marketplace": {"max_audit_bars": 100}}, "max_audit_bars"),
         ({"marketplace": {"max_fuel": 0}}, "max_fuel"),
+        ({"marketplace": {"max_listings": 0}}, "max_listings"),
+        ({"server": {"max_active_brackets": 0}}, "max_active_brackets"),
         ({"track_records": {"binance_url": "http://api.binance.com"}}, "https"),
         ({"collab": {"enabled": "yes"}}, "true or false"),
         ({"copy": {"interval": 1}}, "unknown keys interval"),

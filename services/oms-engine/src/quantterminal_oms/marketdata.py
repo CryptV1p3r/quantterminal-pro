@@ -78,8 +78,24 @@ class AtrFeed:
         series.bars = deque(sorted(series.bars, key=lambda b: b.ts_open), maxlen=series.bars.maxlen)
         return self._atr(key, series, period, now)
 
-    def tracked(self, venue: str, symbol: str) -> bool:
-        return any(k[0] == venue and k[1] == symbol for k in self._series)
+    def release(self, venue: str, symbol: str, timeframe: str, period: int) -> None:
+        """Ends a period that no bracket uses any more, and its series with the last one."""
+        key = (venue, symbol, timeframe)
+        series = self._series.get(key)
+        if series is None:
+            return
+        series.periods.discard(period)
+        series.last_atr.pop(period, None)
+        if not series.periods:
+            del self._series[key]
+            return
+        keep = max(MIN_BARS, HISTORY_PERIODS * max(series.periods))
+        if series.bars.maxlen != keep:
+            series.bars = deque(series.bars, maxlen=keep)
+
+    def periods(self, venue: str, symbol: str, timeframe: str) -> set[int]:
+        series = self._series.get((venue, symbol, timeframe))
+        return set(series.periods) if series else set()
 
     def on_price(self, event: PriceUpdate) -> list[AtrUpdate]:
         """Folds a price into every tracked timeframe of its instrument; returns the ATRs of

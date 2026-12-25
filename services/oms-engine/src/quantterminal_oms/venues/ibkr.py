@@ -214,6 +214,9 @@ class IbkrVenue(Venue):
 
     # -- contracts --------------------------------------------------------------------------------
 
+    def holds(self, account_id: str) -> bool:
+        return account_id == self.account_id
+
     def _require_connection(self) -> None:
         if not self.ib.isConnected():
             raise VenueUnavailableError(f"{self.name}: not connected to TWS")
@@ -367,8 +370,7 @@ class IbkrVenue(Venue):
         return result
 
     def _ib_order(self, order: VenueOrder, base: Order | None = None) -> Order:
-        if order.account_id != self.account_id:
-            raise VenueConfigError(f"{self.name} trades account {self.account_id} only")
+        self.require_account(order.account_id)
         ib_order = dataclasses.replace(base) if base is not None else Order()
         ib_order.action = order.side
         ib_order.totalQuantity = _decimal(order.qty)
@@ -397,6 +399,10 @@ class IbkrVenue(Venue):
         return max(found, key=lambda t: t.order.orderId) if found else None
 
     async def place(self, order: VenueOrder) -> list[Event]:
+        try:
+            self.require_account(order.account_id)
+        except VenueConfigError as error:
+            return [OrderRejected(ts=self.clock(), client_id=order.client_id, reason=str(error))]
         contract = await self._contract(order.symbol)
         self._require_connection()
         ib_order = self._ib_order(order)
@@ -491,6 +497,8 @@ class IbkrVenue(Venue):
         return [OrderCancelled(ts=self.clock(), client_id=order.client_id, reason="cancelled")]
 
     async def lookup(self, order: VenueOrder) -> OrderSnapshot | None:
+        if not self.holds(order.account_id):
+            return None  # never sent
         self._require_connection()
         trade = await self._trade_of(order.client_id)
         if trade is None:
@@ -571,6 +579,8 @@ class IbkrVenue(Venue):
 
     async def preview(self, request: PreviewRequest) -> ExecutionPreview:
         """Top of book from the live quote, and IBKR's own commission and margin estimate."""
+        self.require_account(request.account_id)
+        self._require_connection()
         await self.subscribe(request.symbol)
         contract = self._qualified[request.symbol]
         ticker = self._tickers[request.symbol]

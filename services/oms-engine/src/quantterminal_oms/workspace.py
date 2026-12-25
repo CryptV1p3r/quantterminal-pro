@@ -17,7 +17,8 @@ that has no result yet and writes the outcome to the ``results`` map (id → ``s
 * an order queued more than ``max_age_s`` before it arrived is ``expired``, not placed.
 
 Updates the server itself writes are ignored by the reconciler, and an order with a result is
-never looked at again.
+never looked at again; both are removed after 30 days. Documents take turns, a few orders at a
+time, so a long queue does not hold up the others.
 """
 
 from __future__ import annotations
@@ -43,6 +44,12 @@ from .store import UnknownBracketError
 log = logging.getLogger(__name__)
 
 PREFIX = "workspace:"
+MAX_PER_PASS = 50
+"""Orders of one document handled before the next document's turn."""
+MAX_ORDERS = 2_000
+"""A workspace that holds more orders than this is not read."""
+KEEP_MS = 30 * 86_400_000
+"""How long an order stays in the document after its result."""
 _ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
@@ -87,17 +94,19 @@ class WorkspaceReconciler:
         self.identity = identity
         self.settings = settings or WorkspaceSettings()
         self._queue: asyncio.Queue[str] | None = None
+        self._waiting: set[str] = set()
         self._worker: asyncio.Task[None] | None = None
         self._unlisten: Callable[[], None] | None = None
 
     async def start(self) -> None:
-        self._queue = asyncio.Queue()
-        queue = self._queue
+        queue: asyncio.Queue[str] = asyncio.Queue()
+        self._queue = queue
+        self._waiting.clear()
         self._unlisten = self.collab.on_update(PREFIX, self._on_update)
         self._worker = asyncio.create_task(self._run(queue), name="workspace-reconciler")
         # Orders that arrived just before a restart and have no result yet.
         for name in self.collab.documents(PREFIX):
-            queue.put_nowait(name)
+            self._put(name)
 
     async def stop(self) -> None:
         if self._unlisten is not None:
@@ -120,13 +129,20 @@ class WorkspaceReconciler:
     def _on_update(self, name: str, doc: Doc[Any], principal: Principal | None) -> None:
         if principal is None or self._queue is None:
             return  # the server's own writes (results) need no reconciling
-        self._queue.put_nowait(name)
+        self._put(name)
+
+    def _put(self, name: str) -> None:
+        if self._queue is not None and name not in self._waiting:
+            self._waiting.add(name)
+            self._queue.put_nowait(name)
 
     async def _run(self, queue: asyncio.Queue[str]) -> None:
         while True:
             name = await queue.get()
+            self._waiting.discard(name)
             try:
-                await self.reconcile(name)
+                if len(await self.reconcile(name)) == MAX_PER_PASS:
+                    self._put(name)
             except Exception:
                 log.exception("reconciling %s failed", name)
             finally:
@@ -148,23 +164,36 @@ class WorkspaceReconciler:
         )
 
     async def reconcile(self, name: str) -> list[dict[str, Any]]:
-        """Places the document's pending orders; returns the results it wrote."""
+        """Places the document's next pending orders, at most ``MAX_PER_PASS``; returns the
+        results it wrote."""
         doc = self.collab.document(name)
-        orders = _plain(doc.get("orders", type=Map))
-        results = _plain(doc.get("results", type=Map))
-        pending = [(k, v) for k, v in sorted(orders.items()) if k not in results]
-        if not pending:
+        orders, results = doc.get("orders", type=Map), doc.get("results", type=Map)
+        if max(len(orders), len(results)) > MAX_ORDERS:
+            log.warning("%s holds more than %d orders: left alone", name, MAX_ORDERS)
+            return []
+        settled = _plain(results)
+        pending = [
+            (k, _plain(orders[k])) for k in sorted(set(orders.keys()) - set(settled))[:MAX_PER_PASS]
+        ]
+        since = self.engine.clock() - KEEP_MS
+        old = [k for k, r in settled.items() if isinstance(r, dict) and r.get("ts", since) < since]
+        if not pending and not old:
             return []
         principal = self._principal(name[len(PREFIX) :])
         written: dict[str, dict[str, Any]] = {}
         for key, intent in pending:
             written[key] = await self._place(principal, key, intent)
+            await asyncio.sleep(0)
 
         def change(d: Doc[Any]) -> None:
-            target = d.get("results", type=Map)
+            queued, target = d.get("orders", type=Map), d.get("results", type=Map)
             for key, result in written.items():
                 if key not in target:
                     target[key] = result
+            for key in old:
+                for place in (queued, target):
+                    if key in place:
+                        del place[key]
 
         self.collab.write(name, change)
         return list(written.values())
@@ -201,8 +230,9 @@ class WorkspaceReconciler:
         if not venue.simulated:
             return result("refused", "orders queued offline go to paper venues only")
         with contextlib.suppress(UnknownBracketError):
-            self.engine.get(order_id)
-            return result("placed")  # placed before (a merged or replayed queue)
+            if who.owns(self.engine.get(order_id).order.account_id):
+                return result("placed")  # placed before (a merged or replayed queue)
+            return result("refused", f"the order id {order_id} is already in use")
         try:
             await self.engine.submit(
                 bracket.to_order(now), bracket.policy, strategy_hash=bracket.strategy_hash

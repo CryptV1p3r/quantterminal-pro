@@ -62,9 +62,16 @@ from .domain import (
 )
 from .numeric import allocate, same, to_step
 
+MAX_LEGS = 20
+MAX_ATR_PERIOD = 500
+"""Every price works through each bracket on its market, so a new one has these limits."""
 MAX_REJECTIONS = 3
 """A take-profit the venue rejects this many times is not sent again (alerted instead). An order
 that closes the position is, but only after a wait."""
+MAX_CANCELLED = 100
+CANCELLED_MS = 15 * 60_000
+"""A replaced order without a fill stays in the document this long, and only the newest of a slot:
+a fill that crossed its cancel still finds it (the journal keeps every order)."""
 RETRY_BASE_MS = 1_000
 RETRY_MAX_MS = 60_000
 MAX_ALERTS = 50
@@ -219,7 +226,11 @@ def prepare(
         raise InvalidRequestError(
             "invalid bracket: " + ", ".join(f"{i.code.value} at {i.field}" for i in issues)
         )
+    if len(rounded.take_profit_legs) > MAX_LEGS:
+        raise InvalidRequestError(f"a bracket has at most {MAX_LEGS} take-profit legs")
     if policy.atr_trail is not None:
+        if policy.atr_trail.period > MAX_ATR_PERIOD:
+            raise InvalidRequestError(f"an ATR trail has a period of at most {MAX_ATR_PERIOD}")
         trail = rounded.stop_loss_leg.trailing_config
         if trail is None or trail.trail_type != "ABSOLUTE":
             raise InvalidRequestError(
@@ -337,7 +348,9 @@ def _on_order_event(
         case OrderCancelled():
             if current.status in TERMINAL:
                 return
-            current = current.model_copy(update={"status": "CANCELLED", "reason": event.reason})
+            current = current.model_copy(
+                update={"status": "CANCELLED", "reason": event.reason, "cancelled_at": event.ts}
+            )
             if current.role == "ENTRY":
                 if p.entry_replacing and not p.cancel_requested:
                     p.entry_replacing = False
@@ -637,8 +650,7 @@ def _on_flatten(b: ManagedBracket) -> None:
         return  # asked again while the venue keeps refusing: try now
     _require_open(b)
     b.progress.cancel_requested = True
-    if b.progress.entry_filled > 0:
-        b.progress.flattening = True
+    b.progress.flattening = True  # also for a fill of the entry that crosses its cancel
 
 
 def _on_move_stop(b: ManagedBracket, event: StopMoveRequested) -> None:
@@ -858,14 +870,24 @@ def _matches(order: VenueOrder, want: Want, spec: InstrumentSpec) -> bool:
     )
 
 
+def _prune(b: ManagedBracket, slot: str) -> None:
+    """An order that is retried or moved for hours must not grow the document (the journal keeps
+    it all)."""
+    ended = [o for o in b.orders.values() if o.slot == slot and o.filled_qty == 0]
+    cancelled = [o for o in ended if o.status == "CANCELLED"]
+    # What was cancelled at `updated_at`, the time of the last event, has only just ended.
+    recent = [o for o in cancelled if (o.cancelled_at or 0) > b.updated_at - CANCELLED_MS]
+    kept = {o.client_id for o in recent[-MAX_CANCELLED:]}
+    kept |= {o.client_id for o in [o for o in ended if o.status == "REJECTED"][-MAX_REJECTIONS:]}
+    for old in ended:
+        if old.status in ("CANCELLED", "REJECTED") and old.client_id not in kept:
+            del b.orders[old.client_id]
+
+
 def _new_order(b: ManagedBracket, slot: str, want: Want) -> VenueOrder:
     version = b.progress.versions.get(slot, 0) + 1
     b.progress.versions[slot] = version
-    # An order that is retried for hours must not grow the document (the journal keeps it all).
-    rejected = [o for o in b.orders.values() if o.slot == slot and o.status == "REJECTED"]
-    for old in rejected[:-MAX_REJECTIONS]:
-        if old.filled_qty == 0:
-            del b.orders[old.client_id]
+    _prune(b, slot)
     return VenueOrder(
         client_id=f"{b.order_id}.{slot}.{version}",
         order_id=b.order_id,

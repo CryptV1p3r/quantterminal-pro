@@ -188,6 +188,10 @@ def test_cors_origins_are_explicit(tmp_path: Path) -> None:
         ({"x": {"kind": "ccxt", "exchange": "nowhere"}}, "no exchange"),
         ({"hl": {"kind": "hyperliquid"}}, "must be named 'hyperliquid'"),
         ({"d": {"kind": "remote", "url": "http://x", "token_env": "T"}}, "ws://"),
+        (
+            {"d": {"kind": "remote", "url": "ws://10.0.0.5:8765", "token_env": "T"}},
+            "only to loopback",
+        ),
     ],
 )
 def test_rejects_bad_configurations(tmp_path: Path, venues: dict[str, Any], message: str) -> None:
