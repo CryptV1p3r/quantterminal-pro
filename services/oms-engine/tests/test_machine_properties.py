@@ -183,6 +183,8 @@ def check(b: ManagedBracket) -> None:
     covered = sum(o.remaining for o in live if o.role == "TAKE_PROFIT")
     assert covered <= position + LOT / 2
     for o in live:
+        if o.role == "STOP" and b.progress.stop_triggered_at_venue and o.reduce_only:
+            continue  # executing: it is left to finish, and reduce-only closes no more than is held
         if o.role in ("STOP", "FLATTEN"):
             assert o.remaining <= max(position, 0.0) + LOT / 2 or o.filled_qty > 0
 
