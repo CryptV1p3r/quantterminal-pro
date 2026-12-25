@@ -133,10 +133,10 @@ async def test_the_lock_follows_the_latest_record(tmp_path: Path) -> None:
     h = quant.strategy_hash(spec)
     now = 1_765_000_000_000
 
-    lock.require(h, "acct", simulated=True, now=now)  # paper trading is never locked
-    lock.require(None, "acct", simulated=False, now=now)  # discretionary orders pass
+    lock.require(h, "acct", "SYN-USD", simulated=True, now=now)  # paper trading is never locked
+    lock.require(None, "acct", "SYN-USD", simulated=False, now=now)  # discretionary orders pass
     with pytest.raises(StrategyNotGraduatedError, match="not been validated"):
-        lock.require(h, "acct", simulated=False, now=now)
+        lock.require(h, "acct", "SYN-USD", simulated=False, now=now)
 
     record = await lock.graduate(
         spec, swing_bars(), source="inline", symbol="SYN", venue=None, timeframe="1d", now=now
@@ -149,9 +149,9 @@ async def test_the_lock_follows_the_latest_record(tmp_path: Path) -> None:
     assert record.data.periods_per_year == pytest.approx(365.25)
     assert record.report["config"]["backtest"]["periods_per_year"] == record.data.periods_per_year
     assert record.report["config"]["monte_carlo"]["paths"] == 10_000
-    lock.require(h, "acct", simulated=False, now=now + 1)
+    lock.require(h, "acct", "SYN-USD", simulated=False, now=now + 1)
     with pytest.raises(StrategyNotGraduatedError, match="expired"):
-        lock.require(h, "acct", simulated=False, now=now + 31 * DAY_MS)
+        lock.require(h, "acct", "SYN-USD", simulated=False, now=now + 31 * DAY_MS)
 
     # A failing re-validation closes the lock again.
     failed = await lock.graduate(
@@ -166,12 +166,12 @@ async def test_the_lock_follows_the_latest_record(tmp_path: Path) -> None:
     assert failed.status == "FAILED"
     assert failed.failed
     with pytest.raises(StrategyNotGraduatedError, match="failed"):
-        lock.require(h, "acct", simulated=False, now=now + 3)
+        lock.require(h, "acct", "SYN-USD", simulated=False, now=now + 3)
     assert [r.status for r in lock.history(h)] == ["FAILED", "PASSED"]
 
     lock.revoke(h, now + 4, by="admin")
     with pytest.raises(StrategyNotGraduatedError, match="revoked"):
-        lock.require(h, "acct", simulated=False, now=now + 5)
+        lock.require(h, "acct", "SYN-USD", simulated=False, now=now + 5)
     assert [r.status for r in lock.current()] == ["REVOKED"]
     lock.close()
 
@@ -180,10 +180,12 @@ OWNERS = {"carol-1": "u_carol", "dave-1": "u_dave"}
 EMA_MODULE = Path(__file__).parents[3] / "fixtures" / "marketplace" / "qt_ema_cross.wasm"
 
 
-def why_closed(lock: GraduationLock, strategy_hash: str, account: str) -> str | None:
-    """Why ``account`` may not trade the strategy live (``None``: it may)."""
+def why_closed(
+    lock: GraduationLock, strategy_hash: str, account: str, symbol: str = "BTC-USDT"
+) -> str | None:
+    """Why ``account`` may not trade the strategy on ``symbol`` live (``None``: it may)."""
     try:
-        lock.require(strategy_hash, account, simulated=False, now=1_765_000_000_100)
+        lock.require(strategy_hash, account, symbol, simulated=False, now=1_765_000_000_100)
     except StrategyNotGraduatedError as error:
         return str(error)
     return None
@@ -200,7 +202,7 @@ async def test_a_users_validation_counts_for_their_own_accounts(tmp_path: Path) 
             spec,
             bars,
             source="lake",
-            symbol=None,
+            symbol="BTCUSDT",
             venue=None,
             timeframe=None,
             now=1_765_000_000_000,
@@ -243,6 +245,47 @@ async def test_a_users_validation_counts_for_their_own_accounts(tmp_path: Path) 
     lock.close()
 
 
+async def test_a_validation_counts_for_the_market_it_ran_on(tmp_path: Path) -> None:
+    lock = GraduationLock(tmp_path / "oms.sqlite")
+    spec = robust_spec()
+    h = quant.strategy_hash(spec)
+    now = 1_765_000_000_000
+    markets = ("BTC-USDT", "ETH-USD", "SOL-USD")
+
+    async def validate(symbol: str | None, *, passes: bool) -> None:
+        bars = swing_bars() if passes else swing_bars(seed=3, edge=False)
+        record = await lock.graduate(
+            spec, bars, source="lake", symbol=symbol, venue=None, timeframe="1d", now=now
+        )
+        assert (record.status == "PASSED") is passes
+
+    def closed() -> list[str | None]:
+        found = [why_closed(lock, h, "house", symbol) for symbol in markets]
+        words = ("has not", "failed", "was revoked")
+        return [None if f is None else next(w for w in words if w in f) for f in found]
+
+    await validate("BTCUSDT", passes=True)
+    assert closed() == [None, "has not", "has not"]
+    refusal = str(why_closed(lock, h, "house", "ETH-USD"))
+    assert "on ETH-USD" in refusal
+    assert "BTC" not in refusal  # whoever sends the order need not be the author
+    # The latest one of each market decides for that market.
+    await validate("ETHUSDT", passes=True)
+    assert closed() == [None, None, "has not"]
+    await validate("BTC", passes=False)
+    assert closed() == ["failed", None, "has not"]
+    # Bars that name no market open none, and a failure on them closes all.
+    await validate(None, passes=True)
+    assert closed() == ["failed", None, "has not"]
+    await validate(None, passes=False)
+    assert closed() == ["failed"] * 3
+    await validate("BTC", passes=True)
+    assert closed() == [None, "failed", "failed"]
+    lock.revoke(h, now, by="admin")
+    assert closed() == ["was revoked"] * 3
+    lock.close()
+
+
 async def test_a_strategy_without_a_record_is_revoked_by_name(tmp_path: Path) -> None:
     lock = GraduationLock(tmp_path / "oms.sqlite")
     with pytest.raises(KeyError):
@@ -269,7 +312,7 @@ async def test_a_revocation_during_a_validation_wins(tmp_path: Path) -> None:
             spec,
             bars,
             source="lake",
-            symbol=None,
+            symbol="BTCUSDT",
             venue=None,
             timeframe=None,
             now=1_765_000_000_000,
@@ -298,7 +341,7 @@ async def test_records_without_an_author_count_for_accounts_without_a_user(tmp_p
     h = quant.strategy_hash(spec)
     now = 1_765_000_000_000
     await lock.graduate(
-        spec, swing_bars(), source="lake", symbol=None, venue=None, timeframe=None, now=now
+        spec, swing_bars(), source="lake", symbol="BTCUSDT", venue=None, timeframe=None, now=now
     )
     assert why_closed(lock, h, "house") is None
     assert "has not been validated" in str(why_closed(lock, h, "carol-1"))
@@ -314,7 +357,7 @@ async def test_a_modules_validation_counts_for_everyone(tmp_path: Path) -> None:
     record = await lock.graduate_module(
         module,
         swing_bars(),
-        symbol=None,
+        symbol="BTCUSDT",
         venue=None,
         timeframe=None,
         now=1_765_000_000_000,
@@ -334,7 +377,7 @@ async def test_a_validation_has_a_maximum_size(tmp_path: Path) -> None:
             robust_spec(),
             swing_bars(),
             source="inline",
-            symbol=None,
+            symbol="BTCUSDT",
             venue=None,
             timeframe=None,
             now=1,
@@ -359,7 +402,7 @@ async def test_a_validation_leaves_the_event_loop_free(
 
     monkeypatch.setattr(graduation, "fingerprint", spy)
     await lock.graduate(
-        robust_spec(), load, source="lake", symbol=None, venue=None, timeframe=None, now=1
+        robust_spec(), load, source="lake", symbol="BTCUSDT", venue=None, timeframe=None, now=1
     )
     assert len(threads) == 2
     assert threading.main_thread() not in threads
@@ -377,7 +420,7 @@ async def test_a_user_keeps_a_limited_number_of_records(
             robust_spec(),
             swing_bars(),
             source="lake",
-            symbol=None,
+            symbol="BTCUSDT",
             venue=None,
             timeframe=None,
             now=now,
@@ -413,7 +456,13 @@ async def test_gates_and_annualization_come_from_the_server(tmp_path: Path) -> N
     assert config["backtest"] == {"periods_per_year": 365.25, "costs": {"fee_rate": 0.001}}
     assert lock.validation_config(252.0, "kraken")["backtest"]["costs"] == {"fee_rate": 0.0002}
     record = await lock.graduate(
-        robust_spec(), swing_bars(), source="inline", symbol=None, venue=None, timeframe=None, now=1
+        robust_spec(),
+        swing_bars(),
+        source="inline",
+        symbol="BTCUSDT",
+        venue=None,
+        timeframe=None,
+        now=1,
     )
     # An impossible deflated-Sharpe gate from the server fails the same robust strategy.
     assert record.status == "FAILED"
@@ -423,7 +472,7 @@ async def test_gates_and_annualization_come_from_the_server(tmp_path: Path) -> N
             robust_spec(),
             swing_bars(300),
             source="inline",
-            symbol=None,
+            symbol="BTCUSDT",
             venue=None,
             timeframe=None,
             now=2,
@@ -433,14 +482,14 @@ async def test_gates_and_annualization_come_from_the_server(tmp_path: Path) -> N
             {"name": "bad", "entry_long": {"gt": ["close", "missing"]}},
             swing_bars(),
             source="inline",
-            symbol=None,
+            symbol="BTCUSDT",
             venue=None,
             timeframe=None,
             now=3,
         )
     with pytest.raises(StrategyNotGraduatedError, match="only graduated strategies"):
-        lock.require(None, "algo", simulated=False, now=4)
-    lock.require(None, "algo", simulated=True, now=4)
+        lock.require(None, "algo", "SYN-USD", simulated=False, now=4)
+    lock.require(None, "algo", "SYN-USD", simulated=True, now=4)
     lock.close()
 
 
@@ -470,7 +519,7 @@ async def api(
 ) -> AsyncIterator[tuple[httpx.AsyncClient, Engine, GraduationLock]]:
     clock = Clock()
     lake_path = tmp_path / "lake.duckdb"
-    write_lake(lake_path, {"SYN-USD": swing_bars()})
+    write_lake(lake_path, {"BTCUSDT": swing_bars(), "SYN-USD": swing_bars()})
     lock = GraduationLock(tmp_path / "oms.sqlite", GraduationSettings(lake=lake_path))
     venues = {
         "paper": PaperVenue({"BTC-USDT": SPEC}, config=PaperConfig(latency_ms=0), clock=clock),
@@ -529,11 +578,15 @@ async def test_api_graduation_flow(
     bad_hash = await http.post("/v1/brackets", json=bracket("a4", "live", "XYZ"))
     assert bad_hash.status_code == 422
 
-    # Validated on the server's own lake.
-    graduated = await http.post(
-        "/v1/strategies/graduations",
-        json={"spec": spec, "lake": {"symbol": "SYN-USD", "venue": "synthetic", "timeframe": "1d"}},
-    )
+    # Validated on the server's own lake: on another market it opens nothing for this one.
+    lake = {"symbol": "SYN-USD", "venue": "synthetic", "timeframe": "1d"}
+    other = await http.post("/v1/strategies/graduations", json={"spec": spec, "lake": lake})
+    assert other.json()["status"] == "PASSED"
+    elsewhere = await http.post("/v1/brackets", json=bracket("a5", "live", h))
+    assert elsewhere.status_code == 403
+    assert "on BTC-USDT" in elsewhere.json()["detail"]
+    lake["symbol"] = "BTCUSDT"
+    graduated = await http.post("/v1/strategies/graduations", json={"spec": spec, "lake": lake})
     assert graduated.status_code == 201, graduated.text
     record = graduated.json()
     assert record["status"] == "PASSED"
@@ -552,16 +605,18 @@ async def test_api_graduation_flow(
     assert full["report"]["strategy_hash"] == h
 
     # Inline bars from a driftless market fail and close the lock.
-    failing = await http.post(
-        "/v1/strategies/graduations",
-        json={"spec": spec, "bars": columns(swing_bars(seed=3, edge=False))},
-    )
+    noise: dict[str, Any] = {"spec": spec, "bars": columns(swing_bars(seed=3, edge=False))}
+    unnamed = await http.post("/v1/strategies/graduations", json=noise)
+    assert unnamed.status_code == 422
+    assert "`symbol`" in unnamed.json()["detail"]
+    noise["symbol"] = "BTCUSDT"
+    failing = await http.post("/v1/strategies/graduations", json=noise)
     assert failing.status_code == 201
     assert failing.json()["status"] == "FAILED"
     assert (await http.post("/v1/brackets", json=bracket("a6", "live", h))).status_code == 403
 
     history = (await http.get(f"/v1/strategies/graduations/{h}", params={"history": True})).json()
-    assert [r["status"] for r in history] == ["FAILED", "PASSED"]
+    assert [r["status"] for r in history] == ["FAILED", "PASSED", "PASSED"]
 
     revoked = await http.delete(f"/v1/strategies/graduations/{h}")
     assert revoked.json()["status"] == "REVOKED"
@@ -576,9 +631,8 @@ async def test_api_graduation_flow(
         },
     )
     assert both.status_code == 422
-    short = await http.post(
-        "/v1/strategies/graduations", json={"spec": spec, "bars": columns(swing_bars(100))}
-    )
+    noise["bars"] = columns(swing_bars(100))
+    short = await http.post("/v1/strategies/graduations", json=noise)
     assert short.status_code == 422
     assert "at least 250" in short.json()["detail"]
 
@@ -596,7 +650,7 @@ async def test_api_limits_the_size_of_a_validation(
         assert r.status_code == 422, r.text
         return str(r.json()["detail"])
 
-    assert "at most 1000" in await refusal(bars=columns(swing_bars()))
+    assert "at most 1000" in await refusal(bars=columns(swing_bars()), symbol="BTCUSDT")
     whole = await refusal(lake=series)
     assert "1500 bars" in whole
     assert "start_ms" in whole

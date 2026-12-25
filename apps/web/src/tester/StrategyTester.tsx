@@ -230,7 +230,7 @@ export function StrategyTester({ target, onTrades, onShow }: StrategyTesterProps
       if (!response.ok) throw new Error(`OMS answered ${response.status}: ${JSON.stringify(body.detail ?? body)}`);
       setGraduation(
         body.status === 'PASSED'
-          ? `OMS recorded PASSED: live orders for this strategy are unlocked until ${body.expires_at ?? 'revoked'}.`
+          ? `OMS recorded PASSED: live orders for this strategy on ${bars[0]?.symbol ?? 'this market'} are unlocked until ${body.expires_at ?? 'revoked'}.`
           : `OMS recorded ${body.status ?? 'FAILED'} (${(body.failed ?? []).join(', ')}): live orders stay locked.`,
       );
     } catch (error) {

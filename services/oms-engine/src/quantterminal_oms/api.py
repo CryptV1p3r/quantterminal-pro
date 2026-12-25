@@ -199,6 +199,7 @@ class GraduationIn(_Body):
     lake: LakeBarsIn | None = None
     bars: InlineBarsIn | None = None
     symbol: str | None = None
+    """Symbol of inline bars: the validation counts for that market."""
     venue: str | None = None
     """Data venue of inline bars (selects the configured costs)."""
     timeframe: str | None = None
@@ -701,6 +702,8 @@ def create_app(
                 status.HTTP_403_FORBIDDEN,
                 "only the administrator sends `bars`: name a series of the server's lake in `lake`",
             )
+        if body.symbol is None:
+            raise HTTPException(422, "name the market of `bars` in `symbol`: it is what opens")
         assert body.bars is not None
         columns = body.bars.model_dump()
         record = await graduation.graduate(
