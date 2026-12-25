@@ -376,6 +376,110 @@ async def test_state_survives_a_restart(tmp_path: Path) -> None:
     assert await again.lookup(order("never.1", "BUY", "MARKET", 1.0)) is None
 
 
+async def test_ended_orders_are_dropped_after_an_hour(tmp_path: Path) -> None:
+    v, _ = await venue(tmp_path)
+    clock = v._clock
+    assert isinstance(clock, Clock)
+    entry = order("a.1", "BUY", "MARKET", 1.0)
+    await v.place(entry)
+    await v.idle()
+    resting = order("tp.1", "SELL", "LIMIT", 1.0, price=110.0, reduce_only=True)
+    refused = order("no.1", "BUY", "MARKET", 0.0001)
+    cancelled = order("c.1", "BUY", "LIMIT", 1.0, price=50.0)
+    for o in (resting, refused, cancelled):
+        await v.place(o)
+        await v.idle()
+    await v.cancel(cancelled)
+    before = await v.positions("acct")
+
+    clock.now += 50 * 60_000
+    await v.place(order("d.1", "BUY", "LIMIT", 1.0, price=50.0))
+    await v.idle()
+    assert isinstance((await v.place(entry))[0], OrderAccepted)  # a re-send is still recognised
+    assert (await v.lookup(entry)).status == "FILLED"  # type: ignore[union-attr]
+
+    clock.now += 11 * 60_000
+    await v.place(order("d.2", "BUY", "LIMIT", 1.0, price=50.0))
+    await v.idle()
+    for ended in (entry, refused, cancelled):
+        assert await v.lookup(ended) is None
+    assert (await v.lookup(resting)).status == "OPEN"  # type: ignore[union-attr]
+    assert await v.positions("acct") == before
+    saved = json.loads((tmp_path / "paper.json").read_text())
+    assert [o["client_id"] for o in saved["orders"]] == ["tp.1", "d.1", "d.2"]
+
+
+async def test_an_order_that_ended_before_a_long_stop_is_still_known(tmp_path: Path) -> None:
+    """The engine asks for it after the start: a fill it had not stored must not be lost."""
+    v, _ = await venue(tmp_path)
+    entry = order("a.1", "BUY", "MARKET", 1.0)
+    await v.place(entry)
+    await v.idle()
+    await v.stop()
+    again, _ = await venue(tmp_path)
+    clock = again._clock
+    assert isinstance(clock, Clock)
+    clock.now += 7 * 24 * 3_600_000
+    await again.place(order("b.1", "BUY", "LIMIT", 1.0, price=50.0))
+    await again.idle()
+    assert (await again.lookup(entry)).status == "FILLED"  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize(
+    ("type_", "extra"),
+    [("MARKET", {}), ("LIMIT", {"price": 50.0}), ("STOP_MARKET", {"trigger_price": 120.0})],
+)
+async def test_an_order_beyond_any_value_is_refused(type_: str, extra: dict[str, float]) -> None:
+    v, sink = await venue()
+    [answer] = await v.place(order("big.1", "BUY", type_, 1.7e307, **extra))
+    assert isinstance(answer, OrderRejected)
+    assert "too large" in answer.reason
+    await v.idle()
+    assert sink.events == []
+
+
+async def test_a_waiting_order_beyond_any_value_ends_at_its_first_price() -> None:
+    v, sink = await venue()
+    big, other = (order(f"{name}.1", "BUY", "LIMIT", 1.0, price=99.0) for name in ("big", "ok"))
+    for o in (big, other):
+        await v.place(o)
+        await v.idle()
+    # Amended, or placed by an earlier version: nothing has looked at its size yet.
+    await v.amend(big.model_copy(update={"qty": 1.7e307}))
+    await v.on_book("BTC-USDT", OrderBook(bids=BOOK.bids, asks=(BookLevel(98.0, 1.0),), ts=2))
+    assert [(c.client_id, "too large" in c.reason) for c in sink.of(OrderCancelled)] == [
+        ("big.1", True)
+    ]
+    assert [(f.client_id, f.qty) for f in sink.of(OrderFilled)] == [("ok.1", 1.0)]
+
+
+async def test_a_position_can_always_be_closed() -> None:
+    v, sink = await venue()
+    await v.place(order("in.1", "BUY", "MARKET", 9e15))
+    await v.idle()
+    await v.on_trade("BTC-USDT", 900.0, 1.0, "BUY", 2)
+    [answer] = await v.place(order("out.1", "SELL", "MARKET", 9e15, reduce_only=True))
+    assert isinstance(answer, OrderAccepted)
+    await v.idle()
+    assert sum(f.qty for f in sink.of(OrderFilled, "out.1")) == pytest.approx(9e15)
+
+
+async def test_an_event_that_cannot_be_used_does_not_hold_back_the_others() -> None:
+    v, sink = await venue()
+    for name in ("a", "b"):
+        await v.place(order(f"{name}.1", "BUY", "LIMIT", 1.0, price=99.0))
+        await v.idle()
+
+    async def picky(name: str, event: Event) -> None:
+        if getattr(event, "client_id", None) == "a.1":
+            raise RuntimeError("not this one")
+        await sink(name, event)
+
+    v._sink = picky
+    await v.on_book("BTC-USDT", OrderBook(bids=BOOK.bids, asks=(BookLevel(98.0, 1.0),), ts=2))
+    assert [f.client_id for f in sink.of(OrderFilled)] == ["b.1"]
+
+
 async def test_price_updates_only_for_subscribed_symbols() -> None:
     v, sink = await venue()
     await v.on_trade("BTC-USDT", 100.0, 1.0, "BUY", 1)

@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import tempfile
 from collections.abc import Awaitable, Callable, Sequence
@@ -72,6 +73,16 @@ from .base import (
 )
 
 EPS = 1e-12
+MAX_VALUE = 1e18
+"""The most an order that opens a position may be worth, in quote currency: far beyond any market,
+and small enough that fees, averages and totals stay numbers."""
+KEEP_ENDED_MS = 60 * 60_000
+"""How long an ended order can still be looked up and recognised when it is sent again. It counts
+from the end or, for one that ended before a restart, from that start: the engine asks about its
+working orders as it starts and every ``audit_s`` after that."""
+TOO_LARGE = "the order is too large"
+log = logging.getLogger(__name__)
+
 Clock = Callable[[], int]
 PositionSide = Literal["LONG", "SHORT"]
 HistorySource = Callable[[str, str, int], Awaitable[list[NormalizedBar]]]
@@ -183,6 +194,8 @@ class PaperVenue(Venue):
         self._history = history_source
         self._sink: Sink | None = None
         self._orders: dict[str, _Order] = {}
+        self._ended: dict[str, int] = {}
+        """Client id to the time an order was first seen to have ended."""
         self._positions: dict[tuple[str, str, PositionSide], _Position] = {}
         self._books: dict[str, OrderBook] = {}
         self._last: dict[str, float] = {}
@@ -455,6 +468,9 @@ class PaperVenue(Venue):
             return f"qty {order.qty} below minimum {spec.smallest_qty}"
         if order.type in ("LIMIT", "STOP_LIMIT") and order.price is None:
             return "limit order without price"
+        prices = (order.price, order.trigger_price, self._mark(order.symbol))
+        if self._too_large(order, max((abs(p) for p in prices if p is not None), default=0.0)):
+            return TOO_LARGE
         if order.type in ("STOP_MARKET", "STOP_LIMIT"):
             if self.config.spot:
                 return "stop orders are not supported"
@@ -582,6 +598,9 @@ class PaperVenue(Venue):
     def _fill(
         self, o: _Order, qty: float, price: float, liquidity: Liquidity, ts: int
     ) -> list[Event]:
+        if self._too_large(o, price):
+            o.status, o.reason = "CANCELLED", TOO_LARGE
+            return [OrderCancelled(ts=ts, client_id=o.client_id, reason=o.reason)]
         position = self._position(o.account_id, o.symbol, self._holds(o.side, o.reduce_only))
         if o.reduce_only:
             closable = abs(position.qty)
@@ -625,6 +644,12 @@ class PaperVenue(Venue):
         """The position an order opens, adds to or closes. A spot account only ever owns coins."""
         return "LONG" if self.config.spot or (side == "BUY") != reduce_only else "SHORT"
 
+    def _too_large(self, order: VenueOrder | _Order, price: float) -> bool:
+        """Whether an order that opens or adds to a position is worth more than ``MAX_VALUE``. One
+        that closes is bounded by its position, and has to go through whatever the price."""
+        closes = order.reduce_only or (self.config.spot and order.side == "SELL")
+        return not closes and not order.qty * abs(price) <= MAX_VALUE
+
     def _position(self, account_id: str, symbol: str, side: PositionSide) -> _Position:
         return self._positions.setdefault((account_id, symbol, side), _Position())
 
@@ -658,11 +683,23 @@ class PaperVenue(Venue):
         if self._sink is None:
             return
         for event in events:
-            await self._sink(self.name, event)
+            try:
+                await self._sink(self.name, event)
+            except Exception:  # the other orders still need theirs; the engine looks this one up
+                log.exception("%s: %s was not taken in", self.name, event.kind)
 
     # -- persistence ------------------------------------------------------------------------------
 
+    def _forget_ended(self) -> None:
+        now = self._clock()
+        for client_id, o in list(self._orders.items()):
+            if o.status in ("PENDING", "OPEN"):
+                continue
+            if now - self._ended.setdefault(client_id, now) > KEEP_ENDED_MS:
+                del self._orders[client_id], self._ended[client_id]
+
     def _save(self) -> None:
+        self._forget_ended()
         if self._state_path is None:
             return
         state = {

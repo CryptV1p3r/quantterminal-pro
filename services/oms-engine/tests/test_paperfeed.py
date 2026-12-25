@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -34,7 +34,7 @@ from quantterminal_oms.paperfeed import (
 )
 from quantterminal_oms.server import ConfigError, build, describe, with_live_paper
 from quantterminal_oms.store import Store
-from quantterminal_oms.venues.base import PreviewRequest, VenueConfigError
+from quantterminal_oms.venues.base import OrderBook, PreviewRequest, VenueConfigError
 from quantterminal_oms.venues.paper import PaperConfig, PaperTrade, PaperVenue
 
 pytestmark = pytest.mark.anyio
@@ -397,6 +397,70 @@ async def test_no_price_and_no_market(
         await engine.submit(bracket_order(order_id="b2", symbol="ABC-USDT"), BracketPolicy())
     with pytest.raises(VenueConfigError, match="has no live market"):
         await engine.submit(bracket_order(order_id="b3", symbol="abc"), BracketPolicy())
+
+
+async def test_an_order_beyond_any_value_leaves_the_prices_running(
+    desk: tuple[Engine, PaperVenue, PaperFeed], exchanges: Exchanges
+) -> None:
+    engine, _, feed = desk
+    await engine.submit(bracket_order(account_id="other"), BracketPolicy())
+    await engine.submit(bracket_order(order_id="big", qty=1.7e307), BracketPolicy())
+    await until(lambda: len(exchanges.sockets) == 1)
+    await exchanges.binance_book("BTCUSDT", 100.5, 101.0)
+    await until(lambda: feed.status()["feeds"]["binance"]["current"] == ["BTCUSDT"])
+    await exchanges.binance_trades("BTCUSDT", 99.0)
+    await until(lambda: engine.get("b1").progress.entry_filled == 1.0)
+    assert engine.get("big").state == "REJECTED"
+    assert "too large" in (engine.get("big").progress.close_reason or "")
+
+
+async def test_a_failure_in_one_market_leaves_the_others_running(
+    desk: tuple[Engine, PaperVenue, PaperFeed],
+    exchanges: Exchanges,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, paper, feed = desk
+    on_book = paper.on_book
+
+    async def broken(symbol: str, book: OrderBook) -> None:
+        if symbol == "BTC-USDT":
+            raise RuntimeError("no such luck")
+        await on_book(symbol, book)
+
+    monkeypatch.setattr(paper, "on_book", broken)
+    feed.watch("paper", "BTC-USDT")
+    feed.watch("paper", "ETH-USDT")
+    await until(lambda: len(exchanges.sockets) == 1)
+    await exchanges.binance_book("BTCUSDT", 99.0, 100.0)
+    await exchanges.binance_book("ETHUSDT", 9.0, 10.0)
+    await until(lambda: "ETH-USDT" in paper._books)
+    status = feed.status()["feeds"]["binance"]
+    assert (status["state"], status["connects"]) == ("live", 1)
+    assert "no such luck" in status["last_error"]
+
+
+async def test_the_prices_come_back_after_any_failure(
+    desk: tuple[Engine, PaperVenue, PaperFeed],
+    exchanges: Exchanges,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, paper, feed = desk
+    deliver = feed._deliver
+    failed: list[bool] = []
+
+    async def once(events: Sequence[Any]) -> list[str]:
+        if not failed:
+            failed.append(True)
+            raise RuntimeError("only once")
+        return await deliver(events)
+
+    monkeypatch.setattr(feed, "_deliver", once)
+    feed.watch("paper", "BTC-USDT")
+    await until(lambda: len(exchanges.sockets) == 1)
+    await exchanges.binance_book("BTCUSDT", 99.0, 100.0)
+    await until(lambda: len(exchanges.sockets) == 2)
+    await exchanges.binance_book("BTCUSDT", 99.0, 100.0)
+    await until(lambda: "BTC-USDT" in paper._books)
 
 
 async def test_learned_rules_and_positions_survive_a_restart(
