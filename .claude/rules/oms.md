@@ -87,3 +87,16 @@ paths:
   has just closed, then is recorded as skipped. Tests send the leader's orders at `Market.next_signal()`, or take the `unchecked` fixture
   where the signal is not what they test.
 * Track records: `metrics` and `net_pnl` are `null` where the source gives balances only, so read `flows_adjusted` before you show or compare them.
+* OMS: a limit per user is counted by `Rate` (`limits.py`) or by a count before the write, never applies to the administrator, and its message
+  names the number. The list is in the README of the OMS under "API": a new one goes there too.
+* OMS: `KnownCaller` (`auth.py`) answers 401 before the body is read, so a route's own check of the token is never the first one. A request
+  reaches a venue only for an account that `Venue.holds` accepts; a new adapter says which ones it trades.
+* OMS: what a venue wrote (a refusal, an account, a size) stays out of what other users read: calls go through `public_reason` and `_EXECUTION`
+  (`ledger.py`). The ledger is signed and append-only, so a field that gets into an entry can never be taken out again.
+* Ledger: an author has one record of simulated calls and one of live ones (`simulated`); never mix them in a score.
+* OMS: httpx logs every address it asks. A request to a secret address (webhook, push endpoint) runs inside `_hidden_address()` (`notify.py`).
+* dYdX daemon: an account has one spelling, `dydx1…/<n>` without leading zeros, and a market its dYdX name; prices and positions are matched by them.
+  A market order stays inside a band around the oracle price: outside it an entry is refused, and an exit is unavailable, so the engine retries.
+* dYdX daemon: the key store file is shared with the `keys` commands, so a change goes through its lock file and reads the file again first.
+* Packages: `overrides` in `pnpm-workspace.yaml` replace old versions that the dYdX client pins. Before you change one, sign the same
+  transaction with both versions and compare the bytes: a test against the fake chain does not notice a wrong encoding.
