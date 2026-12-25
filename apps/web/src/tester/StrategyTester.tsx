@@ -18,6 +18,7 @@ import { onPhone } from '../ui/phone.ts';
 import { TesterClient } from './client.ts';
 import { specToSource } from './codegen.ts';
 import { Diagnostics } from './Diagnostics.tsx';
+import { graduationRequest } from './graduation.ts';
 import type { Compiled, StrategyLanguage } from './protocol.ts';
 import { Report } from './Report.tsx';
 import { EXIT_WORDS } from './report.ts';
@@ -116,7 +117,8 @@ export function StrategyTester({ target, onTrades, onShow }: StrategyTesterProps
   const [latest, setLatest] = useState<(Ran & { result: StrategyBacktest | ValidationReport }) | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
   const [view, setView] = useState<'overview' | 'trades' | 'checks'>('overview');
-  const oms = useOms().session.connection;
+  const { connection: oms, me } = useOms().session;
+  const administrator = me?.admin === true;
   const omsReady = useOmsReady();
   const [graduation, setGraduation] = useState<string | null>(null);
   const compileSeq = useRef(0);
@@ -215,27 +217,14 @@ export function StrategyTester({ target, onTrades, onShow }: StrategyTesterProps
 
   async function graduate() {
     if (spec === null || target === null) return;
-    const first = bars[0];
-    if (first === undefined) return;
+    const request = graduationRequest(spec, bars, administrator);
+    if (request === null) return;
     setGraduation('Submitting to the OMS…');
     try {
       const response = await fetch(`${oms.url.replace(/\/+$/, '')}/v1/strategies/graduations`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${oms.token}` },
-        body: JSON.stringify({
-          spec,
-          bars: {
-            ts_open: bars.map((b) => b.ts_open),
-            open: bars.map((b) => b.open),
-            high: bars.map((b) => b.high),
-            low: bars.map((b) => b.low),
-            close: bars.map((b) => b.close),
-            volume: bars.map((b) => b.volume),
-          },
-          symbol: first.symbol,
-          venue: first.venue,
-          timeframe: first.timeframe,
-        }),
+        body: JSON.stringify(request),
       });
       const body = (await response.json()) as { status?: string; failed?: string[]; expires_at?: string; detail?: unknown };
       if (!response.ok) throw new Error(`OMS answered ${response.status}: ${JSON.stringify(body.detail ?? body)}`);

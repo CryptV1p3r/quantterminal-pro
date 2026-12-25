@@ -29,6 +29,11 @@ so nobody can appear under another name.
 document directly, bypassing the role check), while every member may join the voice huddle topic
 ``huddle:<id>``; the server stamps each huddle message with its sender. Audio itself flows peer
 to peer.
+
+**Memory.** What waits for a connection is limited in bytes, so a client that stops reading costs
+the server a few megabytes at most: a document's connection is closed (the browser connects again
+and gets the document), a signaling connection loses its oldest messages. A presence state is
+small, and a user holds a limited number of connections.
 """
 
 from __future__ import annotations
@@ -40,6 +45,7 @@ import re
 import secrets
 import sqlite3
 import threading
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -64,6 +70,11 @@ SYNC_UPDATE = 2
 
 MAX_MESSAGE_BYTES = 4 << 20
 MAX_SIGNAL_BYTES = 256 << 10
+MAX_WAITING_BYTES = 4 << 20
+MAX_WAITING_SIGNAL_BYTES = 1 << 20
+MAX_PRESENCE_BYTES = 16 << 10
+MAX_CONNECTIONS = 64
+"""Per user, documents and signaling together: a browser tab in a room holds four or five."""
 COMPACT_AFTER = 200
 MAX_COMMENT_CHARS = 2_000
 MAX_ROOM_NAME = 80
@@ -220,6 +231,29 @@ class Room(BaseModel):
 # -- live documents ------------------------------------------------------------------------------
 
 
+class Outbox[Message: bytes | str](asyncio.Queue[Message]):
+    """What waits to be sent to one connection, with its size."""
+
+    waiting = 0
+
+    def _put(self, item: Message) -> None:
+        super()._put(item)
+        self.waiting += len(item)
+
+    def _get(self) -> Message:
+        item = super()._get()
+        self.waiting -= len(item)
+        return item
+
+    def takes(self, message: Message, limit: int) -> bool:
+        """Whether ``message`` fits. One message alone always does: a document arrives whole."""
+        return self.empty() or (not self.full() and self.waiting + len(message) <= limit)
+
+    def clear(self) -> None:
+        while not self.empty():
+            self.get_nowait()
+
+
 @dataclass(eq=False)
 class Peer:
     """One WebSocket connection to a document."""
@@ -227,7 +261,7 @@ class Peer:
     principal: Principal
     role: Role
     readonly: bool
-    outbox: asyncio.Queue[bytes] = field(default_factory=lambda: asyncio.Queue(maxsize=4_096))
+    outbox: Outbox[bytes] = field(default_factory=lambda: Outbox(maxsize=4_096))
     client_ids: set[int] = field(default_factory=set)
     closed: bool = False
     close_code: int = 4000
@@ -235,18 +269,17 @@ class Peer:
     def send(self, message: bytes) -> None:
         if self.closed:
             return
-        if self.outbox.full():
+        if not self.outbox.takes(message, MAX_WAITING_BYTES):
             # A client this far behind cannot catch up from a partial stream: drop it and let
             # the provider reconnect and resync from the document.
-            self.closed = True
+            self.stop(self.close_code)
             return
         self.outbox.put_nowait(message)
 
     def stop(self, code: int) -> None:
         """Ends the connection; what is still queued for it is not sent."""
         self.closed, self.close_code = True, code
-        while not self.outbox.empty():
-            self.outbox.get_nowait()
+        self.outbox.clear()
         self.outbox.put_nowait(b"")  # wakes the sender
 
 
@@ -278,6 +311,7 @@ class Collab:
         self._docs: dict[str, LiveDoc] = {}
         self._topics: dict[str, set[_SignalPeer]] = {}
         self._signal_peers: set[_SignalPeer] = set()
+        self._connections: Counter[str] = Counter()
         self._listeners: list[tuple[str, UpdateListener]] = []
         self._unlisten = identity.listen(self.disconnect)
 
@@ -614,7 +648,7 @@ class Collab:
             self._commit(live, change, peer)
 
     def _awareness(self, live: LiveDoc, peer: Peer, update: bytes) -> None:
-        stamped: list[tuple[int, int, str]] = []
+        stamped: dict[int, tuple[int, int, str]] = {}
         for client, clock, state in parse_awareness(update):
             current = live.awareness.get(client)
             if current is not None and current[2] is not peer:
@@ -630,6 +664,8 @@ class Collab:
                     "role": peer.role,
                 }
                 text = json.dumps(state, separators=(",", ":"))
+                if len(text) > MAX_PRESENCE_BYTES:
+                    continue  # a pointer and a colour take a few hundred bytes
             else:
                 text = "null"
             peer.client_ids.add(client)
@@ -637,9 +673,9 @@ class Collab:
                 live.awareness.pop(client, None)
             else:
                 live.awareness[client] = (clock, text, peer)
-            stamped.append((client, clock, text))
+            stamped[client] = (client, clock, text)
         if stamped:
-            message = awareness_message(stamped)
+            message = awareness_message(list(stamped.values()))
             for other in live.peers:
                 if other is not peer:
                     other.send(message)
@@ -670,12 +706,36 @@ class Collab:
         elif kind != MESSAGE_AUTH:
             raise CollabError("unknown message type")
 
+    @contextmanager
+    def _connection(self, principal: Principal) -> Iterator[bool]:
+        """Counts a connection while it is open; ``False`` when the user has too many."""
+        user = principal.user_id
+        if self._connections[user] >= MAX_CONNECTIONS:
+            yield False
+            return
+        self._connections[user] += 1
+        try:
+            yield True
+        finally:
+            self._connections[user] -= 1
+            if not self._connections[user]:
+                del self._connections[user]
+
     async def serve(self, socket: WebSocket, principal: Principal, name: str) -> None:
         """Runs one y-websocket connection to document ``name`` (the socket is accepted)."""
         access = self.access(principal, name)
         if access is None:
             await socket.close(code=4403)
             return
+        with self._connection(principal) as counted:
+            if counted:
+                await self._serve(socket, principal, name, access)
+            else:
+                await socket.close(code=1013)  # try again later
+
+    async def _serve(
+        self, socket: WebSocket, principal: Principal, name: str, access: tuple[Role, bool]
+    ) -> None:
         live = self._load(name)
         peer = Peer(principal=principal, role=access[0], readonly=access[1])
         live.peers.add(peer)
@@ -685,13 +745,8 @@ class Collab:
             peer.send(states)
 
         async def pump() -> None:
-            while True:
-                message = await peer.outbox.get()
-                if peer.closed and not message:
-                    break
+            while message := await peer.outbox.get():
                 await socket.send_bytes(message)
-                if peer.closed and peer.outbox.empty():
-                    break
             with contextlib.suppress(Exception):
                 await socket.close(code=peer.close_code)
 
@@ -854,6 +909,13 @@ class Collab:
     ) -> None:
         """Runs one y-webrtc signaling connection (the socket is accepted, and ``first`` is a
         message already read from it)."""
+        with self._connection(principal) as counted:
+            if counted:
+                await self._signal(socket, principal, first)
+            else:
+                await socket.close(code=1013)  # try again later
+
+    async def _signal(self, socket: WebSocket, principal: Principal, first: str | None) -> None:
         peer = _SignalPeer(principal=principal, socket=socket)
         self._signal_peers.add(peer)
         subscribed: set[str] = set()
@@ -922,19 +984,19 @@ class Collab:
 class _SignalPeer:
     principal: Principal
     socket: WebSocket
-    outbox: asyncio.Queue[str] = field(default_factory=lambda: asyncio.Queue(maxsize=1_024))
+    outbox: Outbox[str] = field(default_factory=lambda: Outbox(maxsize=1_024))
     closed: bool = False
 
     def stop(self) -> None:
         """Ends the connection; what is still queued for it is not sent."""
         self.closed = True
-        while not self.outbox.empty():
-            self.outbox.get_nowait()
+        self.outbox.clear()
         self.outbox.put_nowait("")  # wakes the sender
 
     def send(self, message: dict[str, Any]) -> None:
         if self.closed:
             return
-        if self.outbox.full():
+        text = json.dumps(message, separators=(",", ":"))
+        while not self.outbox.takes(text, MAX_WAITING_SIGNAL_BYTES):
             self.outbox.get_nowait()
-        self.outbox.put_nowait(json.dumps(message, separators=(",", ":")))
+        self.outbox.put_nowait(text)

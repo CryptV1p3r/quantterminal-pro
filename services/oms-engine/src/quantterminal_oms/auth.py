@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 from fastapi import Depends, HTTPException, Request, WebSocket, status
 from fastapi.responses import JSONResponse
 from starlette.datastructures import Headers
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from starlette.websockets import WebSocketClose
 
 from .identity import ADMIN, Identity, Principal
@@ -33,6 +33,8 @@ BEARER_PROTOCOL = "qt.bearer."
 """Prefix of the subprotocol that carries a token, base64url without padding."""
 FIRST_MESSAGE_S = 10.0
 """How long a signaling connection without credentials may take to send them."""
+MAX_BODY_BYTES = 32 << 20
+"""The largest request body: room for a marketplace module or 100,000 bars."""
 
 
 def loopback(host: str | None) -> bool:
@@ -42,6 +44,36 @@ def loopback(host: str | None) -> bool:
         return ipaddress.ip_address(host).is_loopback
     except ValueError:
         return host == "localhost"
+
+
+class BodyLimit:
+    """Refuses a request body beyond ``MAX_BODY_BYTES`` (413), before it is parsed and whoever
+    sends it: reading a very large one would fill the memory and hold up every order."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        detail = f"a request body has at most {MAX_BODY_BYTES} bytes"
+        too_large = status.HTTP_413_CONTENT_TOO_LARGE
+        stated = Headers(scope=scope).get("content-length", "")
+        if stated.isdecimal() and int(stated) > MAX_BODY_BYTES:
+            await JSONResponse({"detail": detail}, too_large)(scope, receive, send)
+            return
+        received = 0
+
+        async def counted() -> Message:
+            nonlocal received
+            message = await receive()
+            received += len(message.get("body", b""))
+            if received > MAX_BODY_BYTES:
+                raise HTTPException(too_large, detail)
+            return message
+
+        await self.app(scope, counted, send)
 
 
 class LocalOnly:

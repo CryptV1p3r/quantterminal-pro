@@ -61,6 +61,10 @@ paths:
 * OMS: work that a user can start and that takes long (audits, module runs, the six checks) goes through `Workers.run` (`workers.py`),
   never `asyncio.to_thread`: the default threads also carry Hyperliquid's order calls, alert scans and live bar writes. A new use names
   the user (`owner_of(who)`) and gives the sandbox a `fuel_total`.
+* OMS: reading and converting the input of such work belongs in the job too: `graduate` takes a function that returns the bars, so a
+  request for 100,000 of them does not hold up the event loop. `BodyLimit` (`auth.py`) refuses a body above 32 MiB before it is parsed.
+* `start.sh` never sends a token to find out whether a service is up: whatever holds the port would get it. It checks that the ports are
+  free and then waits for the line the service itself writes when it listens (`wait_for`); a new service needs its pattern there.
 * OMS: Python's `json` reads `Infinity` and `NaN`, and SQLite stores infinite numbers, so request and settings models set
   `allow_inf_nan=False`. A stored bracket that no longer decodes is logged, counted in `/health` (`unreadable_brackets`) and left out;
   it does not stop the start.

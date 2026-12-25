@@ -83,10 +83,20 @@ the Strategy Tester, `quantterminal.quant.strategy_hash` and the WASM/Node bindi
 every non-simulated venue such a bracket is refused unless the latest graduation of that hash
 passed all six checks and is younger than `max_age_days`. `POST /v1/strategies/graduations`
 never trusts a client's report: the OMS reruns the backtest and the six checks itself in the Rust
-core (PyO3), on its own lake or on bars sent with the request, with the gate thresholds and fill
-costs of the `[graduation]` table and an annualization derived from the bars. Passing and failing
-runs are both stored with their full report and a fingerprint of the bars; the latest decides,
-and `DELETE /v1/strategies/graduations/{hash}` revokes. Accounts listed in
+core (PyO3), on its own lake, with the gate thresholds and fill costs of the `[graduation]` table
+and an annualization derived from the bars. Only the administrator may send the bars with the
+request instead. A run takes `max_bars` bars at most (100,000). Passing and failing runs are both
+stored with their full report and a fingerprint of the bars (the newest 100 of each user).
+
+| Validated by | Counts for |
+| --- | --- |
+| A user | That user's accounts |
+| The administrator | Every account |
+| The marketplace, for a module on its way to live | Every account |
+
+The latest run that counts for an account decides. `DELETE /v1/strategies/graduations/{hash}`
+(administrator) revokes a strategy for every account, as suspending a listing does: from then on
+only the administrator, or the marketplace for a module, opens it again. Accounts listed in
 `require_strategy_accounts` accept only graduated strategies. Users see the strategies they
 submitted themselves, the administrator sees all.
 
@@ -153,7 +163,14 @@ status and smart alerts. It holds no venue keys, only the OMS token from `QT_OMS
 mode-600 file named by `QT_OMS_TOKEN_FILE`. Every tool that could send an order refuses venues
 the OMS does not report as simulated unless the server runs with `--allow-live`.
 
+Over stdio only the client that started the server can use it. With `--http PORT` it listens on
+127.0.0.1 and answers only requests with a bearer token of its own, from `QT_MCP_TOKEN` or a
+mode-600 file named by `QT_MCP_TOKEN_FILE`; it does not start without one, nor with the OMS token
+in its place. `scripts/start.sh` makes the token and shows how to add the server to Claude Code.
+
 ## API
+
+A request body has 32 MiB at most; a larger one gets 413.
 
 | Method | Path | |
 | --- | --- | --- |
@@ -170,8 +187,8 @@ the OMS does not report as simulated unless the server runs with `--allow-live`.
 | GET | `/v1/accounts/{account}/fills` | Executions, newest first (`venue`, `symbol`, `since`, `limit`): role, side, quantity, price, fee and time |
 | GET | `/v1/accounts/{account}/export/{brackets,positions}` | Account-linked export as canonical Parquet, CSV or Arrow (`format=`), importable by both SDKs and the browser lake |
 | POST | `/v1/preview` | Expected fill, slippage, fees and gas |
-| POST / GET | `/v1/strategies/graduations` | Validate a strategy (the OMS reruns the six checks); list the latest of each strategy the caller submitted (all for the administrator) |
-| GET / DELETE | `/v1/strategies/graduations/{strategy_hash}` | Latest graduation with its report; revoke |
+| POST / GET | `/v1/strategies/graduations` | Validate a strategy (`spec` with a series of the server's `lake`, or with `bars` from the administrator; the OMS reruns the six checks); list the deciding run of each strategy the caller submitted (all for the administrator) |
+| GET / DELETE | `/v1/strategies/graduations/{strategy_hash}` | Deciding run with its report (`history=true`: every run that counts for the caller); revoke for every account (administrator) |
 | POST | `/v1/venues/{venue}/market/{symbol}/book`, `/trade` | Market data for paper venues (replay) |
 | GET | `/v1/paper/prices` | The live prices paper venues fill at: markets followed, state of each connection (administrator) |
 | POST | `/v1/dex/hyperliquid/agents`, `/agents/{address}/approve` | Create an agent key, submit the wallet's approval |

@@ -37,7 +37,7 @@ from quantterminal_oms.collab import (
 )
 from quantterminal_oms.engine import Engine
 from quantterminal_oms.extension import Extension
-from quantterminal_oms.identity import Identity
+from quantterminal_oms.identity import Identity, Principal
 from quantterminal_oms.venues.paper import PaperVenue
 
 pytestmark = pytest.mark.anyio
@@ -754,5 +754,166 @@ async def test_an_edit_that_arrives_after_the_revocation_is_dropped(tmp_path: Pa
         await serving
     assert socket.closed == 4401
     assert (collab.document(room.doc).get("chart", type=Map).to_py() or {}) == {}
+    collab.close()
+    identity.close()
+
+
+class StalledSocket(HeldSocket):
+    """A connection whose client stops reading: nothing more is sent until ``reads`` is set."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reads = asyncio.Event()
+
+    async def send_bytes(self, message: bytes) -> None:
+        await self.reads.wait()
+        await super().send_bytes(message)
+
+    async def send_text(self, message: str) -> None:
+        await self.send_bytes(message.encode())
+
+
+def solo(tmp_path: Path) -> tuple[Identity, Collab, Principal]:
+    identity = Identity(tmp_path / "oms.sqlite")
+    collab = Collab(tmp_path / "oms.sqlite", identity, clock=lambda: 1)
+    _, token = identity.create("bob", [], 1)
+    who = identity.resolve(token)
+    assert who is not None
+    return identity, collab, who
+
+
+async def test_a_client_that_stops_reading_is_let_go(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(collab_module, "MAX_WAITING_BYTES", 10_000)
+    identity, collab, who = solo(tmp_path)
+    room = collab.create_room(who, "r")
+    socket = StalledSocket()
+    serving = asyncio.create_task(collab.serve(cast(WebSocket, socket), who, room.doc))
+    live = collab._load(room.doc)
+    await eventually(lambda: live.peers)
+    (stalled,) = live.peers
+    await eventually(lambda: stalled.outbox.empty())  # the first message is on its way
+
+    # One message may be larger than the limit: a document has to arrive in one piece.
+    stalled.send(b"x" * 20_000)
+    assert not stalled.closed
+    assert stalled.outbox.waiting == 20_000
+    stalled.send(b"x")
+    assert stalled.closed
+    assert stalled.outbox.waiting == 0
+
+    socket.reads.set()
+    await eventually(lambda: socket.closed)
+    assert socket.closed == 4000  # the browser connects again and gets the document
+    socket.incoming.put_nowait({"type": "websocket.disconnect"})
+    async with asyncio.timeout(5):
+        await serving
+    assert max(len(m) for m in socket.sent) < 1_000
+    collab.close()
+    identity.close()
+
+
+async def test_presence_is_small(tmp_path: Path) -> None:
+    identity, collab, who = solo(tmp_path)
+    live = collab._load(collab.create_room(who, "r").doc)
+    peer, watcher = (Peer(principal=who, role="view", readonly=True) for _ in range(2))
+    live.peers |= {peer, watcher}
+
+    def say(*states: tuple[int, int, str]) -> list[tuple[int, int, Any]]:
+        """What the others hear of an awareness message."""
+        collab.handle(live, peer, awareness_message(list(states)))
+        if watcher.outbox.empty():
+            return []
+        reader = Reader(watcher.outbox.get_nowait())
+        assert reader.var_uint() == MESSAGE_AWARENESS
+        return parse_awareness(reader.var_bytes())
+
+    large = json.dumps({"cursor": "x" * collab_module.MAX_PRESENCE_BYTES})
+    assert say((1, 1, large)) == []
+    assert live.awareness == {}
+    # The same client a thousand times in one message is told once, as it is at the end.
+    heard = say(*((2, clock, json.dumps({"cursor": clock})) for clock in range(1_000)))
+    assert [(client, clock, state["cursor"]) for client, clock, state in heard] == [(2, 999, 999)]
+    collab.close()
+    identity.close()
+
+
+async def test_signaling_keeps_the_newest_messages_of_a_stalled_client(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(collab_module, "MAX_WAITING_SIGNAL_BYTES", 5_000)
+    identity, collab, who = solo(tmp_path)
+    topic = f"huddle:{collab.create_room(who, 'r').room_id}"
+    stalled, speaker = StalledSocket(), StalledSocket()
+    speaker.reads.set()
+
+    def tell(socket: HeldSocket, **message: Any) -> None:
+        socket.incoming.put_nowait({"type": "websocket.receive", "text": json.dumps(message)})
+
+    serving = [
+        asyncio.create_task(collab.signal(cast(WebSocket, s), who)) for s in (stalled, speaker)
+    ]
+    for socket in (stalled, speaker):
+        tell(socket, type="subscribe", topics=[topic])
+    for n in range(20):
+        tell(speaker, type="publish", topic=topic, n=n, data="x" * 1_000)
+        await eventually(lambda sent=n + 1: len(speaker.sent) == sent)
+    (peer,) = (p for p in collab._signal_peers if not p.outbox.empty())
+    assert peer.outbox.waiting <= 5_000
+    stalled.reads.set()
+    await eventually(lambda: peer.outbox.empty())
+    numbers = [json.loads(m)["n"] for m in stalled.sent]
+    assert numbers[0] == 0  # was on its way
+    assert numbers[1:] == [16, 17, 18, 19]
+    for socket in (stalled, speaker):
+        socket.incoming.put_nowait({"type": "websocket.disconnect"})
+    async with asyncio.timeout(5):
+        await asyncio.gather(*serving)
+    collab.close()
+    identity.close()
+
+
+async def test_a_user_holds_a_limited_number_of_connections(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(collab_module, "MAX_CONNECTIONS", 2)
+    identity, collab, who = solo(tmp_path)
+    room = collab.create_room(who, "r")
+    _, token = identity.create("carol", [], 1)
+    carol = identity.resolve(token)
+    assert carol is not None
+
+    def open_room(by: Principal) -> tuple[HeldSocket, asyncio.Task[None]]:
+        socket = HeldSocket()
+        doc = room.doc if by is who else f"workspace:{by.user_id}"
+        return socket, asyncio.create_task(collab.serve(cast(WebSocket, socket), by, doc))
+
+    first, serving = open_room(who)
+    signaling = HeldSocket()
+    voice = asyncio.create_task(collab.signal(cast(WebSocket, signaling), who))
+    await eventually(lambda: first.sent and collab._signal_peers)
+
+    for refused in (
+        open_room(who),
+        (s := HeldSocket(), asyncio.create_task(collab.signal(cast(WebSocket, s), who))),
+    ):
+        async with asyncio.timeout(5):
+            await refused[1]
+        assert refused[0].closed == 1013  # the browser tries again later
+        assert refused[0].sent == []
+    other, others = open_room(carol)  # each user has a number of their own
+    await eventually(lambda: other.sent)
+
+    first.incoming.put_nowait({"type": "websocket.disconnect"})
+    async with asyncio.timeout(5):
+        await serving
+    again, serving = open_room(who)  # room again once one of them ends
+    await eventually(lambda: again.sent)
+    for socket in (again, other, signaling):
+        socket.incoming.put_nowait({"type": "websocket.disconnect"})
+    async with asyncio.timeout(5):
+        await asyncio.gather(serving, others, voice)
+    assert not collab._connections
     collab.close()
     identity.close()

@@ -44,6 +44,7 @@ from mcp.types import ToolAnnotations
 
 from . import agent, alerts, certificates, indicators, quant, risk
 from .lake import FIRST_MS, LAST_MS, DataLake
+from .mcp_http import http_token, serve
 
 __all__ = ["build_server", "main"]
 
@@ -622,7 +623,8 @@ def build_server(
 
 def main(argv: list[str] | None = None) -> None:
     """``quantterminal-mcp``: serve the research tools over stdio, or over streamable HTTP on a
-    loopback port with ``--http PORT`` (``http://127.0.0.1:PORT/mcp``)."""
+    loopback port with ``--http PORT`` (``http://127.0.0.1:PORT/mcp``), which asks its callers for
+    the token in ``QT_MCP_TOKEN`` or ``QT_MCP_TOKEN_FILE``."""
     parser = argparse.ArgumentParser(prog="quantterminal-mcp", description=__doc__.split("\n")[0])
     parser.add_argument("--lake", required=True, help="the DuckDB lake file (opened read-only)")
     parser.add_argument("--runs", default="quantterminal-runs", help="directory for run artifacts")
@@ -630,11 +632,15 @@ def main(argv: list[str] | None = None) -> None:
         "--http",
         type=int,
         metavar="PORT",
-        help="serve streamable HTTP on 127.0.0.1:PORT/mcp instead of stdio",
+        help="serve streamable HTTP on 127.0.0.1:PORT/mcp instead of stdio, for callers with"
+        " the bearer token of QT_MCP_TOKEN or QT_MCP_TOKEN_FILE",
     )
     args = parser.parse_args(argv)
-    server = build_server(args.lake, args.runs)
     if args.http is None:
-        server.run("stdio")
-    else:
-        server.run("streamable-http", host="127.0.0.1", port=args.http)
+        build_server(args.lake, args.runs).run("stdio")
+        return
+    try:
+        token = http_token()
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+    serve(build_server(args.lake, args.runs), args.http, token)

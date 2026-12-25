@@ -39,7 +39,7 @@ import secrets
 import sqlite3
 import threading
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -1017,6 +1017,8 @@ class Marketplace:
         stage = self.stage(listing_id)
         if stage != "validated":
             raise MarketplaceError(f"the listing is {stage}; it must be validated first")
+        if not who.admin and self._graduation().revoked_by_the_administrator(row[5]):
+            raise MarketplaceError("the administrator suspended this strategy and may promote it")
         paper = self.paper_record(listing_id)
         s = self.settings
         problems = []
@@ -1042,19 +1044,15 @@ class Marketplace:
         )
         data = badge["data"]
         series = (data["symbol"], data["venue"], data["timeframe"])
-        owner = owner_of(who)
-        bars = await self.workers.run(
-            owner, lambda: self._audit_bars(*series, MIN_TS_MS, MAX_TS_MS)
-        )
         record = await self._graduation().graduate_module(
             self.module(listing_id),
-            bars,
+            lambda: self._audit_bars(*series, MIN_TS_MS, MAX_TS_MS),
             symbol=data["symbol"],
             venue=data["venue"],
             timeframe=data["timeframe"],
             now=self.engine.clock(),
             submitted_by=row[1],
-            owner=owner,
+            owner=owner_of(who),
             limits=self._limits(),
         )
         if record.status != "PASSED":
@@ -1085,8 +1083,9 @@ class Marketplace:
         with self._transaction() as con:
             self._stage(con, listing_id, "suspended", now, note or "suspended", {"by": who.user_id})
         graduation = self.engine.graduation
-        if graduation is not None and graduation.latest(row[5]) is not None:
-            graduation.revoke(row[5], now)
+        if graduation is not None:
+            with suppress(KeyError):  # never validated for live trading
+                graduation.revoke(row[5], now, by=who.user_id)
         return self.listing(listing_id)
 
     # -- routes ------------------------------------------------------------------------------------

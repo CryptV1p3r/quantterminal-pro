@@ -46,6 +46,7 @@ from .alerts import (
 )
 from .auth import (
     AdminOnly,
+    BodyLimit,
     Caller,
     LocalOnly,
     accept,
@@ -75,7 +76,7 @@ from .graduation import (
     StrategyNotGraduatedError,
     inline_bars,
 )
-from .identity import Identity, IdentityError, Principal, UnknownUserError, User
+from .identity import ADMIN_ID, Identity, IdentityError, Principal, UnknownUserError, User
 from .keys import DelegatedKey, KeyVault, VaultError
 from .machine import InvalidRequestError, ManagedBracket
 from .notify import PushNotifier, PushSubscription
@@ -558,6 +559,7 @@ def create_app(
 
     app = FastAPI(title="QuantTerminal OMS", version=__version__, lifespan=lifespan)
     app.state.resolve = resolve
+    app.add_middleware(BodyLimit)
     if cors_origins:
         app.add_middleware(
             CORSMiddleware,
@@ -668,78 +670,85 @@ def create_app(
 
     @router.post("/v1/strategies/graduations", status_code=201)
     async def graduate(body: GraduationIn, who: Caller) -> GraduationRecord:
-        """Runs the six checks on the server and records the outcome (passing or not)."""
+        """Runs the six checks on the server and records the outcome (passing or not). It
+        counts for the caller's own accounts, the administrator's for everyone's. Bars in a
+        request can be made up, so only the administrator may send them."""
         graduation = lock()
         if (body.lake is None) == (body.bars is None):
             raise HTTPException(422, "give exactly one of `lake` and `bars`")
-        owner = owner_of(who)
+        about: dict[str, Any] = {
+            "now": engine.clock(),
+            "submitted_by": who.user_id,
+            "owner": owner_of(who),
+        }
+        record: GraduationRecord
         if body.lake is not None:
             src = body.lake
-            table = await graduation.workers.run(
-                owner,
+            record = await graduation.graduate(
+                body.spec,
                 lambda: graduation.lake_bars(
                     src.symbol, src.venue, src.timeframe, src.start_ms, src.end_ms
                 ),
-            )
-            record: GraduationRecord = await graduation.graduate(
-                body.spec,
-                table,
                 source="lake",
                 symbol=src.symbol,
                 venue=src.venue,
                 timeframe=src.timeframe,
-                now=engine.clock(),
-                submitted_by=who.user_id,
-                owner=owner,
+                **about,
             )
-        else:
-            assert body.bars is not None
-            record = await graduation.graduate(
-                body.spec,
-                inline_bars(body.bars.model_dump()),
-                source="inline",
-                symbol=body.symbol,
-                venue=body.venue,
-                timeframe=body.timeframe,
-                now=engine.clock(),
-                submitted_by=who.user_id,
-                owner=owner,
+            return record
+        if not who.admin:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "only the administrator sends `bars`: name a series of the server's lake in `lake`",
             )
+        assert body.bars is not None
+        columns = body.bars.model_dump()
+        record = await graduation.graduate(
+            body.spec,
+            lambda: inline_bars(columns),
+            source="inline",
+            symbol=body.symbol,
+            venue=body.venue,
+            timeframe=body.timeframe,
+            **about,
+        )
         return record
 
     @router.get("/v1/strategies/graduations")
     async def graduations(who: Caller) -> list[dict[str, Any]]:
-        """The latest record of every strategy the caller submitted (every one for the
+        """The deciding record of every strategy the caller submitted (every one for the
         administrator), without reports."""
-        graduation = lock()
-        records: list[GraduationRecord] = graduation.current()
-        if not who.admin:
-            own_hashes = graduation.submitted(who.user_id)
-            records = [r for r in records if r.strategy_hash in own_hashes]
+        records: list[GraduationRecord] = lock().current(None if who.admin else who.user_id)
         return [r.seen_by(who).summary() for r in records]
 
     @router.get("/v1/strategies/graduations/{strategy_hash}")
     async def graduation_of(strategy_hash: str, who: Caller, history: bool = False) -> Any:
-        """The deciding record with its report, or every record (newest first), of a strategy
-        the caller submitted."""
+        """The record that decides for the caller's accounts, with its report, or every record
+        that counts for them (newest first), of a strategy the caller submitted. The
+        administrator reads the records of every user."""
         graduation = lock()
         unknown = HTTPException(
             status.HTTP_404_NOT_FOUND, f"strategy {strategy_hash} has no graduation"
         )
-        if not (who.admin or strategy_hash in graduation.submitted(who.user_id)):
+        if who.admin:
+            records = graduation.history(strategy_hash)
+        elif strategy_hash in graduation.submitted(who.user_id):
+            records = graduation.history_for(strategy_hash, who.user_id)
+        else:
+            records = []
+        if not records:
             raise unknown
         if history:
-            return [r.seen_by(who).summary() for r in graduation.history(strategy_hash)]
-        record = graduation.latest(strategy_hash)
-        if record is None:
-            raise unknown
-        return record.seen_by(who)
+            return [r.seen_by(who).summary() for r in records]
+        record = graduation.deciding(strategy_hash, None if who.admin else who.user_id)
+        return (record or records[0]).seen_by(who)
 
     @router.delete("/v1/strategies/graduations/{strategy_hash}", dependencies=AdminOnly)
     async def revoke(strategy_hash: str) -> dict[str, Any]:
-        """Closes the lock for a strategy until it graduates again."""
+        """Closes the lock for a strategy, for every account, until the administrator (or the
+        marketplace, for a module) validates it again."""
         try:
-            record: GraduationRecord = lock().revoke(strategy_hash, engine.clock())
+            record: GraduationRecord = lock().revoke(strategy_hash, engine.clock(), by=ADMIN_ID)
         except KeyError:
             raise HTTPException(
                 status.HTTP_404_NOT_FOUND, f"strategy {strategy_hash} has no graduation"

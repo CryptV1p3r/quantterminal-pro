@@ -31,6 +31,9 @@ Paths that start with `src/` or `e2e/` are in `apps/web`.
   document, and the browsers that stay end their links (`src/collab/access.ts`, `direct.ts`, `Huddle.dropUser`).
 * y-webrtc's `destroy()` leaves its signaling socket open, and the next provider for the same address shares it: `DirectLinks`
   calls `disconnect()` first. It offers no subprotocols either, so its token goes in the first message (`type: 'auth'`).
+* What waits for a connection is counted in bytes (`Outbox` in `collab.py`), not only in messages: one update may have 4 MiB. A document's
+  connection over the limit is closed with 4000, one over the number per user with 1013: y-websocket connects again after those,
+  never after a code from 4400 to 4499.
 * A huddle's peer id is the sender's own claim and only the user id is stamped by the server, so links are kept by both together.
 * A workspace belongs to one user of one OMS (`src/offline/workspaceKey.ts`): user ids are the OMS's own, and every administrator
   is `admin`. A reload or a refused token keeps it open for offline work, signing out goes back to the local one.

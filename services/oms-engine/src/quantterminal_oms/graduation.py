@@ -7,11 +7,18 @@ trust: :meth:`GraduationLock.graduate` recomputes the whole validation itself, i
 through PyO3, with gate thresholds and costs from the server configuration and an annualization
 derived from the bars (so neither can be loosened by the caller). Every graduation, passing or
 failing, is stored with its full report and a fingerprint of the bars it ran on; the latest one
-decides, so a failing re-validation (or a revocation) closes the lock again.
+that counts for the account decides, so a failing re-validation (or a revocation) closes the lock
+again.
 
-A specification is its author's work: the administrator reads every record, a user only those of
-strategies it submitted, and of someone else's run of the same strategy only the outcome
-(:meth:`GraduationRecord.seen_by`).
+**Whose validation counts.** A user's own counts for that user's accounts only, so nobody opens
+or closes the lock for someone else. The administrator's counts for every account, and so does
+that of a marketplace module, which the server runs on its own bars and followers trade. A
+revocation closes the lock for everyone, and only a validation of the administrator, or of the
+marketplace for a module, opens it again.
+
+A specification is its author's work: the administrator reads every record, a user only those
+that count for its accounts, and of the administrator's run only the outcome
+(:meth:`GraduationRecord.seen_by`). Of each user the newest ``MAX_USER_RECORDS`` are kept.
 
 Brackets without a ``strategy_hash`` are discretionary orders and pass, except on accounts the
 configuration lists in ``require_strategy_accounts``, where every live bracket must come from a
@@ -25,7 +32,7 @@ import json
 import sqlite3
 import struct
 import threading
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -36,13 +43,24 @@ from pydantic import BaseModel, ConfigDict
 
 from quantterminal import quant, sandbox
 
-from .identity import Principal
+from .identity import ADMIN_ID, Principal
 from .workers import Workers
 
 YEAR_MS = 365.25 * 86_400_000
 DAY_MS = 86_400_000
+MAX_USER_RECORDS = 100
+"""A record holds a report of up to about a megabyte."""
 
-_SCHEMA = """
+type Bars = pa.Table | Callable[[], pa.Table]
+"""Bars, or how to get them: called on the worker thread that validates."""
+
+_AUTHOR = "json_extract(record, '$.submitted_by')"
+_MODULE = "json_extract(record, '$.module_hash')"
+_FOR_EVERYONE = f"(status = 'REVOKED' OR {_MODULE} IS NOT NULL OR {_AUTHOR} = '{ADMIN_ID}')"
+_COUNTS = f"({_FOR_EVERYONE} OR {_AUTHOR} IS ?)"
+"""Whether a record counts for the accounts of a user (NULL: the accounts of no user, which are
+the administrator's; a record from before its author was kept counts for them only)."""
+_SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS graduations (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     strategy_hash TEXT NOT NULL,
@@ -51,6 +69,9 @@ CREATE TABLE IF NOT EXISTS graduations (
     record TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS graduations_hash ON graduations (strategy_hash, seq);
+CREATE INDEX IF NOT EXISTS graduations_who
+    ON graduations (strategy_hash, seq, status, {_AUTHOR}, {_MODULE});
+CREATE INDEX IF NOT EXISTS graduations_author ON graduations ({_AUTHOR}, seq);
 """
 
 
@@ -99,6 +120,8 @@ class GraduationRecord(BaseModel):
     submitted_by: str | None = None
     """Whose strategy it is: the user who submitted the specification, or the creator of the
     module. ``None`` for revocations and for records from before this field."""
+    revoked_by: str | None = None
+    """Who revoked the strategy (``None`` on revocations from before this field)."""
 
     def summary(self) -> dict[str, Any]:
         """The record without the specification and report."""
@@ -124,10 +147,11 @@ class GraduationSettings:
     costs: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     """Fill costs by data venue (``"*"`` for every other venue)."""
     min_bars: int = 250
+    max_bars: int = 100_000
     max_age_days: float | None = 90.0
     allow_inline_bars: bool = True
-    """Accept bars in the request (a local single-user workstation). Set ``false`` to validate
-    only on the server's own lake."""
+    """Accept bars in the administrator's requests (a local workstation). Set ``false`` to
+    validate only on the server's own lake, as users always do."""
     lake: Path | None = None
     require_strategy_accounts: frozenset[str] = frozenset()
 
@@ -186,8 +210,17 @@ def inline_bars(columns: Mapping[str, list[float] | list[int]]) -> pa.Table:
 class GraduationLock:
     """Graduation records in the OMS database, and the check the engine runs on submission."""
 
-    def __init__(self, path: str | Path, settings: GraduationSettings | None = None) -> None:
+    def __init__(
+        self,
+        path: str | Path,
+        settings: GraduationSettings | None = None,
+        *,
+        owner_of: Callable[[str], str | None] = lambda _: None,
+    ) -> None:
         self.settings = settings or GraduationSettings()
+        self.owner_of = owner_of
+        """The user an account belongs to (:meth:`~quantterminal_oms.identity.Identity.owner_of`),
+        ``None`` for the administrator's."""
         self.workers = Workers()
         """Where validations run (and the marketplace's audits and runs)."""
         self._lock = threading.Lock()
@@ -228,37 +261,57 @@ class GraduationLock:
                     record.model_dump_json(),
                 ),
             )
+            if record.submitted_by not in (None, ADMIN_ID) and record.module_hash is None:
+                con.execute(
+                    "DELETE FROM graduations WHERE seq IN (SELECT seq FROM graduations"
+                    f" WHERE {_AUTHOR} = ? AND {_MODULE} IS NULL ORDER BY seq DESC"
+                    " LIMIT -1 OFFSET ?)",
+                    (record.submitted_by, MAX_USER_RECORDS),
+                )
         return record
 
-    def latest(self, strategy_hash: str) -> GraduationRecord | None:
-        """The record that decides the lock for ``strategy_hash``."""
+    def _records(self, where: str, *params: Any) -> list[GraduationRecord]:
+        """Records, newest first."""
         with self._lock:
-            row = self._con.execute(
-                "SELECT record FROM graduations WHERE strategy_hash = ? ORDER BY seq DESC LIMIT 1",
-                (strategy_hash,),
-            ).fetchone()
-        return None if row is None else GraduationRecord.model_validate_json(row[0])
+            rows = self._con.execute(
+                f"SELECT record FROM graduations WHERE {where} ORDER BY seq DESC", params
+            ).fetchall()
+        return [GraduationRecord.model_validate_json(r[0]) for r in rows]
 
     def history(self, strategy_hash: str) -> list[GraduationRecord]:
         """Every record of ``strategy_hash``, newest first."""
-        with self._lock:
-            rows = self._con.execute(
-                "SELECT record FROM graduations WHERE strategy_hash = ? ORDER BY seq DESC",
-                (strategy_hash,),
-            ).fetchall()
-        return [GraduationRecord.model_validate_json(r[0]) for r in rows]
+        return self._records("strategy_hash = ?", strategy_hash)
 
-    def current(self) -> list[GraduationRecord]:
-        """The latest record of every strategy, newest first."""
+    def history_for(self, strategy_hash: str, user_id: str) -> list[GraduationRecord]:
+        """The records of ``strategy_hash`` that count for the accounts of ``user_id``."""
+        return self._records(f"strategy_hash = ? AND {_COUNTS}", strategy_hash, user_id)
+
+    def deciding(self, strategy_hash: str, user_id: str | None) -> GraduationRecord | None:
+        """The record that decides the lock for the accounts of ``user_id`` (``None``: the
+        administrator's): the newest that counts for them, unless the last one for everyone is a
+        revocation."""
         with self._lock:
-            rows = self._con.execute(
-                "SELECT record FROM graduations WHERE seq IN"
-                " (SELECT MAX(seq) FROM graduations GROUP BY strategy_hash) ORDER BY seq DESC"
+            newest = "SELECT seq, status FROM graduations WHERE strategy_hash = ? AND {}"
+            newest += " ORDER BY seq DESC LIMIT 1"
+            row = self._con.execute(newest.format(_FOR_EVERYONE), (strategy_hash,)).fetchone()
+            if row is None or row[1] != "REVOKED":
+                row = self._con.execute(newest.format(_COUNTS), (strategy_hash, user_id)).fetchone()
+        return None if row is None else self._records("seq = ?", row[0])[0]
+
+    def current(self, user_id: str | None = None) -> list[GraduationRecord]:
+        """The deciding record of every strategy that ``user_id`` submitted, newest first. For
+        the administrator (``None``) every strategy, with the newest record where none counts for
+        the administrator's own accounts."""
+        with self._lock:
+            hashes = self._con.execute(
+                "SELECT strategy_hash FROM graduations"
+                f" WHERE ? IS NULL OR {_AUTHOR} = ? GROUP BY strategy_hash ORDER BY MAX(seq) DESC",
+                (user_id, user_id),
             ).fetchall()
-        return [GraduationRecord.model_validate_json(r[0]) for r in rows]
+        return [self.deciding(h, user_id) or self.history(h)[0] for (h,) in hashes]
 
     def submitted(self, user_id: str) -> set[str]:
-        """The strategies ``user_id`` submitted at least once."""
+        """The strategies of which ``user_id`` has a record."""
         with self._lock:
             rows = self._con.execute(
                 "SELECT DISTINCT strategy_hash FROM graduations"
@@ -267,15 +320,16 @@ class GraduationLock:
             ).fetchall()
         return {str(r[0]) for r in rows}
 
-    def revoke(self, strategy_hash: str, now: int) -> GraduationRecord:
-        """Closes the lock for ``strategy_hash`` until it graduates again."""
-        last = self.latest(strategy_hash)
-        if last is None:
+    def revoke(self, strategy_hash: str, now: int, *, by: str) -> GraduationRecord:
+        """Closes the lock for ``strategy_hash``, for everyone, until the administrator (or, for
+        a module, the marketplace) validates it again."""
+        history = self.history(strategy_hash)
+        if not history:
             raise KeyError(strategy_hash)
         return self._save(
             GraduationRecord(
                 strategy_hash=strategy_hash,
-                strategy_name=last.strategy_name,
+                strategy_name=history[0].strategy_name,
                 status="REVOKED",
                 failed=[],
                 created_at=now,
@@ -283,7 +337,18 @@ class GraduationLock:
                 data=None,
                 spec=None,
                 report=None,
+                revoked_by=by,
             )
+        )
+
+    def revoked_by_the_administrator(self, strategy_hash: str) -> bool:
+        """Whether a revocation of the administrator (or one from before its author was kept)
+        is in force."""
+        record = self.deciding(strategy_hash, None)
+        return (
+            record is not None
+            and record.status == "REVOKED"
+            and record.revoked_by in (None, ADMIN_ID)
         )
 
     # -- validation -------------------------------------------------------------------------------
@@ -302,53 +367,66 @@ class GraduationLock:
     def lake_bars(
         self, symbol: str, venue: str, timeframe: str, start_ms: int, end_ms: int
     ) -> pa.Table:
-        """Bars of one series from the server's lake."""
+        """Bars of one series from the server's lake, at most ``max_bars``."""
         if self.settings.lake is None:
             raise GraduationInputError("the server has no [graduation] lake configured")
         from .lakelock import reading
 
         with reading(self.settings.lake) as lake:
+            found = lake.count(
+                "NormalizedBar",
+                symbols=[symbol],
+                venues=[venue],
+                start_ms=start_ms,
+                end_ms=end_ms,
+                where="timeframe = ?",
+                params=[timeframe],
+            )
+            if found == 0:
+                raise GraduationInputError(
+                    f"the server's lake has no {timeframe} bars of {symbol} on {venue} in that"
+                    " range"
+                )
+            if found > self.settings.max_bars:
+                raise GraduationInputError(
+                    f"{self._too_many(found)}: give a shorter range (`start_ms`, `end_ms`)"
+                )
             return lake.bars(symbol, venue, timeframe, start_ms, end_ms)
 
-    async def graduate(
+    def _too_many(self, bars: int) -> str:
+        return f"{bars} bars; graduation takes at most {self.settings.max_bars}"
+
+    def _record(
         self,
-        spec: Mapping[str, Any],
-        bars: pa.Table,
-        *,
+        strategy_hash: str,
+        validate: Callable[[pa.Table, dict[str, Any]], dict[str, Any]],
+        source_bars: Bars,
         source: Literal["lake", "inline"],
-        symbol: str | None,
-        venue: str | None,
-        timeframe: str | None,
+        series: tuple[str | None, str | None, str | None],
         now: int,
-        submitted_by: str | None = None,
-        owner: str | None = None,
+        **about: Any,
     ) -> GraduationRecord:
-        """Validates ``spec`` on ``bars`` and records the outcome. ``owner`` is the user who has
-        one job at a time (:class:`~quantterminal_oms.workers.Workers`)."""
-        if source == "inline" and not self.settings.allow_inline_bars:
-            raise GraduationInputError(
-                "this server validates only on its own lake (allow_inline_bars = false)"
-            )
-        try:
-            info = quant.strategy_info(spec)
-        except ValueError as e:
-            raise GraduationInputError(str(e)) from e
+        """Runs a validation on this thread, which the caller takes from the workers: reading,
+        hashing and checking many bars would hold up every order."""
+        symbol, venue, timeframe = series
+        bars = source_bars() if callable(source_bars) else source_bars
         if bars.num_rows < self.settings.min_bars:
             raise GraduationInputError(
                 f"{bars.num_rows} bars; graduation needs at least {self.settings.min_bars}"
             )
+        if bars.num_rows > self.settings.max_bars:
+            raise GraduationInputError(self._too_many(bars.num_rows))
         ts = _epoch_ms(bars)
         ppy = periods_per_year(ts)
-        config = self.validation_config(ppy, venue)
         try:
-            report = await self.workers.run(owner, lambda: quant.validate(spec, bars, config))
+            report = validate(bars, self.validation_config(ppy, venue))
         except ValueError as e:
             raise GraduationInputError(str(e)) from e
-        if report["strategy_hash"] != info["strategy_hash"]:
+        if report["strategy_hash"] != strategy_hash:
             raise RuntimeError("the validation report names another strategy")
         max_age = self.settings.max_age_days
-        record = GraduationRecord(
-            strategy_hash=info["strategy_hash"],
+        return GraduationRecord(
+            strategy_hash=strategy_hash,
             strategy_name=str(report["strategy_name"]),
             status="PASSED" if report["passed"] else "FAILED",
             failed=list(report["failed"]),
@@ -365,16 +443,52 @@ class GraduationLock:
                 periods_per_year=ppy,
                 sha256=fingerprint(bars),
             ),
-            spec=json.loads(info["canonical"]),
             report=report,
-            submitted_by=submitted_by,
+            **about,
         )
-        return self._save(record)
+
+    async def graduate(
+        self,
+        spec: Mapping[str, Any],
+        bars: Bars,
+        *,
+        source: Literal["lake", "inline"],
+        symbol: str | None,
+        venue: str | None,
+        timeframe: str | None,
+        now: int,
+        submitted_by: str | None = None,
+        owner: str | None = None,
+    ) -> GraduationRecord:
+        """Validates ``spec`` on ``bars`` and records the outcome. ``owner`` is the user who has
+        one job at a time (:class:`~quantterminal_oms.workers.Workers`)."""
+        if source == "inline" and not self.settings.allow_inline_bars:
+            raise GraduationInputError(
+                "this server validates only on its own lake (allow_inline_bars = false)"
+            )
+
+        def job() -> GraduationRecord:
+            try:
+                info = quant.strategy_info(spec)
+            except ValueError as e:
+                raise GraduationInputError(str(e)) from e
+            return self._record(
+                info["strategy_hash"],
+                lambda table, config: quant.validate(spec, table, config),
+                bars,
+                source,
+                (symbol, venue, timeframe),
+                now,
+                spec=json.loads(info["canonical"]),
+                submitted_by=submitted_by,
+            )
+
+        return self._save(await self.workers.run(owner, job))
 
     async def graduate_module(
         self,
         module: bytes,
-        bars: pa.Table,
+        bars: Bars,
         *,
         symbol: str | None,
         venue: str | None,
@@ -387,52 +501,27 @@ class GraduationLock:
         """Validates a marketplace strategy module in the WebAssembly sandbox (the same six
         checks, gates and costs as a specification, within the sandbox ``limits``) and records
         the outcome."""
-        try:
-            info = sandbox.inspect(module)
-        except ValueError as e:
-            raise GraduationInputError(str(e)) from e
-        if info["manifest"]["kind"] != "strategy":
-            raise GraduationInputError("only strategy modules graduate")
-        if bars.num_rows < self.settings.min_bars:
-            raise GraduationInputError(
-                f"{bars.num_rows} bars; graduation needs at least {self.settings.min_bars}"
+
+        def job() -> GraduationRecord:
+            try:
+                info = sandbox.inspect(module)
+            except ValueError as e:
+                raise GraduationInputError(str(e)) from e
+            if info["manifest"]["kind"] != "strategy":
+                raise GraduationInputError("only strategy modules graduate")
+            return self._record(
+                info["module_hash"],
+                lambda table, config: sandbox.validate(module, table, config, limits),
+                bars,
+                "lake",
+                (symbol, venue, timeframe),
+                now,
+                spec=None,
+                module_hash=info["module_hash"],
+                submitted_by=submitted_by,
             )
-        ts = _epoch_ms(bars)
-        ppy = periods_per_year(ts)
-        config = self.validation_config(ppy, venue)
-        try:
-            report = await self.workers.run(
-                owner, lambda: sandbox.validate(module, bars, config, limits)
-            )
-        except ValueError as e:
-            raise GraduationInputError(str(e)) from e
-        if report["strategy_hash"] != info["module_hash"]:
-            raise RuntimeError("the validation report names another module")
-        max_age = self.settings.max_age_days
-        record = GraduationRecord(
-            strategy_hash=info["module_hash"],
-            strategy_name=str(report["strategy_name"]),
-            status="PASSED" if report["passed"] else "FAILED",
-            failed=list(report["failed"]),
-            created_at=now,
-            expires_at=None if max_age is None else now + int(max_age * DAY_MS),
-            data=DataProvenance(
-                source="lake",
-                symbol=symbol,
-                venue=venue,
-                timeframe=timeframe,
-                bars=bars.num_rows,
-                first_ts=ts[0],
-                last_ts=ts[-1],
-                periods_per_year=ppy,
-                sha256=fingerprint(bars),
-            ),
-            spec=None,
-            report=report,
-            module_hash=info["module_hash"],
-            submitted_by=submitted_by,
-        )
-        return self._save(record)
+
+        return self._save(await self.workers.run(owner, job))
 
     # -- the lock ---------------------------------------------------------------------------------
 
@@ -448,11 +537,11 @@ class GraduationLock:
                     f"account {account_id} trades only graduated strategies: give a strategy_hash"
                 )
             return
-        record = self.latest(strategy_hash)
+        record = self.deciding(strategy_hash, self.owner_of(account_id))
         if record is None:
             raise StrategyNotGraduatedError(
-                f"strategy {strategy_hash[:12]} has not been validated; run the six checks"
-                " (POST /v1/strategies/graduations) before trading it live"
+                f"strategy {strategy_hash[:12]} has not been validated for this account; run the"
+                " six checks (POST /v1/strategies/graduations) before trading it live"
             )
         if record.status == "REVOKED":
             raise StrategyNotGraduatedError(f"strategy {strategy_hash[:12]} was revoked")

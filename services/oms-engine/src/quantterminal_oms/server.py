@@ -68,8 +68,9 @@ brackets use)::
     [graduation]                          # the lock: strategies trade live only after the 6 checks
     lake = "~/.quantterminal/lake.duckdb" # validate on the server's own bars (optional)
     min_bars = 250
+    max_bars = 100000                     # a validation takes at most this many bars
     max_age_days = 90                     # a passing validation must be renewed after this
-    allow_inline_bars = true              # also accept bars in the request
+    allow_inline_bars = true              # the administrator may send bars in the request
     require_strategy_accounts = []        # accounts where every live bracket needs a strategy
 
     [graduation.validation]               # quant-core settings; omitted fields take defaults
@@ -328,6 +329,7 @@ def graduation_of(raw: Mapping[str, Any]) -> GraduationSettings:
     known = {
         "lake",
         "min_bars",
+        "max_bars",
         "max_age_days",
         "allow_inline_bars",
         "require_strategy_accounts",
@@ -358,10 +360,14 @@ def graduation_of(raw: Mapping[str, Any]) -> GraduationSettings:
     min_bars = _int(table, "min_bars", where, 250)
     if min_bars < 2:
         raise ConfigError(f"{where}.min_bars must be at least 2")
+    max_bars = _int(table, "max_bars", where, max(min_bars, GraduationSettings.max_bars))
+    if max_bars < min_bars:
+        raise ConfigError(f"{where}.max_bars must be at least min_bars")
     return GraduationSettings(
         validation=validation,
         costs=costs,
         min_bars=min_bars,
+        max_bars=max_bars,
         max_age_days=None if max_age is None else float(max_age),
         allow_inline_bars=_bool(table, "allow_inline_bars", where, True),
         lake=_path(table, "lake", where, Path()) if "lake" in table else None,
@@ -987,6 +993,7 @@ def _phase6(
     db = settings.database
     identity = Identity(db)
     built.identity = identity
+    built.graduation.owner_of = identity.owner_of
     built.closers.append(identity.close)
     collab_table = _table(raw, "collab", "")
     _known(collab_table, "collab", {"workspace_max_age_s"})
