@@ -16,10 +16,16 @@ from test_api import BOOK, BRACKET, TOKEN, make_engine, settle
 from quantterminal import VerifiedSignal
 from quantterminal_oms.api import create_app
 from quantterminal_oms.attest import Attestor, verify
-from quantterminal_oms.domain import CancelRequested
+from quantterminal_oms.domain import CancelRequested, StopMoveRequested
 from quantterminal_oms.engine import Engine
-from quantterminal_oms.identity import Identity
-from quantterminal_oms.ledger import LedgerSettings, SignalLedger, realized_r
+from quantterminal_oms.identity import ADMIN_ID, Identity, Principal
+from quantterminal_oms.ledger import (
+    LedgerSettings,
+    PublicationError,
+    PublishIn,
+    SignalLedger,
+    realized_r,
+)
 from quantterminal_oms.venues.paper import PaperVenue
 
 pytestmark = pytest.mark.anyio
@@ -110,7 +116,7 @@ async def test_a_call_is_published_from_its_bracket_and_resolved_by_it(desk: Des
     assert signal.resolution_ts is None
     assert call["execution"]["simulated"] is True
     assert call["screen"]["verdict"] == "publish"
-    # Its readers saw this entry, so it stays there; the stop may still move.
+    # Its readers saw this entry, so it stays there.
     held = await desk.http.patch("/v1/brackets/b1/entry", json={"entry_price": 99.0}, headers=alice)
     assert held.status_code == 422
     assert "published call" in held.json()["detail"]
@@ -143,6 +149,79 @@ async def test_a_call_is_published_from_its_bracket_and_resolved_by_it(desk: Des
     assert resolved["resolution"]["reputation_score"] == pytest.approx(author["score"], abs=1e-6)
     board = (await desk.http.get("/v1/social/leaderboard", headers=bob)).json()
     assert [a["author_name"] for a in board] == ["alice"]
+
+
+async def test_a_call_shows_the_stop_in_force_and_is_measured_from_it(desk: Desk) -> None:
+    alice = await desk.user("alice", ["acct"])
+    await desk.book(BOOK["bids"], BOOK["asks"])
+    await desk.http.post("/v1/brackets", json=bracket("w1"), headers=alice)
+    moved = await desk.http.patch("/v1/brackets/w1/stop", json={"stop_price": 50.0}, headers=alice)
+    assert moved.status_code == 200, moved.text
+    r = await desk.http.post(
+        "/v1/social/signals", json={"order_id": "w1", "text": "Swing long."}, headers=alice
+    )
+    assert r.status_code == 201, r.text
+    assert r.json()["signal"]["stop_price"] == 50.0
+    await desk.book([[99.5, 5.0]], [[100.0, 5.0]])
+    await desk.book([[120.0, 5.0]], [[120.5, 5.0]])
+    b = desk.engine.get("w1")
+    assert b.terminal
+    signal = desk.ledger.signal(r.json()["signal"]["signal_id"])["signal"]
+    # +10 and +20 on halves of the position, on a risk of 50 points.
+    assert signal["realized_r_multiple"] == pytest.approx(b.progress.realized_pnl / 50.0)
+    assert signal["realized_r_multiple"] == pytest.approx(0.3, abs=0.02)
+
+
+async def test_the_stop_of_a_published_call_only_gets_nearer(desk: Desk) -> None:
+    alice = await desk.user("alice", ["acct"])
+    await desk.book(BOOK["bids"], BOOK["asks"])
+    await desk.http.post("/v1/brackets", json=bracket("n1"), headers=alice)
+    r = await desk.http.post(
+        "/v1/social/signals", json={"order_id": "n1", "text": "Bid at 100."}, headers=alice
+    )
+    assert r.json()["signal"]["stop_price"] == 95.0
+
+    async def move(price: float) -> httpx.Response:
+        return await desk.http.patch(
+            "/v1/brackets/n1/stop", json={"stop_price": price}, headers=alice
+        )
+
+    for filled in (False, True):
+        if filled:
+            await desk.book([[99.5, 5.0]], [[100.0, 5.0]])
+            assert desk.engine.get("n1").progress.entry_filled > 0
+        assert (await move(97.0)).status_code == 200
+        wider = await move(94.0)
+        assert wider.status_code == 422, wider.text
+        assert "published call" in wider.json()["detail"]
+        assert desk.engine.get("n1").order.stop_loss_leg.stop_price == 97.0
+        assert (await move(95.0)).status_code == 200  # where its readers saw it
+
+
+async def test_a_stop_moved_after_the_fill_does_not_shrink_the_risk(desk: Desk) -> None:
+    alice = await desk.user("alice", ["acct"])
+    await desk.book([[99.5, 5.0]], [[100.0, 5.0]])
+    await desk.http.post("/v1/brackets", json=bracket("s1"), headers=alice)
+    await settle(desk.engine, desk.paper)
+    assert desk.engine.get("s1").progress.entry_filled > 0
+    moved = await desk.http.patch("/v1/brackets/s1/stop", json={"stop_price": 99.0}, headers=alice)
+    assert moved.status_code == 200, moved.text
+    r = await desk.http.post(
+        "/v1/social/signals", json={"order_id": "s1", "text": "Long."}, headers=alice
+    )
+    assert r.json()["signal"]["stop_price"] == 95.0
+
+
+async def test_a_bracket_that_changes_during_the_screen_is_not_published(desk: Desk) -> None:
+    await desk.book(BOOK["bids"], BOOK["asks"])
+    await desk.http.post("/v1/brackets", json=bracket("d1"), headers=ADMIN)
+    admin = Principal(ADMIN_ID, "admin", admin=True, accounts=frozenset())
+    draft = desk.ledger.draft(admin, PublishIn(order_id="d1", text="Bid at 100."))
+    moved = StopMoveRequested(ts=desk.engine.clock(), order_id="d1", stop_price=50.0)
+    await desk.engine.request(moved)
+    with pytest.raises(PublicationError, match="changed"):
+        desk.ledger.record(draft)
+    assert desk.ledger.feed() == []
 
 
 async def test_hindsight_is_refused(desk: Desk) -> None:
