@@ -11,6 +11,10 @@ Paths that start with `src/` or `e2e/` are in `apps/web`.
 * The Strategy Tester worker is an ES module worker (`worker.format: 'es'`); Pyodide is
   excluded from dependency optimisation and its runtime files are served/emitted by the
   `pyodideAssets` plugin in `vite.config.ts`, so Python strategies compile offline.
+* The code of a strategy runs in neither the page nor that worker, but in a frame without an origin and without a network
+  (`src/tester/sandbox.ts`), which answers with JSON. `guest.ts` is what runs there: it is read as text (`?raw`), so it may import
+  `./builder.ts` only, and tests run it through `testing.ts`. Chrome starts no module worker from a blob in such a frame, a classic
+  one with `import(blob:)` works. `SHELL` is named by its hash in the desktop app's policy too: a test fails when they differ.
 * Sucrase drops imports whose bindings are unused; strategy sources must use what they import.
 * LWC markers must be in time order; `ChartPane` snaps each marker to the bar containing it and
   drops those outside the bars (calendar events, fills, tester trades share this path).
@@ -73,6 +77,9 @@ Paths that start with `src/` or `e2e/` are in `apps/web`.
   with one press, with a stop 0.5 % and a target 1 % away (from the OMS's own price when the chart is not live); `ticket` (a real venue,
   lit too) and `off` (signed out, unlit) open the order ticket. The quantity is kept per market on the device
   (`src/trade/quantity.ts`). A press leaves no focus behind, or the space bar would trade again. `--color-buy` is for the Buy button only.
+* Chart to backtest: the files of an imported run may come from anyone. `src/agent/runFiles.ts` checks their shape before anything
+  is drawn, and a certified run shows the figures of the signed report, never those of `pipeline.json` or `equity.csv`, which no
+  certificate covers. Only this browser's own key is shown as known (`signer`).
 * Strategy Tester: `src/tester/report.ts` works out everything the report shows from the backtest and the bars it ran on
   (`Ran`), so a chart that has moved on cannot mix two series; trade marks are tied to the pane and its series key for the
   same reason. The equity chart is Lightweight Charts, never one SVG point per bar.

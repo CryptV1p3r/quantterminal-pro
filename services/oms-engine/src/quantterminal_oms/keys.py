@@ -29,6 +29,10 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 KeyStatus = Literal["PENDING", "ACTIVE", "REVOKED"]
 _KEY_PATTERN = re.compile(r"(0x)?[0-9a-fA-F]{64}(?![0-9a-fA-F])")
+_TOKEN_PATTERN = re.compile(
+    r"""([?&]token=|\bbearer\s+(?=[^\s"',]{8})|\bqt\.bearer\.)[^\s"'&,]+|\bqtu_[\w-]{8,}""",
+    re.IGNORECASE,
+)
 
 
 class Secret:
@@ -244,11 +248,13 @@ def _aad(key: DelegatedKey) -> bytes:
 
 
 class RedactKeys(logging.Filter):
-    """Masks 32-byte hex strings (private keys, and harmlessly hashes) in log records."""
+    """Masks 32-byte hex strings (private keys, and harmlessly hashes) and bearer tokens (in an
+    address, a header, a WebSocket subprotocol, or a user's token anywhere) in log records."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         message = record.getMessage()
         masked = _KEY_PATTERN.sub("[redacted]", message)
+        masked = _TOKEN_PATTERN.sub(lambda m: f"{m.group(1) or ''}[redacted]", masked)
         if masked != message:
             record.msg, record.args = masked, None
         return True

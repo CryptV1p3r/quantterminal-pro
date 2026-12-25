@@ -3,8 +3,9 @@
 Every route needs ``Authorization: Bearer <token>`` when the server has a token; without one the
 server only answers loopback clients that address it by a loopback name, and web pages only from
 the listed origins (:class:`quantterminal_oms.auth.LocalOnly`), so nothing is exposed on the
-network by accident. The stream also accepts the token as ``?token=``, since
-browsers cannot set headers on WebSocket requests.
+network by accident. WebSocket requests may carry the token as a subprotocol, since browsers
+cannot set headers on them (:func:`quantterminal_oms.auth.socket_principal`); programs may also
+send ``?token=``, which the log shows masked.
 
 The stream carries ``{"type": "bracket"}`` updates and, when alerts are configured,
 ``{"type": "alert"}`` (screener) and ``{"type": "smart_alert"}`` events. Alerts take English
@@ -43,7 +44,17 @@ from .alerts import (
     UnknownAlertError,
     compile_alert_query,
 )
-from .auth import AdminOnly, Caller, LocalOnly, accept, caller, own, resolver, socket_principal
+from .auth import (
+    AdminOnly,
+    Caller,
+    LocalOnly,
+    accept,
+    accept_with_first_message,
+    caller,
+    own,
+    resolver,
+    socket_principal,
+)
 from .collab import Collab, CollabError, ForbiddenError, Role, UnknownRoomError
 from .domain import (
     BracketPolicy,
@@ -1352,9 +1363,10 @@ def create_app(
         if collab is None:
             await socket.close(code=4401 if socket_principal(socket) is None else 4404)
             return
-        who = await accept(socket)
-        if who is not None:
-            await collab.signal(socket, who)
+        opened = await accept_with_first_message(socket)
+        if opened is not None:
+            who, first = opened
+            await collab.signal(socket, who, first)
 
     @app.websocket("/v1/collab/{doc_name}")
     async def collaborate(socket: WebSocket, doc_name: str) -> None:

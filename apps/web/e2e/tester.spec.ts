@@ -40,6 +40,45 @@ test('JSON, TypeScript and Python sources compile to the same strategy hash', as
   await expect(page.getByTestId('tester-compile-error')).toBeVisible();
 });
 
+test('the code of a strategy has no way to the user’s data or to the network, and is stopped when it never ends', async ({ page }) => {
+  test.setTimeout(150_000);
+  const asked: string[] = [];
+  page.on('request', (request) => request.url().includes('leak') && asked.push(request.url()));
+  await page.goto('/');
+  await load(page, swingDaily(400), 'swing.json');
+  await page.getByTestId('panel-tester').click();
+  const json = await hash(page);
+  await page.getByTestId('tester-lang-typescript').click();
+  await expect(page.getByTestId('tester-hash')).toHaveAttribute('title', json);
+  const good = await page.getByTestId('tester-editor').inputValue();
+  const error = page.getByTestId('tester-compile-error');
+
+  const probe = `const tries: [string, () => unknown][] = [
+  ['origin', () => self.origin],
+  ['database', () => indexedDB.open('quantterminal')],
+  ['files', () => navigator.storage.getDirectory()],
+  ['caches', () => caches.keys()],
+  ['page', () => localStorage.length],
+  ['net', () => { void fetch('${new URL(page.url()).origin}/leak').catch(() => 0); new WebSocket('${new URL(page.url()).origin.replace('http', 'ws')}/leak'); return 'sent'; }],
+];
+throw new Error(tries.map(([name, run]) => { try { return name + '=' + String(run()); } catch (e) { return name + '!' + (e as Error).name; } }).join(' '));`;
+  await page.getByTestId('tester-editor').fill(probe);
+  await expect(error).toContainText('origin=null database!SecurityError files!TypeError caches!ReferenceError page!ReferenceError', { timeout: 30_000 });
+
+  await page.getByTestId('tester-editor').fill('while (true) {}');
+  await expect(error).toContainText('ran for more than 10 seconds and was stopped', { timeout: 30_000 });
+  // The next version runs as if nothing had happened, and no sandbox is left behind.
+  await page.getByTestId('tester-editor').fill(good);
+  await expect(page.getByTestId('tester-hash')).toHaveAttribute('title', json, { timeout: 30_000 });
+  await expect(page.locator('iframe')).toHaveCount(0);
+
+  await page.getByTestId('tester-lang-python').click();
+  await expect(page.getByTestId('tester-hash')).toHaveAttribute('title', json, { timeout: 90_000 });
+  await page.getByTestId('tester-editor').fill(`import js\njs.fetch('${new URL(page.url()).origin}/leak')\nraise Exception(f"origin={js.self.origin} caches={hasattr(js, 'caches')}")`);
+  await expect(error).toContainText('origin=null caches=False', { timeout: 30_000 });
+  expect(asked).toEqual([]);
+});
+
 test('backtests on the active chart and runs the six graduation checks', async ({ page }) => {
   test.setTimeout(180_000);
   await page.setViewportSize({ width: 1600, height: 1500 });

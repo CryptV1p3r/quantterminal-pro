@@ -191,10 +191,16 @@ export interface Call {
 
 /** How far back a call may open: a statement longer than this gets no help. */
 const REACH = 6_000;
+/** The longest name of a function that is looked for in front of a bracket, with what stands between `<` and `>`. */
+const LONGEST_NAME = 200;
+
+/** The name in front of the bracket at `at`, '' when none is: `array.new<float>(`. */
+const nameBefore = (text: string, at: number): string => /([A-Za-z_][\w.]*)(?:<[\w\s,.<>]*>)?\s*$/.exec(text.slice(Math.max(0, at - LONGEST_NAME), at))?.[1] ?? '';
 
 /** The call the place `at` is in, if any. */
 export function callAt(doc: Text, at: number): Call | null {
-  const from = doc.lineAt(Math.max(0, at - REACH)).from;
+  // From the start of a line, unless that line alone is longer than any call.
+  const from = Math.max(doc.lineAt(Math.max(0, at - REACH)).from, at - REACH * 2);
   const text = doc.sliceString(from, at);
   const open: { name: string; at: number; index: number; from: number }[] = [];
   for (let i = 0; i < text.length; i++) {
@@ -207,7 +213,7 @@ export function callAt(doc: Text, at: number): Call | null {
       const end = text.indexOf('\n', i);
       if (end < 0) return null;
       i = end;
-    } else if (c === '(' || c === '[') open.push({ name: c === '(' ? (/([A-Za-z_][\w.]*)(?:<[\w\s,.<>]*>)?\s*$/.exec(text.slice(0, i))?.[1] ?? '') : '', at: i, index: 0, from: i + 1 });
+    } else if (c === '(' || c === '[') open.push({ name: c === '(' ? nameBefore(text, i) : '', at: i, index: 0, from: i + 1 });
     else if (c === ')' || c === ']') open.pop();
     else if (c === ',') {
       const top = open.at(-1);

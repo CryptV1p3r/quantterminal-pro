@@ -74,6 +74,11 @@ export function CollabPanel({ collab, activePane }: CollabPanelProps) {
               {collab.error}
             </span>
           )}
+          {collab.leftOut > 0 && (
+            <span data-testid="collab-left-out" className="text-warn">
+              This room has too many drawings: {collab.leftOut} are not shown.
+            </span>
+          )}
           {collab.me !== null && (
             <>
               <span className="font-semibold">Rooms</span>
@@ -237,7 +242,7 @@ export function CollabPanel({ collab, activePane }: CollabPanelProps) {
               </div>
               <ul className="flex flex-col gap-0.5" data-testid="huddle-peers">
                 {huddle?.peers().map((p) => (
-                  <li key={p.peerId} data-testid="huddle-peer" data-connection={p.connection} data-bytes={p.bytesReceived} className="flex items-center gap-1">
+                  <li key={`${p.userId} ${p.peerId}`} data-testid="huddle-peer" data-connection={p.connection} data-bytes={p.bytesReceived} className="flex items-center gap-1">
                     <span className="w-24 truncate">{p.name}</span>
                     <span className="text-ink-muted">{p.connection}</span>
                     <span className="h-1.5 w-16 overflow-hidden rounded bg-panel-edge">

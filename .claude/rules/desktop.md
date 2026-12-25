@@ -21,6 +21,8 @@ Paths that start with `src/` or `e2e/` are in `apps/web`.
   The desktop smoke test clicks only once an element's box is unchanged between two polls
   (Playwright's "stable" check) and waits for a panel tab's `aria-pressed`; it also waits for
   tauri-driver to exit before deleting the WebKit profile (helpers still flush it: ENOTEMPTY).
+* The policy in `tauri.conf.json` also holds for the sandbox of strategies: it needs `blob:` and the hash of that frame's script.
+  The smoke test runs a strategy in TypeScript and one in Python there.
 * App icon: `apps/desktop/scripts/icons.py` draws the white `BrandMark` on a black tile at every size for the PWA and the desktop
   bundle. Chrome (144 and newer) takes a new icon for an installed app only when the icon's address in the manifest changes, so give
   the files in `public/icons` other names when the picture changes; `appIcon.test.ts` fails when a name has no file.

@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 
-import { ALERT_CALLS, alertMessage, callsAlert, lookAt, type AlertRound } from './alerts.ts';
+import { ALERT_CALLS, MOST_AT_ONCE, MOST_SAID, QUIET_MS, ScriptRings, alertMessage, callsAlert, lookAt, type AlertRound } from './alerts.ts';
 import { MINUTE, START, loadCore, runOn, waves } from './testing.ts';
 
 beforeAll(loadCore);
@@ -52,6 +52,19 @@ describe('alerts of scripts', () => {
     expect(two.hits.map((h) => h.text)).toEqual(['down']);
   });
 
+  it('stop listening to a bar on which a script never stops talking', () => {
+    const first = lookAt(ALERT_CALLS, 'now', round('plot(close)', 20, 1_000), null).look;
+    const talk = (from: number) => `if barstate.islast\n    for i = ${from} to ${from + 299}\n        alert(str.tostring(i), alert.freq_all)`;
+    const one = lookAt(ALERT_CALLS, 'now', round(talk(0), 21, 1_000), first);
+    expect(one.hits).toHaveLength(MOST_SAID);
+    expect(one.look.said).toHaveLength(MOST_SAID);
+    const two = lookAt(ALERT_CALLS, 'now', round(talk(1_000), 21, 2_000), one.look);
+    expect(two.hits).toEqual([]);
+    expect(two.look.said).toHaveLength(MOST_SAID);
+    // The next bar is listened to again.
+    expect(lookAt(ALERT_CALLS, 'now', round(talk(0), 22, 1_000), two.look).hits).toHaveLength(MOST_SAID);
+  });
+
   it('have nothing to say about no bars', () => {
     const { run } = round(ODD, 5);
     expect(lookAt('Odd', 'close', { run, bars: [], now: 0 }, null)).toEqual({ look: { time: 0, said: [] }, hits: [] });
@@ -67,6 +80,43 @@ describe('alerts of scripts', () => {
     expect(alertMessage('All', { bar, at: 4, text: ' ' }, run)).toBe('All');
     // What a script wrote itself is sent as it is.
     expect(alertMessage(ALERT_CALLS, { bar, at: 4, text: '{{close}}' }, run)).toBe('{{close}}');
+  });
+
+  it('answer at once whatever the message is, and never at length', () => {
+    const { run, bars } = round('plot(close)', 5);
+    const bar = bars[4];
+    if (bar === undefined) throw new Error('no bar');
+    for (const text of [`{{${' '.repeat(20_000)}`, '{{'.repeat(20_000), `{{${'a '.repeat(10_000)}`, 'x'.repeat(100_000)]) {
+      const started = performance.now();
+      expect(alertMessage('All', { bar, at: 4, text }, run).length).toBeLessThanOrEqual(1_000);
+      expect(alertMessage(ALERT_CALLS, { bar, at: 4, text }, run).length).toBeLessThanOrEqual(1_000);
+      expect(performance.now() - started).toBeLessThan(100);
+    }
+    // Names that every object has are no placeholders.
+    expect(alertMessage('All', { bar, at: 4, text: '{{constructor}}' }, run)).toBe('{{constructor}}');
+  });
+});
+
+describe('what one script rings', () => {
+  it('is told at once, a few texts at a time, and the rest is counted', () => {
+    const rings = new ScriptRings();
+    expect(rings.due(1_000)).toBeNull();
+    rings.add(['a', 'b']);
+    expect(rings.due(1_000)).toEqual({ texts: ['a', 'b'], left: 0 });
+    rings.add(Array.from({ length: 50 }, (_, i) => `t${i}`));
+    expect(rings.due(1_000 + QUIET_MS)).toEqual({ texts: ['t0', 't1', 't2'].slice(0, MOST_AT_ONCE), left: 50 - MOST_AT_ONCE });
+    expect(rings.due(9e9)).toBeNull();
+  });
+
+  it('waits while the last notice is fresh, and is not lost', () => {
+    const rings = new ScriptRings();
+    rings.add(['a']);
+    rings.due(1_000);
+    expect(rings.wait(1_000)).toBeNull();
+    rings.add(['b']);
+    expect(rings.due(2_000)).toBeNull();
+    expect(rings.wait(2_000)).toBe(QUIET_MS - 1_000);
+    expect(rings.due(1_000 + QUIET_MS)).toEqual({ texts: ['b'], left: 0 });
   });
 });
 

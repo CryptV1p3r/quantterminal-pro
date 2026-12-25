@@ -158,6 +158,8 @@ const LAYOUT_KEY = 'qt.workspace.layout';
 const SCRIPT_KEY = 'qt.scripts.open';
 /** Alerts of scripts that a notice shows in full. */
 const SHOWN_RINGS = 4;
+/** What scripts said that is kept until the notice is closed. */
+const MOST_RUNG = 100;
 /** How long the workspace rests before it is written to storage. */
 const SAVE_AFTER_MS = 400;
 
@@ -649,7 +651,7 @@ export function App() {
     [panes, shown, replayPane, replayView],
   );
   const paneIndicators = useScriptRuns(scriptPanes, catalogIndicators, scripts, core.status === 'ready');
-  useScriptAlerts(scriptPanes, paneIndicators, (texts) => setRung((before) => [...before, ...texts]));
+  useScriptAlerts(scriptPanes, paneIndicators, (texts) => setRung((before) => [...before, ...texts].slice(-MOST_RUNG)));
   const scriptSpecs = useMemo(() => (core.status === 'ready' ? scripts.list.map(scriptSpec) : NO_SPECS), [scripts.list, core.status]);
   const [openScriptId, setOpenScriptId] = useState<string | null>(() => readStored(SCRIPT_KEY));
   useEffect(() => writeStored(SCRIPT_KEY, openScriptId ?? ''), [openScriptId]);

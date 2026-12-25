@@ -224,6 +224,27 @@ def test_log_redaction_masks_key_shaped_strings() -> None:
     assert record.getMessage() == "key [redacted]"
 
 
+@pytest.mark.parametrize(
+    ("line", "masked"),
+    [
+        (
+            '127.0.0.1:1 - "WebSocket /v1/stream?token=qtu_example-0123456789" [accepted]',
+            '127.0.0.1:1 - "WebSocket /v1/stream?token=[redacted]" [accepted]',
+        ),
+        ("GET /v1/x?a=1&token=example%2Btest&b=2", "GET /v1/x?a=1&token=[redacted]&b=2"),
+        ("authorization: Bearer qtu_example-0123456789", "authorization: Bearer [redacted]"),
+        ("< sec-websocket-protocol: qt.v1, qt.bearer.ZXhhbXBsZQ", None),
+        ("the user qtu_example-0123456789 left", "the user [redacted] left"),
+        ("trades=12 tokens=3", "trades=12 tokens=3"),
+    ],
+)
+def test_log_redaction_masks_bearer_tokens(line: str, masked: str | None) -> None:
+    record = logging.LogRecord("uvicorn.error", logging.INFO, __file__, 1, "%s", (line,), None)
+    RedactKeys().filter(record)
+    want = masked or "< sec-websocket-protocol: qt.v1, qt.bearer.[redacted]"
+    assert record.getMessage() == want
+
+
 async def test_orders_are_signed_by_the_agent_for_the_master(vault: KeyVault) -> None:
     fake = FakeHyperliquid()
     clock = Clock()

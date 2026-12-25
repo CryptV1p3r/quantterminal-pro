@@ -27,4 +27,12 @@ Paths that start with `src/` or `e2e/` are in `apps/web`.
   so a member promoted to co-editor (which rejoins) stopped syncing.
 * A token is checked when a socket opens, so every open socket also listens for changes of access (`Identity.listen`): `/v1/stream`
   closes with 4401, rooms and signaling drop the peer. A new long-lived connection needs the same. A WebRTC link that two browsers
-  already have is between them, and the server cannot end it.
+  already have is between them, and the server cannot end it: it writes each change into the `access` map of the room's comments
+  document, and the browsers that stay end their links (`src/collab/access.ts`, `direct.ts`, `Huddle.dropUser`).
+* y-webrtc's `destroy()` leaves its signaling socket open, and the next provider for the same address shares it: `DirectLinks`
+  calls `disconnect()` first. It offers no subprotocols either, so its token goes in the first message (`type: 'auth'`).
+* A huddle's peer id is the sender's own claim and only the user id is stamped by the server, so links are kept by both together.
+* A workspace belongs to one user of one OMS (`src/offline/workspaceKey.ts`): user ids are the OMS's own, and every administrator
+  is `admin`. A reload or a refused token keeps it open for offline work, signing out goes back to the local one.
+* Drawings of a room are other people's: `drawingSync.ts` takes 2,000 at most, the same number as the OMS (`MAX_ROOM_DRAWINGS`),
+  and price alerts never follow them.

@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ChartMarker } from '../chart/ChartPane.tsx';
 import { Diagnostics } from '../tester/Diagnostics.tsx';
 import { CurveChart } from '../ui/CurveChart.tsx';
+import { ErrorBoundary } from '../ui/ErrorBoundary.tsx';
 import { formatNumber, formatPercent, formatTime } from '../ui/format.ts';
 import { certificateKey, type SigningKey } from './keys.ts';
 import { importRun, runInBrowser, type RunFile, type RunView } from './pipeline.ts';
@@ -130,20 +131,36 @@ function SensitivityHeatmap({ heatmap }: { heatmap: Heatmap }) {
   );
 }
 
+/** Beside what comes from files of an imported run that no certificate covers: anyone may have changed them on the way. */
+function Uncovered({ run }: { run: RunView }) {
+  if (run.origin === 'browser') return null;
+  return (
+    <span data-testid="agent-uncovered" className="rounded bg-panel-hover px-1.5 text-[12px] font-normal text-ink-muted" title="This part comes from files that the certificate does not cover">
+      not signed
+    </span>
+  );
+}
+
 function Certificate({ run }: { run: RunView }) {
   const v = run.verification;
   if (run.certificate === null) {
     return <span className="text-ink-muted">This run has a backtest, without checks or a certificate.</span>;
   }
   const payload = v?.ok === true ? v.result.payload : null;
+  const own = run.signer === 'own';
   return (
-    <div data-testid="agent-certificate" data-verified={v?.ok === true} data-passed={payload?.passed ?? ''} className="flex flex-col gap-1">
+    <div data-testid="agent-certificate" data-verified={v?.ok === true} data-signer={run.signer ?? ''} data-passed={payload?.passed ?? ''} className="flex flex-col gap-1">
       {v?.ok === true ? (
-        <span className="font-semibold text-up">
-          ✓ Signature valid: {v.result.checks.join(', ')} hold.
+        <span className={`font-semibold ${own ? 'text-up' : ''}`}>
+          {own ? '✓ Signed by this browser' : 'Signed by a key this browser does not know'}: {v.result.checks.join(', ')} hold.
         </span>
       ) : (
         <span className="font-semibold text-down">✗ {v?.error ?? 'not verified'}</span>
+      )}
+      {run.signer === 'other' && (
+        <span data-testid="agent-unknown-signer" className="text-ink-muted">
+          The figures are those the signer wrote. Nobody has computed them again here: <span className="font-mono">quantterminal verify --reproduce</span> does.
+        </span>
       )}
       <div className="grid grid-cols-[auto_1fr] gap-x-2 text-[13px]">
         <span className="text-ink-muted">Signer</span>
@@ -161,8 +178,9 @@ function Certificate({ run }: { run: RunView }) {
             <span className="text-ink-muted">Issued</span>
             <span>{formatTime(payload.issued_at)} UTC</span>
             <span className="text-ink-muted">Verdict</span>
-            <span className={payload.passed ? 'text-up' : 'text-down'}>
+            <span className={!payload.passed ? 'text-down' : own ? 'text-up' : ''}>
               {payload.passed ? 'all six checks passed' : `failed: ${payload.failed.join(', ')}`}
+              {own ? '' : ', says the signer'}
             </span>
           </>
         )}
@@ -185,6 +203,8 @@ export function AgentPanel({ lake, coreReady, context, paneId, paneKey, onTrades
   const [busy, setBusy] = useState<string | null>(null);
   const [key, setKey] = useState<SigningKey | null>(null);
   const importRef = useRef<HTMLInputElement>(null);
+  /** Counts the runs shown: each starts with nothing left of the one before. */
+  const runs = useRef(0);
 
   useEffect(() => {
     let live = true;
@@ -210,6 +230,11 @@ export function AgentPanel({ lake, coreReady, context, paneId, paneKey, onTrades
     onTrades(paneId, markers);
   }, [run, paneId, paneKey, onTrades]);
 
+  const show = (next: RunView) => {
+    runs.current += 1;
+    setRun(next);
+  };
+
   const go = async () => {
     if (lake === null) return;
     setFailure(null);
@@ -217,7 +242,7 @@ export function AgentPanel({ lake, coreReady, context, paneId, paneKey, onTrades
     // Let the busy state paint before the core runs on this thread.
     await new Promise((resolve) => setTimeout(resolve, 0));
     try {
-      setRun(await runInBrowser({ request, context, lake, keys: key?.keys ?? null }));
+      show(await runInBrowser({ request, context, lake, keys: key?.keys ?? null }));
     } catch (error) {
       setFailure(
         error instanceof TextSpanError
@@ -234,7 +259,12 @@ export function AgentPanel({ lake, coreReady, context, paneId, paneKey, onTrades
     setFailure(null);
     setBusy('Verifying the run…');
     try {
-      setRun(await importRun([...files]));
+      // Without a key of its own, this browser knows no signer.
+      const own = await certificateKey().then(
+        (k) => k.publicKey,
+        () => null,
+      );
+      show(await importRun([...files], own));
     } catch (error) {
       setFailure({ message: error instanceof Error ? error.message : String(error), span: null });
     } finally {
@@ -290,7 +320,12 @@ export function AgentPanel({ lake, coreReady, context, paneId, paneKey, onTrades
         </div>
       )}
       {run !== null && (
-        <>
+        <ErrorBoundary key={runs.current} what="run">
+          {run.origin === 'imported' && run.signer === null && (
+            <div data-testid="agent-unsigned" className="rounded border border-down/60 p-2 text-down">
+              No valid certificate stands behind these files: the figures below are whatever their maker wrote.
+            </div>
+          )}
           <ol data-testid="agent-steps" className="grid grid-cols-6 gap-1 phone:grid-cols-2">
             {AGENT_STEPS.map((name, i) => {
               const step = run.steps.find((s) => s.name === name);
@@ -316,7 +351,7 @@ export function AgentPanel({ lake, coreReady, context, paneId, paneKey, onTrades
             })}
           </ol>
           <div className="text-ink-muted">
-            {run.origin === 'imported' ? 'Imported run: ' : ''}“{run.request}”. {run.plan.explain.join(' ')}
+            {run.origin === 'imported' ? 'Imported run: ' : ''}“{run.request}”. {run.plan.explain.join(' ')} <Uncovered run={run} />
           </div>
           <div className="grid grid-cols-1 gap-2 xl:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
             <div className={card}>
@@ -348,7 +383,9 @@ export function AgentPanel({ lake, coreReady, context, paneId, paneKey, onTrades
                 <Certificate run={run} />
               </div>
               <div className={card}>
-                <span className="font-semibold">Pattern: {run.detection.name}</span>
+                <span className="font-semibold">
+                  Pattern: {run.detection.name} <Uncovered run={run} />
+                </span>
                 <span data-testid="agent-detection">
                   {run.detection.occurrences.length} {run.detection.direction === 'short' ? 'bearish' : run.detection.direction === 'long' ? 'bullish' : ''} prints studied (
                   {run.detection.bullish} bullish and {run.detection.bearish} bearish in all); the last bar is in a{' '}
@@ -380,18 +417,24 @@ export function AgentPanel({ lake, coreReady, context, paneId, paneKey, onTrades
           </div>
           <div className="grid grid-cols-1 gap-2 xl:grid-cols-2">
             <div className={card}>
-              <span className="font-semibold">Parameter sensitivity (Sharpe)</span>
+              <span className="font-semibold">
+                Parameter sensitivity (Sharpe) <Uncovered run={run} />
+              </span>
               {run.heatmap === null ? <span className="text-ink-muted">No sensitivity surface (checks skipped).</span> : <SensitivityHeatmap heatmap={run.heatmap} />}
             </div>
             <div className={card}>
-              <span className="font-semibold">Strategy {run.strategy.strategy_hash.slice(0, 12)}…</span>
+              <span className="font-semibold">
+                Strategy {run.strategy.strategy_hash.slice(0, 12)}… <Uncovered run={run} />
+              </span>
               <ul className="list-disc pl-4">
                 {run.strategy.rules.map((r) => (
                   <li key={r}>{r}</li>
                 ))}
               </ul>
               <details>
-                <summary className="cursor-pointer text-ink-muted">strategy.py (typed script that reproduces the backtest from the snapshot)</summary>
+                <summary className="cursor-pointer text-ink-muted">
+                  {run.origin === 'browser' ? 'strategy.py (typed script that reproduces the backtest from the snapshot)' : 'strategy.py (came with the files and is not signed: read it before you run it)'}
+                </summary>
                 <pre data-testid="agent-script" className="max-h-64 overflow-auto rounded bg-panel-raised p-2 font-mono text-[13px]">
                   {run.strategy.python}
                 </pre>
@@ -414,7 +457,7 @@ export function AgentPanel({ lake, coreReady, context, paneId, paneKey, onTrades
               <Diagnostics report={run.report} />
             </div>
           )}
-        </>
+        </ErrorBoundary>
       )}
     </div>
   );

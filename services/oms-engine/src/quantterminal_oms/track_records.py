@@ -187,13 +187,19 @@ class LinkIn(BaseModel):
     record_id: str = Field(min_length=1, max_length=64)
 
 
-def challenge_message(address: str, user_id: str, nonce: str, expires_at: int) -> str:
-    """The text a wallet signs to prove it controls ``address``."""
+def challenge_message(address: str, user_id: str, server: str, nonce: str, expires_at: int) -> str:
+    """The text a wallet signs to prove it controls ``address``.
+
+    ``server`` is the id of this OMS's attestation key. The web app signs only this exact text,
+    and only with the key id of the OMS it is signed in to (``marketplace/challenge.ts``), so a
+    signature for one OMS cannot be asked for by another.
+    """
     expires = datetime.fromtimestamp(expires_at / 1000, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     return (
         "QuantTerminal track record verification\n"
         f"Account: {address.lower()}\n"
         f"User: {user_id}\n"
+        f"Server: {server}\n"
         f"Nonce: {nonce}\n"
         f"Expires: {expires}\n"
         "Signing proves control of the account. It does not authorize any transaction."
@@ -502,7 +508,9 @@ class TrackRecords:
         challenge_id = "ch_" + secrets.token_hex(8)
         expires_at = self.clock() + self.settings.challenge_ttl_s * 1000
         address = body.address.lower()
-        message = challenge_message(address, who.user_id, secrets.token_hex(16), expires_at)
+        message = challenge_message(
+            address, who.user_id, self.attestor.key_id, secrets.token_hex(16), expires_at
+        )
         with self._transaction() as con:
             con.execute(
                 "INSERT INTO tr_challenges (challenge_id, user_id, address, message, expires_at)"

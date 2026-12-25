@@ -23,7 +23,7 @@
     "security": {
       "csp": {
         "default-src": "'self'",
-        "script-src": "'self' 'wasm-unsafe-eval' 'unsafe-eval'",
+        "script-src": "'self' 'wasm-unsafe-eval' 'unsafe-eval' blob: 'sha256-J3G0mK2HumCZi9nOgigg9F/xxhJW1O7gOS+o6N5zc3I='",
         "worker-src": "'self' blob:",
         "style-src": "'self' 'unsafe-inline'",
         "img-src": "'self' data: blob: https://coin-images.coingecko.com https://assets.coingecko.com",

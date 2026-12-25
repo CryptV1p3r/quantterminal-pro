@@ -10,7 +10,8 @@ import { DrawingSync, extrasOf } from '../collab/drawingSync.ts';
 import type { Drawing } from '../drawings/model.ts';
 import type { OmsConnection } from '../screener/omsAlerts.ts';
 import type { WorkspaceAction } from '../workspace/state.ts';
-import { lastWorkspaceUser, OfflineWorkspace, rememberWorkspaceUser, type QueuedOrder, type SyncState } from './workspace.ts';
+import { OfflineWorkspace, type QueuedOrder, type SyncState } from './workspace.ts';
+import { lastWorkspace, LOCAL_WORKSPACE, rememberWorkspace, workspaceKey } from './workspaceKey.ts';
 
 export interface OfflineWorkspaceState {
   workspace: OfflineWorkspace | null;
@@ -21,6 +22,14 @@ export interface OfflineWorkspaceState {
   online: boolean;
 }
 
+/** Drawings that joined an account's workspace leave the signed-out one, or they would come back after signing out. */
+async function leaveLocal(ids: readonly string[]): Promise<void> {
+  const local = new OfflineWorkspace(LOCAL_WORKSPACE);
+  await local.loaded;
+  local.removeDrawings(ids);
+  local.destroy();
+}
+
 export function useOfflineWorkspace(args: {
   drawings: readonly Drawing[];
   dispatch: (action: WorkspaceAction) => void;
@@ -28,7 +37,9 @@ export function useOfflineWorkspace(args: {
   me: Me | null;
 }): OfflineWorkspaceState {
   const { drawings, dispatch, oms, me } = args;
-  const key = me?.user_id ?? lastWorkspaceUser();
+  const { token, url } = oms;
+  // Signed out by the user, the page has forgotten the last workspace and opens the local one.
+  const key = me === null ? lastWorkspace() : workspaceKey(url, me.user_id);
   const [workspace, setWorkspace] = useState<OfflineWorkspace | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [, setVersion] = useState(0);
@@ -49,11 +60,14 @@ export function useOfflineWorkspace(args: {
   }, []);
 
   useEffect(() => {
-    if (me !== null) rememberWorkspaceUser(me.user_id);
-  }, [me]);
+    if (me !== null) rememberWorkspace(key);
+  }, [me, key]);
 
-  // One document per user: switching users swaps the workspace's drawings.
+  // One document per user of an OMS: switching users swaps the workspace's drawings.
+  const before = useRef(key);
   useEffect(() => {
+    const joined = before.current === LOCAL_WORKSPACE && key !== LOCAL_WORKSPACE;
+    before.current = key;
     const opened = new OfflineWorkspace(key);
     let live = true;
     setLoaded(false);
@@ -79,6 +93,7 @@ export function useOfflineWorkspace(args: {
       // Drawings made before the document opened join it.
       binding.push(drawingsRef.current);
       sync.current = binding;
+      if (joined) void leaveLocal(drawingsRef.current.map((d) => d.id));
       setLoaded(true);
     });
     return () => {
@@ -88,7 +103,7 @@ export function useOfflineWorkspace(args: {
       sync.current = null;
       // A user's drawings leave with their workspace; drawings of the signed-out workspace
       // stay on screen and join the account's workspace on the first sign-in.
-      const local = key === 'local' ? [] : drawingsRef.current.filter((d) => d.room === undefined).map((d) => d.id);
+      const local = key === LOCAL_WORKSPACE ? [] : drawingsRef.current.filter((d) => d.room === undefined).map((d) => d.id);
       if (local.length > 0) dispatch({ type: 'merge-drawings', upsert: [], remove: local });
       opened.destroy();
     };
@@ -99,10 +114,8 @@ export function useOfflineWorkspace(args: {
   }, [drawings, loaded]);
 
   // Signed in: sync with the OMS (paused while the browser is offline, resumed when it is back).
-  const token = oms.token;
-  const url = oms.url;
   useEffect(() => {
-    if (workspace === null || !loaded || me === null || me.user_id !== workspace.key || token === '') return undefined;
+    if (workspace === null || !loaded || me === null || workspaceKey(url, me.user_id) !== workspace.key || token === '') return undefined;
     workspace.connect({ url, token }, me.user_id);
     return () => workspace.disconnect();
   }, [workspace, loaded, me, url, token]);

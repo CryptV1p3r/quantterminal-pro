@@ -70,10 +70,14 @@ export interface Block {
 
 const widthOf = (font: string, text: string, size: number): number => widths.measure(font, text) ?? text.length * size * 0.56;
 
+/** Characters and lines of a text that are set: a script may be anyone's, and a text without an end would hold up every frame. */
+const MOST_CHARACTERS = 4_096;
+const MOST_LINES = 200;
+
 /** `text` set in `type`, broken at spaces to stay within `wrap` when it is given. */
 export function setText(text: string, type: Type, wrap = Number.POSITIVE_INFINITY): Block {
   const font = fontOf(type);
-  const lines = text.split('\n').flatMap((line) => {
+  const broken = text.slice(0, MOST_CHARACTERS).split('\n', MOST_LINES).flatMap((line) => {
     if (wrap === Number.POSITIVE_INFINITY || widthOf(font, line, type.size) <= wrap) return [line];
     const out: string[] = [];
     let current = '';
@@ -86,17 +90,19 @@ export function setText(text: string, type: Type, wrap = Number.POSITIVE_INFINIT
     }
     return [...out, current];
   });
+  const lines = broken.slice(0, MOST_LINES);
   const each = lines.map((line) => widthOf(font, line, type.size));
   const step = type.size * LINE_HEIGHT;
   return { lines, widths: each, width: Math.max(0, ...each), height: lines.length * step, step, font };
 }
 
-/** Writes a block into the box at `x`, `y` that is `width` wide, in the current fill colour. */
-export function writeText(ctx: Ctx, block: Block, x: number, y: number, width: number, align: 'left' | 'center' | 'right', outline: string | null = null): void {
+/** Writes a block into the box at `x`, `y` that is `width` wide, in the current fill colour: the lines that are on a canvas of `height`. */
+export function writeText(ctx: Ctx, block: Block, x: number, y: number, width: number, align: 'left' | 'center' | 'right', height: number, outline: string | null = null): void {
   ctx.font = block.font;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
   block.lines.forEach((line, i) => {
+    if (y + block.step * (i + 1) <= 0 || y + block.step * i >= height) return;
     const free = width - (block.widths[i] ?? 0);
     const at = align === 'left' ? x : align === 'right' ? x + free : x + free / 2;
     const middle = y + block.step * (i + 0.5);

@@ -3,13 +3,16 @@
  * over WebRTC in a full mesh, with the OMS's signaling endpoint (`/v1/collab/signal`, topic
  * `huddle:<room id>`) carrying offers, answers and ICE candidates. The server lets any room
  * member join the topic and stamps each message with its sender's identity, which is the name
- * shown for a peer. Audio never passes through the server.
+ * shown for a peer. The peer id is the sender's own claim, so a link belongs to the user and the
+ * peer id together: nobody can answer, replace or end the link of someone else. Audio never
+ * passes through the server, which therefore cannot end it either: when a member loses the room,
+ * the others drop their links to them ({@link Huddle.dropUser}).
  *
  * To avoid two peers offering to each other at once, the one with the smaller peer id offers.
  */
 
+import { signalingUrl, socketProtocols } from '../oms/socket.ts';
 import type { OmsConnection } from '../screener/omsAlerts.ts';
-import { signalingUrl } from './api.ts';
 
 export type HuddleState = 'idle' | 'joining' | 'joined' | 'failed';
 
@@ -41,6 +44,13 @@ interface Link {
 
 const PING_MS = 20_000;
 const STATS_MS = 1_000;
+/** Links to one user (a few devices, or a page reloaded in a hurry): the newest ones are kept. */
+const MAX_USER_LINKS = 4;
+const MAX_LINKS = 32;
+/** Candidates that arrive before the description they belong to. */
+const MAX_PENDING = 64;
+
+const linkId = (userId: string, peerId: string): string => JSON.stringify([userId, peerId]);
 
 function isSignal(value: unknown): value is Signal {
   if (typeof value !== 'object' || value === null) return false;
@@ -55,7 +65,10 @@ export class Huddle {
   private readonly iceServers: RTCIceServer[];
   private socket: WebSocket | null = null;
   private stream: MediaStream | null = null;
+  /** By user and peer id, oldest first. */
   private readonly links = new Map<string, Link>();
+  /** Counts joins and leaves: what an older join still waits for is thrown away. */
+  private attempt = 0;
   private readonly listeners = new Set<() => void>();
   private timers: number[] = [];
   state: HuddleState = 'idle';
@@ -86,25 +99,38 @@ export class Huddle {
   /** Asks for the microphone, then joins the room's huddle. */
   async join(): Promise<void> {
     if (this.state === 'joining' || this.state === 'joined') return;
+    const attempt = ++this.attempt;
     this.state = 'joining';
     this.error = null;
     this.emit();
+    let stream: MediaStream;
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: false });
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: false });
     } catch (error) {
+      if (attempt !== this.attempt) return;
       this.fail(`the microphone is unavailable: ${error instanceof Error ? error.message : String(error)}`);
       return;
     }
-    const socket = new WebSocket(signalingUrl(this.conn));
+    if (attempt !== this.attempt) {
+      for (const track of stream.getTracks()) track.stop();
+      return;
+    }
+    for (const track of stream.getAudioTracks()) track.enabled = !this.muted;
+    this.stream = stream;
+    const socket = new WebSocket(signalingUrl(this.conn), socketProtocols(this.conn));
     this.socket = socket;
     socket.addEventListener('open', () => {
+      if (socket !== this.socket) return socket.close();
       socket.send(JSON.stringify({ type: 'subscribe', topics: [this.topic] }));
       this.publish({ kind: 'hello', from: this.peerId });
       this.state = 'joined';
       this.emit();
     });
-    socket.addEventListener('message', (event) => this.receive(event.data));
+    socket.addEventListener('message', (event) => {
+      if (socket === this.socket) this.receive(event.data);
+    });
     socket.addEventListener('close', () => {
+      if (socket !== this.socket) return;
       if (this.state === 'joining') this.fail('the OMS refused the huddle (is this room yours?)');
       else if (this.state === 'joined') this.leave();
     });
@@ -129,12 +155,17 @@ export class Huddle {
     this.emit();
   }
 
+  /** Ends the links to a user who lost the room (their other connections were closed by the server). */
+  dropUser(userId: string): void {
+    for (const [id, link] of [...this.links]) if (link.info.userId === userId) this.drop(id);
+  }
+
   leave(): void {
-    if (this.socket !== null && this.socket.readyState === WebSocket.OPEN) {
-      this.publish({ kind: 'bye', from: this.peerId });
-      this.socket.close();
-    }
+    this.attempt += 1;
+    this.publish({ kind: 'bye', from: this.peerId });
+    const socket = this.socket;
     this.socket = null;
+    socket?.close();
     for (const timer of this.timers) window.clearInterval(timer);
     this.timers = [];
     for (const id of [...this.links.keys()]) this.drop(id);
@@ -173,11 +204,13 @@ export class Huddle {
 
   private async handle(signal: Signal, who: { userId: string; name: string }): Promise<void> {
     const from = signal.from;
+    const id = linkId(who.userId, from);
     switch (signal.kind) {
       case 'hello': {
         if (signal.to === undefined) this.publish({ kind: 'hello', from: this.peerId, to: from });
-        if (!this.links.has(from) && this.peerId < from) {
+        if (!this.links.has(id) && this.peerId < from) {
           const link = this.link(from, who);
+          if (link === null) return;
           const offer = await link.pc.createOffer();
           await link.pc.setLocalDescription(offer);
           this.publish({ kind: 'offer', from: this.peerId, to: from, sdp: offer });
@@ -186,8 +219,9 @@ export class Huddle {
       }
       case 'offer': {
         if (signal.sdp === undefined) return;
-        if (this.links.has(from)) this.drop(from);
+        this.drop(id);
         const link = this.link(from, who);
+        if (link === null) return;
         await link.pc.setRemoteDescription(signal.sdp);
         await this.flush(link);
         const answer = await link.pc.createAnswer();
@@ -196,21 +230,22 @@ export class Huddle {
         return;
       }
       case 'answer': {
-        const link = this.links.get(from);
+        const link = this.links.get(id);
         if (link === undefined || signal.sdp === undefined || link.pc.signalingState !== 'have-local-offer') return;
         await link.pc.setRemoteDescription(signal.sdp);
         await this.flush(link);
         return;
       }
       case 'ice': {
-        const link = this.links.get(from);
+        const link = this.links.get(id);
         if (link === undefined || signal.candidate === undefined) return;
-        if (link.pc.remoteDescription === null) link.pending.push(signal.candidate);
-        else await link.pc.addIceCandidate(signal.candidate);
+        if (link.pc.remoteDescription === null) {
+          if (link.pending.length < MAX_PENDING) link.pending.push(signal.candidate);
+        } else await link.pc.addIceCandidate(signal.candidate);
         return;
       }
       case 'bye':
-        this.drop(from);
+        this.drop(id);
         return;
     }
   }
@@ -220,7 +255,12 @@ export class Huddle {
     for (const candidate of pending) await link.pc.addIceCandidate(candidate);
   }
 
-  private link(peerId: string, who: { userId: string; name: string }): Link {
+  /** A new link, or `null` when the huddle is full. */
+  private link(peerId: string, who: { userId: string; name: string }): Link | null {
+    const own = [...this.links].filter(([, l]) => l.info.userId === who.userId);
+    if (own.length >= MAX_USER_LINKS && own[0] !== undefined) this.drop(own[0][0]);
+    if (this.links.size >= MAX_LINKS) return null;
+    const id = linkId(who.userId, peerId);
     const pc = new RTCPeerConnection({ iceServers: this.iceServers });
     const audio = new Audio();
     audio.autoplay = true;
@@ -235,18 +275,23 @@ export class Huddle {
     });
     pc.addEventListener('connectionstatechange', () => {
       link.info.connection = pc.connectionState;
-      if (pc.connectionState === 'failed' || pc.connectionState === 'closed') this.drop(peerId);
+      if (pc.connectionState === 'failed' || pc.connectionState === 'closed') this.end(id, link);
       this.emit();
     });
-    this.links.set(peerId, link);
+    this.links.set(id, link);
     this.emit();
     return link;
   }
 
-  private drop(peerId: string): void {
-    const link = this.links.get(peerId);
+  /** Ends this link, unless a newer one has taken its place. */
+  private end(id: string, link: Link): void {
+    if (this.links.get(id) === link) this.drop(id);
+  }
+
+  private drop(id: string): void {
+    const link = this.links.get(id);
     if (link === undefined) return;
-    this.links.delete(peerId);
+    this.links.delete(id);
     link.pc.close();
     link.audio.srcObject = null;
     this.emit();

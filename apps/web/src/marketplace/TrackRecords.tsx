@@ -16,6 +16,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { verifyEnvelope } from '../oms/attest.ts';
 import { button, input } from '../ui/panelStyles.ts';
 import { hyperliquidChallenge, trackRecords, verifyBinance, verifyHyperliquid, verifyIbkr, type Challenge, type TrackRecordPayload, type TrackRecordView } from './api.ts';
+import { challengeProblem } from './challenge.ts';
 import { fmt, Labeled, pct, when, type MarketContext } from './shared.tsx';
 
 interface Eip1193 {
@@ -36,6 +37,8 @@ export function TrackRecords({ ctx }: { ctx: MarketContext }) {
   const [records, setRecords] = useState<{ view: TrackRecordView; ok: boolean }[]>([]);
   const [address, setAddress] = useState('');
   const [challenge, setChallenge] = useState<Challenge | null>(null);
+  /** The account the challenge was asked for. */
+  const [challengeAddress, setChallengeAddress] = useState('');
   const [signature, setSignature] = useState('');
   const [window_, setWindow] = useState('allTime');
   const [apiKey, setApiKey] = useState('');
@@ -60,12 +63,14 @@ export function TrackRecords({ ctx }: { ctx: MarketContext }) {
     void run(load);
   }, [load]); // run only reports errors
 
+  const problem = challenge === null ? null : challengeProblem(challenge.message, { address: challengeAddress, userId: ctx.me.user_id, serverKeys: [...ctx.trusted.keys()] });
+
   const sign = async () => {
     const w = wallet();
-    if (w === null || challenge === null) return;
+    if (w === null || challenge === null || problem !== null) return;
     const accounts = (await w.request({ method: 'eth_requestAccounts' })) as string[];
-    const from = accounts.find((a) => a.toLowerCase() === address.toLowerCase());
-    if (from === undefined) throw new Error(`the wallet did not offer ${address}`);
+    const from = accounts.find((a) => a.toLowerCase() === challengeAddress.toLowerCase());
+    if (from === undefined) throw new Error(`the wallet did not offer ${challengeAddress}`);
     setSignature(String(await w.request({ method: 'personal_sign', params: [hexUtf8(challenge.message), from] })));
   };
 
@@ -74,10 +79,25 @@ export function TrackRecords({ ctx }: { ctx: MarketContext }) {
       <div className="flex flex-col gap-1 overflow-auto">
         <span className="font-semibold">Hyperliquid (wallet signature)</span>
         <input aria-label="Hyperliquid address" data-testid="tr-hl-address" className={input} placeholder="0x…" value={address} onChange={(e) => setAddress(e.target.value.trim())} />
-        <button type="button" className={button} disabled={busy || !/^0x[0-9a-fA-F]{40}$/.test(address)} onClick={() => void run(async () => setChallenge(await hyperliquidChallenge(oms, address)))}>
+        <button
+          type="button"
+          className={button}
+          disabled={busy || !/^0x[0-9a-fA-F]{40}$/.test(address)}
+          onClick={() =>
+            void run(async () => {
+              setChallenge(await hyperliquidChallenge(oms, address));
+              setChallengeAddress(address);
+            })
+          }
+        >
           Get challenge
         </button>
-        {challenge !== null && (
+        {problem !== null && (
+          <span data-testid="tr-hl-problem" role="alert" className="text-down">
+            {problem}
+          </span>
+        )}
+        {challenge !== null && problem === null && (
           <>
             <pre data-testid="tr-hl-message" className="whitespace-pre-wrap rounded bg-panel-edge p-1">
               {challenge.message}

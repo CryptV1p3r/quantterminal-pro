@@ -1,6 +1,7 @@
 /**
- * The offline workspace: one Yjs document per user, kept in IndexedDB, that holds what the
- * workstation must not lose with the network off and must merge when it comes back:
+ * The offline workspace: one Yjs document per user of an OMS (`workspaceKey.ts`), kept in
+ * IndexedDB, that holds what the workstation must not lose with the network off and must merge
+ * when it comes back:
  *
  * * `drawings`: every drawing outside multiplayer rooms (flat map keyed by drawing id, with the
  *   pane and instrument), so drawings survive reloads and merge across devices;
@@ -12,7 +13,7 @@
  *   `queued_at`), and `results`, written by the OMS once it has placed (or refused, or expired)
  *   each one.
  *
- * Signed in, the document syncs with the OMS's `workspace:<user id>` over y-websocket, dropped
+ * Signed in, the document syncs with that OMS's `workspace:<user id>` over y-websocket, dropped
  * and resumed by the browser's offline and online events; on reconnect the CRDT merges both sides and the
  * server's reconciler places the queued orders on **simulated venues only**, each exactly once
  * (its bracket id is `ws-<order id>`).
@@ -22,8 +23,9 @@ import { IndexeddbPersistence } from 'y-indexeddb';
 import { WebsocketProvider } from 'y-websocket';
 import * as Y from 'yjs';
 
-import { omsSocketBase } from '../collab/api.ts';
+import { omsSocketBase, socketProtocols } from '../oms/socket.ts';
 import type { OmsConnection } from '../screener/omsAlerts.ts';
+import { databaseOf, legacyDatabase, legacyDone } from './workspaceKey.ts';
 
 /** The body of a paper bracket, as `POST /v1/brackets` takes it. */
 export interface PaperBracket {
@@ -53,25 +55,6 @@ export interface QueuedOrder {
 }
 
 export type SyncState = 'local' | 'connecting' | 'synced' | 'offline';
-
-const USER_KEY = 'quantterminal.workspace-user';
-
-/** The user whose workspace this browser opened last (ids are not secrets), or `local`. */
-export function lastWorkspaceUser(): string {
-  try {
-    return window.localStorage.getItem(USER_KEY) ?? 'local';
-  } catch {
-    return 'local';
-  }
-}
-
-export function rememberWorkspaceUser(userId: string): void {
-  try {
-    window.localStorage.setItem(USER_KEY, userId);
-  } catch {
-    // Storage unavailable: the next page starts from the local workspace.
-  }
-}
 
 const finite = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
 
@@ -115,10 +98,24 @@ export class OfflineWorkspace {
     this.scripts = this.doc.getMap('scripts');
     this.orderMap = this.doc.getMap('orders');
     this.resultMap = this.doc.getMap('results');
-    this.persistence = new IndexeddbPersistence(`quantterminal-workspace:${key}`, this.doc);
-    this.loaded = this.persistence.whenSynced.then(() => undefined);
+    this.persistence = new IndexeddbPersistence(databaseOf(key), this.doc);
+    this.loaded = this.persistence.whenSynced.then(() => this.takeOver().catch(() => undefined));
     this.orderMap.observe(() => this.emit());
     this.resultMap.observe(() => this.emit());
+  }
+
+  /** Moves in what an older version kept in a database named by the user id alone. */
+  private async takeOver(): Promise<void> {
+    const name = legacyDatabase(this.key);
+    if (name === null || this.destroyed) return;
+    const doc = new Y.Doc();
+    const old = new IndexeddbPersistence(name, doc);
+    await old.whenSynced;
+    if (this.destroyed) return doc.destroy();
+    Y.applyUpdate(this.doc, Y.encodeStateAsUpdate(doc));
+    legacyDone();
+    // Not awaited: it waits for every other tab that still has the old database open.
+    void old.clearData();
   }
 
   onChange(listener: () => void): () => void {
@@ -152,7 +149,7 @@ export class OfflineWorkspace {
     this.disconnect();
     const online = typeof navigator === 'undefined' || navigator.onLine;
     const socket = new WebsocketProvider(omsSocketBase(conn, '/v1/collab'), `workspace:${userId}`, this.doc, {
-      params: { token: conn.token },
+      protocols: socketProtocols(conn),
       disableBc: true,
       connect: online,
     });
@@ -183,6 +180,13 @@ export class OfflineWorkspace {
     this.socket?.destroy();
     this.socket = null;
     this.setState('local');
+  }
+
+  /** Forgets drawings that have moved to another workspace. */
+  removeDrawings(ids: readonly string[]): void {
+    this.doc.transact(() => {
+      for (const id of ids) this.drawings.delete(id);
+    });
   }
 
   /** Queues a paper bracket; the OMS places it when the document reaches it. */

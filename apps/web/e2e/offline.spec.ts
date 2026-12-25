@@ -6,7 +6,7 @@ import { type Browser, chromium, expect, type Page, test } from '@playwright/tes
 
 import { SCREENSHOT_DIR, swingDaily } from './fixtures.ts';
 import { type Oms, type OmsUser, startOms } from './oms.ts';
-import { openPanel, pickTool, setIndicators, signInOms } from './shell.ts';
+import { openPanel, pickTool, setIndicators, signInOms, signOutOms } from './shell.ts';
 
 /**
  * Offline-first workstation: the production build's service worker caches the app, so with the
@@ -191,6 +191,16 @@ test('merges paper orders and drawings made offline when the network returns', a
   await expect(laptop.getByTestId('queued-order')).toHaveAttribute('data-status', 'placed');
   const after = await oms.request<{ order: { order_id: string } }[]>('GET', '/v1/brackets', undefined, erin.token);
   expect(after.map((b) => b.order.order_id).filter((id) => id.startsWith('ws-'))).toEqual([orderId]);
+
+  // The account's workspace closes with the session and is there again after the next sign-in.
+  if ((await laptop.getByTestId('oms-menu').getAttribute('data-status')) !== 'connected') await signInOms(laptop, oms.url, erin.token);
+  await expect(pane(laptop)).toHaveAttribute('data-drawings', '3');
+  await signOutOms(laptop);
+  await expect(laptop.getByTestId('queued-order')).toHaveCount(0);
+  await expect(pane(laptop)).toHaveAttribute('data-drawings', '0');
+  await signInOms(laptop, oms.url, erin.token);
+  await expect(laptop.getByTestId('queued-order')).toHaveCount(1);
+  await expect(pane(laptop)).toHaveAttribute('data-drawings', '3');
   await laptop.context().close();
   await phone.context().close();
 });

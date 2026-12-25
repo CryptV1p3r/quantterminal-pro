@@ -104,7 +104,35 @@ test('runs chart-to-backtest in the browser; Python and the browser verify each 
   await expect(page.getByTestId('agent-certificate')).toHaveAttribute('data-verified', 'true');
   await expect(page.getByTestId('agent-certificate')).toContainText(String(made.key_id));
   await expect(page.getByTestId('agent-panel')).toContainText('Imported run');
-  await expect(page.getByTestId('agent-equity-chart')).toHaveAttribute('data-points', '3000');
+  // The curve is that of the signed report, which keeps up to a thousand points of it.
+  await expect.poll(async () => Number(await page.getByTestId('agent-equity-chart').getAttribute('data-points'))).toBeGreaterThan(500);
+  // The key is Python's, not this browser's, and what the certificate does not cover says so.
+  await expect(page.getByTestId('agent-certificate')).toHaveAttribute('data-signer', 'other');
+  await expect(page.getByTestId('agent-unknown-signer')).toBeVisible();
+  await expect(page.getByTestId('agent-uncovered').first()).toBeVisible();
+  await expect(page.getByTestId('agent-unsigned')).toHaveCount(0);
+
+  // This browser knows its own key.
+  await page.getByTestId('agent-import').setInputFiles(readdirSync(browserRun).map((name) => join(browserRun, name)));
+  await expect(page.getByTestId('agent-certificate')).toHaveAttribute('data-signer', 'own');
+
+  // Better figures in a file that is not signed are caught.
+  const pipeline = join(pythonRun, 'pipeline.json');
+  const madePipeline = readFileSync(pipeline, 'utf8');
+  const better = JSON.parse(madePipeline) as { metrics: { total_return: number } };
+  better.metrics.total_return = 9;
+  writeFileSync(pipeline, JSON.stringify(better));
+  await page.getByTestId('agent-import').setInputFiles(files);
+  await expect(page.getByTestId('agent-certificate')).toContainText('pipeline.json has another total_return');
+  await expect(page.getByTestId('agent-unsigned')).toBeVisible();
+  await expect(page.getByTestId('agent-metrics')).not.toContainText('+900');
+
+  // A file of another shape is refused, and the page stands.
+  writeFileSync(pipeline, '{"request":"x"}');
+  await page.getByTestId('agent-import').setInputFiles(files);
+  await expect(page.getByTestId('agent-error')).toContainText('pipeline.json: plan must be an object');
+  await expect(page.getByTestId('agent-metrics')).toBeVisible();
+  writeFileSync(pipeline, madePipeline);
 
   // A tampered report is caught.
   const tampered = join(pythonRun, 'validation.json');

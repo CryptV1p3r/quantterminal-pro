@@ -5,7 +5,8 @@
  * 1. The workstation loads with every resource served from the app bundle (no http or https
  *    request at all), opens a persistent lake and the WebAssembly core.
  * 2. Bars imported from a file are charted with an indicator, the Strategy Tester backtests
- *    them on the WebAssembly core, and the Offline & sync panel reports the bundled app.
+ *    them on the WebAssembly core, the code of strategies in TypeScript and Python runs in a
+ *    sandbox without an origin, and the Offline & sync panel reports the bundled app.
  * 3. After a restart, the bars are still in the lake (WebView storage in the app data dir).
  *
  * Run: `xvfb-run -a node apps/desktop/e2e/smoke.ts` after
@@ -94,6 +95,8 @@ class Session {
    * new header line, say) lands the click on a neighbour. This is Playwright's "stable" check.
    */
   async click(selector: string): Promise<void> {
+    // WebKit takes an element of which a sliver shows for one in view, and then finds its middle covered.
+    await this.script("document.querySelector(arguments[0])?.scrollIntoView({ block: 'nearest', inline: 'nearest' })", selector);
     const box = `const r = document.querySelector(arguments[0])?.getBoundingClientRect(); return r ? [r.x, r.y, r.width, r.height].join(',') : null;`;
     let last: string | null = null;
     await until(`${selector} to stop moving`, async () => {
@@ -179,6 +182,22 @@ async function main(): Promise<void> {
     if (!(trades > 0)) throw new Error(`the backtest made ${trades} trades`);
     console.log(`backtest: ${trades} trades`);
     await s.screenshot(join(SHOTS, 'desktop-shell.png'));
+
+    // The code of a strategy runs in the sandbox, whose origin is nobody's: it says so itself.
+    for (const [language, source, says] of [
+      ['typescript', 'throw new Error(`origin ${self.origin}`)', 'origin null'],
+      ['python', 'import js\nraise Exception(f"origin {js.self.origin}")', 'origin null'],
+    ] as const) {
+      await s.click(`[data-testid="tester-lang-${language}"]`);
+      await until(`the ${language} editor`, async () => s.script<boolean>("return (document.querySelector('[data-testid=tester-editor]')?.value ?? '').includes(arguments[0])", language === 'python' ? 'from quantterminal' : '@quantterminal'));
+      await s.script("const e = document.querySelector('[data-testid=tester-editor]'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(e, arguments[0]); e.dispatchEvent(new Event('input', { bubbles: true }));", source);
+      const said = await until(`the ${language} strategy to run`, async () => {
+        const t = await s.script<string | null>("return document.querySelector('[data-testid=tester-compile-error]')?.textContent ?? null");
+        return t !== null && (t.includes('origin') || t.includes('sandbox') || t.includes('start')) ? t : null;
+      }, 90_000);
+      if (!said.includes(says)) throw new Error(`the ${language} strategy said: ${said}`);
+    }
+    console.log('strategies in TypeScript and Python run in the sandbox');
 
     await s.openPanel('workspace');
     await until('the Offline & sync panel to say the app is bundled', async () =>

@@ -120,6 +120,27 @@ describe('painting', () => {
     expect(of('fillText').map(([, text]) => text)).toEqual(['New', 'Other']);
   });
 
+  it('lays a table out once, whatever is painted how often', () => {
+    const scene = sceneOf('if barstate.islast\n    t = table.new(position.top_right, 100, 100)\n    for c = 0 to 99\n        for r = 0 to 99\n            table.cell(t, c, r, "x", text_color = color.white, bgcolor = color.blue)\n    for c = 0 to 48\n        for r = 0 to 48\n            table.merge_cells(t, c * 2, r * 2, c * 2 + 1, r * 2 + 1)');
+    const { f, of } = frame();
+    paintTables(scene, true, f, []);
+    // Only what is on the canvas of 600 by 400 pixels, not ten thousand cells.
+    expect(of('fillText').length).toBeGreaterThan(100);
+    expect(of('fillText').length).toBeLessThan(2_000);
+    const started = performance.now();
+    for (let i = 0; i < 5; i++) paintTables(scene, true, frame().f, []);
+    expect(performance.now() - started).toBeLessThan(300);
+  });
+
+  it('gives a merged cell the room of those it covers', () => {
+    const scene = sceneOf('if barstate.islast\n    t = table.new(position.top_left, 2, 2)\n    table.cell(t, 0, 0, "Head", text_color = color.white, bgcolor = #111111)\n    table.cell(t, 1, 0, "Gone", text_color = color.white)\n    table.cell(t, 0, 1, "a", width = 10, height = 5, text_color = color.white)\n    table.cell(t, 1, 1, "b", width = 10, height = 5, text_color = color.white)\n    table.merge_cells(t, 0, 0, 1, 0)');
+    const { f, of } = frame();
+    paintTables(scene, true, f, []);
+    expect(of('fillText').map(([, text]) => text)).toEqual(['Head', 'a', 'b']);
+    // Two columns of a tenth of 600 pixels, from the margin on.
+    expect(of('fillRect')).toContainEqual(['fillRect', 8, 8, 120, expect.any(Number)]);
+  });
+
   it('colours the bars the script gives a colour', () => {
     const scene = sceneOf('barcolor(bar_index == 80 ? #123456 : na)');
     const { f, of } = frame();

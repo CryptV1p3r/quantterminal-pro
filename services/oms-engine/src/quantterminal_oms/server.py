@@ -1284,6 +1284,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         host=built.settings.host,
         port=built.settings.port,
         log_level=args.log_level.lower(),
+        # uvicorn's own handlers would print addresses past the redaction of the root logger.
+        log_config=None,
         access_log=False,
     )
     return 0

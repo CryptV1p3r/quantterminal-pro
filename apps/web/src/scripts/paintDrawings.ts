@@ -4,7 +4,7 @@ import type { ScriptBox, ScriptCell, ScriptDrawings, ScriptLabel, ScriptLine, Sc
 import { scriptColor } from '@quantterminal/quant-wasm';
 
 import type { Dash } from '../indicators/looks.ts';
-import { LABEL_TYPE, bubbleBox, clipLine, dashes, paintBubble, paintMark, polygon, seen, setText, snap, snapLine, writeText, type Box, type Frame, type Pointer, type Stretch } from './canvas.ts';
+import { LABEL_TYPE, bubbleBox, clipLine, dashes, paintBubble, paintMark, polygon, seen, setText, snap, snapLine, writeText, type Block, type Box, type Frame, type Pointer, type Stretch } from './canvas.ts';
 import { css, onPrice, type ScriptScene, type SizeName } from './scene.ts';
 
 /** A place that explains itself when the pointer rests on it. */
@@ -183,7 +183,7 @@ function paintBox(f: Frame, box: ScriptBox): void {
   const block = setText(box.text, { size, mono, format: box.text_formatting }, wrap ? Math.max(room, size) : Number.POSITIVE_INFINITY);
   const top = box.text_valign === 'top' ? y1 + pad : box.text_valign === 'bottom' ? y2 - pad - block.height : (y1 + y2 - block.height) / 2;
   ctx.fillStyle = css(ink);
-  writeText(ctx, block, left + pad, top, room, box.text_halign);
+  writeText(ctx, block, left + pad, top, room, box.text_halign, f.height);
 }
 
 const POINTERS: Record<string, Pointer> = {
@@ -226,7 +226,7 @@ function paintLabel(f: Frame, label: ScriptLabel): Box | null {
     }
     if (text !== '' && seen(ink)) {
       ctx.fillStyle = css(ink);
-      writeText(ctx, block, box.x + padX, box.y + padY, block.width, label.textalign);
+      writeText(ctx, block, box.x + padX, box.y + padY, block.width, label.textalign, f.height);
     }
     return box;
   }
@@ -235,7 +235,7 @@ function paintLabel(f: Frame, label: ScriptLabel): Box | null {
     const box = { x: x - block.width / 2, y: label.yloc === 'abovebar' ? y - block.height : label.yloc === 'belowbar' ? y : y - block.height / 2, width: block.width, height: block.height };
     if (seen(ink)) {
       ctx.fillStyle = css(ink);
-      writeText(ctx, block, box.x, box.y, block.width, label.textalign, outlined && seen(fill) ? css(fill) : null);
+      writeText(ctx, block, box.x, box.y, block.width, label.textalign, f.height, outlined && seen(fill) ? css(fill) : null);
     }
     return box;
   }
@@ -248,7 +248,7 @@ function paintLabel(f: Frame, label: ScriptLabel): Box | null {
   }
   if (text !== '' && seen(ink)) {
     ctx.fillStyle = css(ink);
-    writeText(ctx, block, x - block.width / 2, label.yloc === 'belowbar' ? middle + mark / 2 : middle - mark / 2 - block.height, block.width, label.textalign);
+    writeText(ctx, block, x - block.width / 2, label.yloc === 'belowbar' ? middle + mark / 2 : middle - mark / 2 - block.height, block.width, label.textalign, f.height);
   }
   return { x: x - mark / 2, y: middle - mark / 2, width: mark, height: mark };
 }
@@ -267,30 +267,61 @@ interface PlacedCell {
 
 /** Cells that are shown, with the room merged ones take. */
 function cellsOf(table: ScriptTable): PlacedCell[] {
-  const merges = new Map(table.merged.map(([column, row, toColumn, toRow]) => [`${column},${row}`, [toColumn - column + 1, toRow - row + 1] as const]));
-  const covered = (cell: ScriptCell) =>
-    table.merged.some(([c0, r0, c1, r1]) => cell.column >= c0 && cell.column <= c1 && cell.row >= r0 && cell.row <= r1 && !(cell.column === c0 && cell.row === r0));
+  const merges = new Map<number, readonly [number, number]>();
+  // How many merged areas a cell lies in without being their first: every area adds one at its corner and takes it away past its edges.
+  const wide = table.columns + 1;
+  const areas = new Int32Array(wide * (table.rows + 1));
+  const firsts = new Int32Array(areas.length);
+  const add = (column: number, row: number, by: number) => {
+    areas[row * wide + column] = (areas[row * wide + column] ?? 0) + by;
+  };
+  for (const [column, row, toColumn, toRow] of table.merged) {
+    if (toColumn < column || toRow < row) continue;
+    add(column, row, 1);
+    add(toColumn + 1, row, -1);
+    add(column, toRow + 1, -1);
+    add(toColumn + 1, toRow + 1, 1);
+    const at = row * wide + column;
+    firsts[at] = (firsts[at] ?? 0) + 1;
+    merges.set(at, [toColumn - column + 1, toRow - row + 1]);
+  }
+  for (let i = 0; i < areas.length; i += 1) {
+    const [left, above, both] = [i % wide === 0 ? 0 : (areas[i - 1] ?? 0), areas[i - wide] ?? 0, i % wide === 0 ? 0 : (areas[i - wide - 1] ?? 0)];
+    areas[i] = (areas[i] ?? 0) + left + above - both;
+  }
   return table.cells.flatMap((cell) => {
-    if (covered(cell)) return [];
-    const [across, down] = merges.get(`${cell.column},${cell.row}`) ?? [1, 1];
+    const at = cell.row * wide + cell.column;
+    if ((areas[at] ?? 0) > (firsts[at] ?? 0)) return [];
+    const [across, down] = merges.get(at) ?? [1, 1];
     return [{ cell, across, down }];
   });
 }
 
-/** Paints a table in its place; the cells that explain themselves go to `tips`. */
-function paintTable(f: Frame, table: ScriptTable, tips: Tip[]): void {
-  const { ctx, ratio } = f;
-  const cells = cellsOf(table);
-  if (cells.length === 0) return;
+/** A table with its texts set and its columns and rows measured, for a pane of one size. */
+interface TableLayout {
+  /** Size of the pane: cells may take a part of it. */
+  pane: readonly [number, number];
+  cells: readonly (PlacedCell & { block: Block })[];
+  /** Where the columns and rows start; the last number is where the last one ends. */
+  xs: readonly number[];
+  ys: readonly number[];
+}
+
+/** A run's tables do not change, and the chart paints them on every move of the pointer. */
+const layouts = new WeakMap<ScriptTable, TableLayout>();
+
+function layoutOf(f: Frame, table: ScriptTable): TableLayout {
+  const known = layouts.get(table);
+  if (known?.pane[0] === f.width && known.pane[1] === f.height) return known;
   const columns = new Array<number>(table.columns).fill(0);
   const rows = new Array<number>(table.rows).fill(0);
-  const typed = cells.map((placed) => {
+  const cells = cellsOf(table).map((placed) => {
     const { cell } = placed;
     const type = { size: typeSize(cell.text_size, BLOCK_TYPE), mono: cell.text_font_family === 'monospace', format: cell.text_formatting };
     return { ...placed, block: setText(cell.text ?? '', type) };
   });
   // A merged cell widens its last column only when the others do not give it room.
-  for (const { cell, across, down, block } of [...typed].sort((a, b) => a.across * a.down - b.across * b.down)) {
+  for (const { cell, across, down, block } of [...cells].sort((a, b) => a.across * a.down - b.across * b.down)) {
     const width = cell.width > 0 ? (cell.width / 100) * f.width : block.width + CELL_PAD_X * 2;
     const height = cell.height > 0 ? (cell.height / 100) * f.height : block.height + CELL_PAD_Y * 2;
     const [c, r] = [cell.column + across - 1, cell.row + down - 1];
@@ -298,8 +329,22 @@ function paintTable(f: Frame, table: ScriptTable, tips: Tip[]): void {
     columns[c] = Math.max(columns[c] ?? 0, (columns[c] ?? 0) + Math.ceil(width) - had(columns, cell.column, across));
     rows[r] = Math.max(rows[r] ?? 0, (rows[r] ?? 0) + Math.ceil(height) - had(rows, cell.row, down));
   }
-  const starts = (sizes: number[]) => sizes.reduce<number[]>((out, size) => [...out, (out.at(-1) ?? 0) + size], [0]);
-  const [xs, ys] = [starts(columns), starts(rows)];
+  const starts = (sizes: number[]): number[] => {
+    const out = [0];
+    let end = 0;
+    for (const size of sizes) out.push((end += size));
+    return out;
+  };
+  const layout: TableLayout = { pane: [f.width, f.height], cells, xs: starts(columns), ys: starts(rows) };
+  layouts.set(table, layout);
+  return layout;
+}
+
+/** Paints a table in its place; the cells that explain themselves go to `tips`. */
+function paintTable(f: Frame, table: ScriptTable, tips: Tip[]): void {
+  const { ctx, ratio } = f;
+  const { cells: all, xs, ys } = layoutOf(f, table);
+  if (all.length === 0) return;
   const [width, height] = [xs.at(-1) ?? 0, ys.at(-1) ?? 0];
   const frame = table.frame_width;
   const [row, column] = table.position.split('_');
@@ -311,6 +356,11 @@ function paintTable(f: Frame, table: ScriptTable, tips: Tip[]): void {
     ctx.fillStyle = css(back);
     ctx.fillRect(x, y, width, height);
   }
+  // A table may be far larger than the pane: only what is on it takes time.
+  const typed = all.filter(({ cell, across, down }) => {
+    const [left, top, right, bottom] = [xs[cell.column] ?? 0, ys[cell.row] ?? 0, xs[cell.column + across] ?? width, ys[cell.row + down] ?? height];
+    return x + right > 0 && x + left < f.width && y + bottom > 0 && y + top < f.height;
+  });
   for (const { cell, across, down, block } of typed) {
     const [left, top] = [x + (xs[cell.column] ?? 0), y + (ys[cell.row] ?? 0)];
     const [w, h] = [x + (xs[cell.column + across] ?? width) - left, y + (ys[cell.row + down] ?? height) - top];
@@ -323,7 +373,7 @@ function paintTable(f: Frame, table: ScriptTable, tips: Tip[]): void {
     if (cell.text !== null && cell.text !== '' && seen(ink)) {
       ctx.fillStyle = css(ink);
       const at = cell.text_valign === 'top' ? top + CELL_PAD_Y : cell.text_valign === 'bottom' ? top + h - CELL_PAD_Y - block.height : top + (h - block.height) / 2;
-      writeText(ctx, block, left + CELL_PAD_X, at, w - CELL_PAD_X * 2, cell.text_halign);
+      writeText(ctx, block, left + CELL_PAD_X, at, w - CELL_PAD_X * 2, cell.text_halign, f.height);
     }
     if (cell.tooltip !== null && cell.tooltip !== '') tips.push({ x: left, y: top, width: w, height: h, text: cell.tooltip });
   }
