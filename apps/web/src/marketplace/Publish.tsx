@@ -136,6 +136,9 @@ export function Publish({ ctx, defaults }: { ctx: MarketContext; defaults: Audit
         <Labeled label="Leader equity">
           <input type="number" data-testid="market-leader-equity" className={`${input} w-24`} value={leaderEquity} onChange={(e) => setLeaderEquity(e.target.value)} />
         </Labeled>
+        <span className="text-ink-muted">
+          Send an order with this module's hash within the bar in which the strategy opens a position: followers copy the first one, and your paper record counts it. The equity sizes the copies.
+        </span>
         <button type="button" className={button} data-testid="market-publish" disabled={busy || file === null || title.trim() === ''} onClick={() => void publish()}>
           Audit and list
         </button>

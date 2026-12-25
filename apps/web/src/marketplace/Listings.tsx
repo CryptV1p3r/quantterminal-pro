@@ -31,6 +31,7 @@ import {
   type TrackRecordPayload,
   type TrackRecordView,
 } from './api.ts';
+import { paperText, recordText } from './recordText.ts';
 import { fmt, Labeled, pct, pricingText, when, type MarketContext } from './shared.tsx';
 
 export type BadgeState = { status: 'pending' } | { status: 'verified'; payload: BadgePayload } | { status: 'invalid'; problem: string };
@@ -194,8 +195,7 @@ function Detail({ ctx, listing, badge, entitled }: { ctx: MarketContext; listing
           ))}
           {paper !== null && (
             <span data-testid="market-paper" data-trades={paper.trades}>
-              Paper record: {paper.trades} trades over {fmt(paper.days, 1)} days, net {fmt(paper.net_pnl)}
-              {paper.track_record !== null && ` · Sharpe ${fmt(paper.track_record.sharpe)} · max DD ${pct(paper.track_record.max_drawdown)}`}
+              Paper record: {paperText(paper)}
             </span>
           )}
           {(mine || me.admin) && (
@@ -230,7 +230,7 @@ function Detail({ ctx, listing, badge, entitled }: { ctx: MarketContext; listing
         {linked.length === 0 && <span className="text-ink-muted">None linked.</span>}
         {linked.map(({ view, ok }) => (
           <span key={view.record_id} data-testid="listing-record" data-verified={ok}>
-            {view.provider} {view.account.slice(0, 10)} · return {pct(view.record.metrics.total_return)} · Sharpe {fmt(view.record.metrics.sharpe)} · max DD {pct(view.record.metrics.max_drawdown)}{' '}
+            {view.provider} {view.account.slice(0, 10)} · {recordText(view.record)}{' '}
             <span className={ok ? 'text-up' : 'text-down'}>{ok ? '✓ verified' : '✗ signature invalid'}</span>
           </span>
         ))}

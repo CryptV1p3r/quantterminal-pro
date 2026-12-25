@@ -151,9 +151,15 @@ export interface StageEntry {
   evidence: Record<string, unknown>;
 }
 
+/** What a strategy signalled on paper; other orders with its hash are only counted (`left_out`). */
 export interface PaperRecord {
   trades: number;
+  open: number;
+  left_out: number;
   net_pnl: number;
+  /** Of the trades one after the other, each by its return on the amount traded. */
+  total_return: number;
+  max_drawdown: number;
   days: number;
   track_record: TrackRecord | null;
 }
@@ -207,12 +213,17 @@ export interface TrackRecordPayload {
   source: string;
   window: string;
   currency: string;
+  /** Whether the source tells profit from deposits. Without that there is no P&L and no performance. */
   flows_adjusted: boolean;
+  /** Points and period; a record of an older OMS has them in its metrics only. */
+  points?: number;
+  first_ts?: number;
+  last_ts?: number;
   first_equity: number;
   last_equity: number;
-  net_pnl: number;
+  net_pnl: number | null;
   series_sha256: string;
-  metrics: TrackRecord;
+  metrics: TrackRecord | null;
   verified_at: number;
 }
 

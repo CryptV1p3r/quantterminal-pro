@@ -17,7 +17,8 @@ import { verifyEnvelope } from '../oms/attest.ts';
 import { button, input } from '../ui/panelStyles.ts';
 import { hyperliquidChallenge, trackRecords, verifyBinance, verifyHyperliquid, verifyIbkr, type Challenge, type TrackRecordPayload, type TrackRecordView } from './api.ts';
 import { challengeProblem } from './challenge.ts';
-import { fmt, Labeled, pct, when, type MarketContext } from './shared.tsx';
+import { recordPeriod, recordText } from './recordText.ts';
+import { Labeled, type MarketContext } from './shared.tsx';
 
 interface Eip1193 {
   request(args: { method: string; params?: unknown[] }): Promise<unknown>;
@@ -188,25 +189,20 @@ export function TrackRecords({ ctx }: { ctx: MarketContext }) {
       <div data-testid="track-records" className="flex flex-col gap-1.5 overflow-auto">
         <span className="text-ink-muted">Only you and the server's administrator see your records. Linking one to a listing shows its account and balances to everyone who can open the listing.</span>
         {records.length === 0 && <span className="text-ink-muted">No verified track records yet.</span>}
-        {records.map(({ view, ok }) => {
-          const m = view.record.metrics;
-          return (
-            <div key={view.record_id} data-testid="track-record" data-record={view.record_id} data-verified={ok} className="rounded-md bg-panel-raised p-1.5">
-              <div className="flex flex-wrap gap-2">
-                <span className="font-semibold">{view.user_name}</span>
-                <span>
-                  {view.provider} {view.account}
-                </span>
-                <span className={ok ? 'text-up' : 'text-down'}>{ok ? '✓ signature verified' : '✗ signature invalid'}</span>
-              </div>
-              <div className="text-ink-muted">
-                {when(m.start_ts)} → {when(m.end_ts)} ({m.points} points, {view.record.window}) · return {pct(m.total_return)} · CAGR {pct(m.cagr)} · Sharpe {fmt(m.sharpe)} · Sortino{' '}
-                {fmt(m.sortino)} · max DD {pct(m.max_drawdown)} · net {fmt(view.record.net_pnl)} {view.record.currency}
-                {view.record.flows_adjusted ? ' (deposits and withdrawals excluded)' : ''}
-              </div>
+        {records.map(({ view, ok }) => (
+          <div key={view.record_id} data-testid="track-record" data-record={view.record_id} data-verified={ok} className="rounded-md bg-panel-raised p-1.5">
+            <div className="flex flex-wrap gap-2">
+              <span className="font-semibold">{view.user_name}</span>
+              <span>
+                {view.provider} {view.account}
+              </span>
+              <span className={ok ? 'text-up' : 'text-down'}>{ok ? '✓ signature verified' : '✗ signature invalid'}</span>
             </div>
-          );
-        })}
+            <div className="text-ink-muted">
+              {recordPeriod(view.record)} · {recordText(view.record, true)}
+            </div>
+          </div>
+        ))}
       </div>
     </div>
   );
