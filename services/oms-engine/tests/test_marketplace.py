@@ -20,7 +20,15 @@ import httpx
 import pyarrow as pa
 import pytest
 from test_api import BOOK, TOKEN
-from test_graduation import SPEC, Clock, LiveStandIn, columns, robust_spec, swing_bars
+from test_graduation import (
+    SPEC,
+    Clock,
+    LiveStandIn,
+    columns,
+    robust_spec,
+    swing_bars,
+    write_lake,
+)
 
 from quantterminal import quant, sandbox
 from quantterminal_oms.api import create_app
@@ -149,7 +157,9 @@ class Market:
 async def mk(tmp_path: Path) -> AsyncIterator[Market]:
     clock = Clock()
     db = tmp_path / "oms.sqlite"
-    lock = GraduationLock(db, GraduationSettings(validation={"max_trials": 12}))
+    lake = tmp_path / "lake.duckdb"
+    write_lake(lake, {symbol: bars_for(symbol, "", "", 0, 0) for symbol in ("SYN-USD", "NOISE")})
+    lock = GraduationLock(db, GraduationSettings(validation={"max_trials": 12}, lake=lake))
     venues = {
         "paper": PaperVenue({"BTC-USDT": SPEC}, config=PaperConfig(latency_ms=0), clock=clock),
         "live": LiveStandIn(
@@ -161,6 +171,7 @@ async def mk(tmp_path: Path) -> AsyncIterator[Market]:
     )
     await engine.start()
     identity = Identity(db)
+    lock.owner_of = identity.owner_of
     market = Marketplace(
         db,
         engine,
@@ -373,8 +384,7 @@ async def test_users_see_only_the_validations_of_their_own_strategies(mk: Market
     async def hashes(who: dict[str, str]) -> list[str]:
         return [r["strategy_hash"] for r in (await mk.http.get(route, headers=who)).json()]
 
-    body = {"spec": spec, "bars": columns(swing_bars())}
-    made = await mk.http.post(route, json=body, headers=carol)
+    made = await mk.http.post(route, json={"spec": spec, "lake": AUDIT}, headers=carol)
     assert made.status_code == 201, made.text
     assert made.json()["spec"] is not None
     assert await hashes(carol) == [h]
@@ -390,9 +400,20 @@ async def test_users_see_only_the_validations_of_their_own_strategies(mk: Market
     assert await hashes(ADMIN) == [h]
     assert (await mk.http.get(f"{route}/{h}", headers=ADMIN)).json()["spec"] == own["spec"]
 
-    # Of someone else's run of the same strategy, a user sees the outcome that decides the lock.
-    noise = {"spec": spec, "bars": columns(swing_bars(seed=3, edge=False)), "symbol": "NOISE"}
+    # Another user's run of the same strategy is theirs: Carol neither sees it nor is stopped.
+    noise = {"spec": spec, "lake": {**AUDIT, "symbol": "NOISE"}}
     assert (await mk.http.post(route, json=noise, headers=dave)).json()["status"] == "FAILED"
+    assert (await mk.http.get(f"{route}/{h}", headers=dave)).json()["status"] == "FAILED"
+    assert (await mk.http.get(f"{route}/{h}", headers=carol)).json() == own
+    assert len((await mk.http.get(history, headers=carol)).json()) == 1
+    assert len((await mk.http.get(history, headers=ADMIN)).json()) == 2
+    for account, who, status in (("lead", carol, 201), ("dave-acct", dave, 403)):
+        order = bracket(f"own-{account}", "live", h, account_id=account)
+        r = await mk.http.post("/v1/brackets", json=order, headers=who)
+        assert r.status_code == status, r.text
+
+    # Of the administrator's run, which counts for everyone, a user sees the outcome.
+    assert (await mk.http.post(route, json=noise, headers=ADMIN)).json()["status"] == "FAILED"
     latest = (await mk.http.get(f"{route}/{h}", headers=carol)).json()
     assert latest["status"] == "FAILED"
     assert latest["failed"]
@@ -401,6 +422,8 @@ async def test_users_see_only_the_validations_of_their_own_strategies(mk: Market
     listed = (await mk.http.get(history, headers=carol)).json()
     assert [r["status"] for r in listed] == ["FAILED", "PASSED"]
     assert [r["data"] is None for r in listed] == [True, False]
+    late = bracket("own-late", "live", h, account_id="lead")
+    assert (await mk.http.post("/v1/brackets", json=late, headers=carol)).status_code == 403
 
     # A module's validation belongs to its creator, also when the administrator started it.
     record = await mk.lock.graduate_module(
@@ -414,6 +437,43 @@ async def test_users_see_only_the_validations_of_their_own_strategies(mk: Market
     )
     assert await hashes(dave) == [record.strategy_hash, h]
     assert await hashes(carol) == [h]
+
+
+async def test_only_the_administrator_validates_on_bars_of_their_own(mk: Market) -> None:
+    """Bars in a request can be made up, so a user's strategy runs on the server's."""
+    carol = await mk.user("carol", ["lead"])
+    route = "/v1/strategies/graduations"
+    body = {"spec": robust_spec(), "bars": columns(swing_bars())}
+    refused = await mk.http.post(route, json=body, headers=carol)
+    assert refused.status_code == 403
+    assert "`lake`" in refused.json()["detail"]
+    assert (await mk.http.get(route, headers=carol)).json() == []
+    assert (await mk.http.post(route, json=body, headers=ADMIN)).status_code == 201
+
+
+async def test_a_suspension_by_the_administrator_is_theirs_to_lift(mk: Market) -> None:
+    carol = await mk.user("carol", ["lead", "lead-2"])
+    lid, h = await mk.listed(carol)
+    graduated = await mk.lock.graduate_module(
+        EMA, swing_bars(), symbol=None, venue=None, timeframe=None, now=5, submitted_by="u"
+    )
+    assert graduated.status == "PASSED", graduated.failed
+    listings = "/v1/marketplace/listings"
+    suspend = f"{listings}/{lid}/suspend"
+    assert (await mk.http.post(suspend, json={"note": "review"}, headers=ADMIN)).status_code == 200
+    again = await mk.http.post(
+        listings, json=strategy_listing(leader_account="lead-2"), headers=carol
+    )
+    assert again.status_code == 201, again.text
+    promote = f"{listings}/{again.json()['listing_id']}/promote"
+    refused = await mk.http.post(promote, headers=carol)
+    assert refused.status_code == 422
+    assert "the administrator" in refused.json()["detail"]
+    # The administrator may; only the paper record is still missing.
+    early = await mk.http.post(promote, headers=ADMIN)
+    assert "0 paper trades" in early.json()["detail"]
+    live = await mk.http.post("/v1/brackets", json=bracket("s1", "live", h), headers=carol)
+    assert "was revoked" in live.json()["detail"]
 
 
 async def test_runs_are_metered_and_charges_can_be_disputed(mk: Market) -> None:
@@ -666,7 +726,7 @@ async def test_paper_to_live_and_copy_trading(mk: Market) -> None:
     dear = await mk.http.post(f"/v1/marketplace/listings/{lid}/promote", headers=carol)
     assert dear.status_code == 422
     assert "fuel" in dear.json()["detail"]
-    assert mk.lock.latest(h) is None
+    assert mk.lock.deciding(h, None) is None
     mk.market.settings = replace(settings, max_audit_bars=1_400)
     live = await mk.http.post(f"/v1/marketplace/listings/{lid}/promote", headers=carol)
     assert live.status_code == 200, live.text
@@ -674,7 +734,7 @@ async def test_paper_to_live_and_copy_trading(mk: Market) -> None:
     stages = (await mk.http.get(f"/v1/marketplace/listings/{lid}/stages", headers=erin)).json()
     assert [s["stage"] for s in stages] == ["paper", "validated", "live"]
     assert stages[-1]["evidence"]["paper_trades"] == 2
-    record = mk.lock.latest(h)
+    record = mk.lock.deciding(h, None)
     assert record is not None
     assert record.status == "PASSED"
     assert record.submitted_by == mk.ids["carol"]
@@ -1034,7 +1094,7 @@ async def test_audits_and_runs_wait_apart_from_the_orders(mk: Market) -> None:
         for path, content in ((run, AUDIT), (listings, strategy_listing())):
             r = await asyncio.wait_for(mk.http.post(path, json=content, headers=carol), 5)
             assert r.status_code == 429, r.text
-        graduation = {"spec": robust_spec(), "bars": columns(swing_bars())}
+        graduation = {"spec": robust_spec(), "lake": AUDIT}
         route = "/v1/strategies/graduations"
         r = await asyncio.wait_for(mk.http.post(route, json=graduation, headers=carol), 5)
         assert r.status_code == 429, r.text

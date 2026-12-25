@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -11,12 +12,15 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import httpx2
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from mcp import Client
+from mcp.client.streamable_http import streamable_http_client
 
 from quantterminal import certificates, quant
-from quantterminal.mcp_server import build_server
+from quantterminal.mcp_http import token_from
+from quantterminal.mcp_server import build_server, main
 
 pytestmark = pytest.mark.anyio
 
@@ -204,8 +208,12 @@ def _free_port() -> int:
 
 
 async def test_serves_streamable_http_on_loopback(candle_lake_file: Path, tmp_path: Path) -> None:
-    """``--http PORT``: the same tools over streamable HTTP, bound to 127.0.0.1 only."""
+    """``--http PORT``: the same tools over streamable HTTP, bound to 127.0.0.1 only and for
+    callers with the token only."""
     port = _free_port()
+    token_file = tmp_path / "mcp.token"
+    token_file.write_text("test-mcp-token\n")
+    token_file.chmod(0o600)
     process = subprocess.Popen(
         [
             sys.executable,
@@ -220,7 +228,9 @@ async def test_serves_streamable_http_on_loopback(candle_lake_file: Path, tmp_pa
         ],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
+        env={**os.environ, "QT_MCP_TOKEN_FILE": str(token_file)},
     )
+    bearer = {"Authorization": "Bearer test-mcp-token"}
     try:
         deadline = time.monotonic() + 60
         while True:
@@ -232,7 +242,12 @@ async def test_serves_streamable_http_on_loopback(candle_lake_file: Path, tmp_pa
                     stderr = process.stderr.read().decode() if process.stderr else ""
                     raise AssertionError(f"the HTTP server did not start: {stderr}") from None
                 time.sleep(0.2)
-        async with Client(f"http://127.0.0.1:{port}/mcp") as client:
+        async with (
+            httpx2.AsyncClient(headers=bearer) as signed,
+            Client(
+                streamable_http_client(f"http://127.0.0.1:{port}/mcp", http_client=signed)
+            ) as client,
+        ):
             tools = {t.name for t in (await client.list_tools()).tools}
             assert set(STEPS) <= tools
             instruments = await call(client, "lake_instruments")
@@ -249,9 +264,16 @@ async def test_serves_streamable_http_on_loopback(candle_lake_file: Path, tmp_pa
                 "clientInfo": {"name": "page", "version": "1"},
             },
         }
-        headers = {"Accept": "application/json, text/event-stream"}
+        accept = {"Accept": "application/json, text/event-stream"}
+        headers = {**accept, **bearer}
         async with httpx.AsyncClient(timeout=10) as http:
             url = f"http://127.0.0.1:{port}/mcp"
+            # Every program of the computer reaches the port; only those with the token get in.
+            for sent in ({}, {"Authorization": "Bearer test-other"}, {"Authorization": "Bearer"}):
+                refused = await http.post(url, json=initialize, headers={**accept, **sent})
+                assert refused.status_code == 401
+                assert refused.headers["www-authenticate"] == "Bearer"
+            assert (await http.post(url, json=initialize, headers=headers)).status_code == 200
             evil_origin = await http.post(
                 url, json=initialize, headers={**headers, "Origin": "http://evil.example"}
             )
@@ -271,3 +293,32 @@ async def test_serves_streamable_http_on_loopback(candle_lake_file: Path, tmp_pa
     finally:
         process.terminate()
         process.wait(timeout=30)
+
+
+def test_http_needs_a_token(
+    candle_lake_file: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("QT_MCP_TOKEN", raising=False)
+    monkeypatch.delenv("QT_MCP_TOKEN_FILE", raising=False)
+    with pytest.raises(SystemExit) as exit_info:
+        main(["--lake", str(candle_lake_file), "--http", "8799"])
+    assert exit_info.value.code == 2
+    assert "QT_MCP_TOKEN_FILE" in capsys.readouterr().err
+
+
+def test_a_token_comes_from_the_environment_or_a_private_file(tmp_path: Path) -> None:
+    assert token_from({}, "QT_MCP_TOKEN") is None
+    assert token_from({"QT_MCP_TOKEN": " test \n"}, "QT_MCP_TOKEN") == "test"
+    file = tmp_path / "mcp.token"
+    file.write_text("test-from-file\n")
+    file.chmod(0o600)
+    named = {"QT_MCP_TOKEN_FILE": str(file)}
+    assert token_from(named, "QT_MCP_TOKEN") == "test-from-file"
+    with pytest.raises(ValueError, match="not both"):
+        token_from({**named, "QT_MCP_TOKEN": "test"}, "QT_MCP_TOKEN")
+    file.write_text("\n")
+    with pytest.raises(ValueError, match="is empty"):
+        token_from(named, "QT_MCP_TOKEN")
+    file.chmod(0o644)
+    with pytest.raises(ValueError, match="chmod 600"):
+        token_from(named, "QT_MCP_TOKEN")

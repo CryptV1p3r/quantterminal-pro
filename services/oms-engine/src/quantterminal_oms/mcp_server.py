@@ -19,15 +19,15 @@ from __future__ import annotations
 import argparse
 import functools
 import os
-import stat
 from collections.abc import Awaitable, Callable
-from pathlib import Path
 from typing import Any, Final, Literal, ParamSpec, TypeVar
 
 import httpx
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
+
+from quantterminal.mcp_http import http_token, serve, token_from
 
 __all__ = ["build_server", "main", "read_token"]
 
@@ -57,23 +57,7 @@ that are not simulated are refused unless this server was started with --allow-l
 def read_token(environ: dict[str, str] | None = None) -> str | None:
     """The OMS bearer token from ``QT_OMS_TOKEN`` or the file named by ``QT_OMS_TOKEN_FILE``
     (refused when its group or others can read it)."""
-    env = dict(os.environ if environ is None else environ)
-    value = env.get("QT_OMS_TOKEN")
-    file_name = env.get("QT_OMS_TOKEN_FILE")
-    if value and file_name:
-        raise ValueError("set QT_OMS_TOKEN or QT_OMS_TOKEN_FILE, not both")
-    if value:
-        return value.strip()
-    if not file_name:
-        return None
-    path = Path(file_name).expanduser()
-    mode = stat.S_IMODE(path.stat().st_mode)
-    if mode & 0o077:
-        raise ValueError(f"{path} is readable by others (mode {mode:o}): run `chmod 600 {path}`")
-    token = path.read_text().strip()
-    if not token:
-        raise ValueError(f"{path} is empty")
-    return token
+    return token_from(os.environ if environ is None else environ, "QT_OMS_TOKEN")
 
 
 def _detail(response: httpx.Response) -> str:
@@ -360,7 +344,8 @@ def build_server(
 def main(argv: list[str] | None = None) -> int:
     """``quantterminal-oms-mcp``: serve the OMS tools over stdio, or over streamable HTTP on a
     loopback port with ``--http PORT`` (paper venues only there: ``--allow-live`` needs stdio,
-    where only the MCP client that started the server can call it)."""
+    where only the MCP client that started the server can call it). On a port, callers need the
+    token in ``QT_MCP_TOKEN`` or ``QT_MCP_TOKEN_FILE``, which is not the one of the OMS."""
     parser = argparse.ArgumentParser(
         prog="quantterminal-oms-mcp", description="QuantTerminal Pro OMS tools for MCP clients"
     )
@@ -374,20 +359,24 @@ def main(argv: list[str] | None = None) -> int:
         "--http",
         type=int,
         metavar="PORT",
-        help="serve streamable HTTP on 127.0.0.1:PORT/mcp instead of stdio",
+        help="serve streamable HTTP on 127.0.0.1:PORT/mcp instead of stdio, for callers with"
+        " the bearer token of QT_MCP_TOKEN or QT_MCP_TOKEN_FILE",
     )
     args = parser.parse_args(argv)
     if args.http is not None and args.allow_live:
         parser.error("--allow-live is only available over stdio")
     try:
         token = read_token()
+        callers = None if args.http is None else http_token()
+        if callers is not None and callers == token:
+            raise ValueError("the token for --http must not be the OMS token: make one of its own")
     except (OSError, ValueError) as error:
         parser.error(str(error))
     server = build_server(args.url, token, allow_live=args.allow_live)
-    if args.http is None:
+    if callers is None:
         server.run("stdio")
     else:
-        server.run("streamable-http", host="127.0.0.1", port=args.http)
+        serve(server, args.http, callers)
     return 0
 
 

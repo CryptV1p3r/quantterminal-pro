@@ -43,6 +43,8 @@ paths:
 * MCP 2.3 streamable HTTP protects loopback servers from DNS rebinding by default: a foreign
   `Origin` gets 403 and a foreign `Host` 421 (pytest checks both). The OMS MCP server refuses
   `--allow-live` over HTTP (stdio only).
+* DNS rebinding protection keeps web pages out, not other programs and users of the computer: over HTTP both servers want a bearer
+  token of their own (`mcp_http.py`), and the OMS one refuses to use the OMS token for it, which clients would then hold.
 * Certificates sign the payload text the Rust core writes, verbatim (the certificate carries it
   as a string), so no JSON re-serialization can break a signature. WASM and native write
   byte-identical payloads; `verify --reproduce` re-runs the six checks and compares

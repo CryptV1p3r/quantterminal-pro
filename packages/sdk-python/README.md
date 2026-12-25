@@ -157,6 +157,8 @@ COVID, +100 bp, −60 % crypto winter); `lake_series` and `holdings_from_positio
 inputs from the lake and from OMS positions.
 
 `quantterminal-mcp --lake lake.duckdb --runs runs` serves all of this to Claude Code as MCP
-tools (registered in the repository's `.mcp.json`).
+tools (registered in the repository's `.mcp.json`). With `--http PORT` it listens on 127.0.0.1 and
+answers only requests with a bearer token of its own, from `QT_MCP_TOKEN` or a mode-600 file named
+by `QT_MCP_TOKEN_FILE`; it does not start without one.
 
 Run the tests from the repository root with `uv run pytest packages/sdk-python`.

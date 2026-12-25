@@ -221,3 +221,23 @@ def test_http_transport_never_allows_live_venues(capsys: pytest.CaptureFixture[s
         main(["--http", "8799", "--allow-live"])
     assert exit_info.value.code == 2
     assert "--allow-live is only available over stdio" in capsys.readouterr().err
+
+
+def test_http_needs_a_token_of_its_own(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from quantterminal_oms.mcp_server import main
+
+    for name in ("QT_MCP_TOKEN", "QT_MCP_TOKEN_FILE", "QT_OMS_TOKEN_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("QT_OMS_TOKEN", "test-oms-token")
+    with pytest.raises(SystemExit) as exit_info:
+        main(["--http", "8799"])
+    assert exit_info.value.code == 2
+    assert "QT_MCP_TOKEN_FILE" in capsys.readouterr().err
+    # The OMS token opens the OMS itself, so MCP clients do not get to hold it.
+    monkeypatch.setenv("QT_MCP_TOKEN", "test-oms-token")
+    with pytest.raises(SystemExit) as exit_info:
+        main(["--http", "8799"])
+    assert exit_info.value.code == 2
+    assert "the OMS token" in capsys.readouterr().err

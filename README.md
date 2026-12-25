@@ -38,12 +38,12 @@ One command starts everything on `127.0.0.1` and stops it all on Ctrl-C:
 | OMS MCP server | http://127.0.0.1:8712/mcp | Brackets, positions, previews, smart alerts (paper venues only) |
 
 The first run creates `~/.quantterminal` (mode 700; set `QT_HOME` to move it) with a paper-only
-`oms.toml`, the administrator token in `oms.token` (mode 600), the OMS databases, an empty
-server lake and the logs. Paper orders fill at the live prices of Binance spot (`BTCUSDT`, `BTC-USDT`)
-and Hyperliquid (`BTC-PERP`), and positions are still there after a restart; `live = false` under
-`[venues.paper]` turns the prices off. Paste the token into a panel's token field to sign in: it stays in
-page memory, never in storage or a URL. Create more users (for multiplayer rooms and the social
-feed) as the administrator:
+`oms.toml`, the administrator token in `oms.token` and the token of the MCP servers in `mcp.token`
+(both mode 600), the OMS databases, an empty server lake and the logs. Paper orders fill at the live
+prices of Binance spot (`BTCUSDT`, `BTC-USDT`) and Hyperliquid (`BTC-PERP`), and positions are still
+there after a restart; `live = false` under `[venues.paper]` turns the prices off. Paste the token
+into a panel's token field to sign in: it stays in page memory, never in storage or a URL. Create
+more users (for multiplayer rooms and the social feed) as the administrator:
 
 ```bash
 curl -K <(printf 'header = "Authorization: Bearer %s"\n' "$(cat ~/.quantterminal/oms.token)") \
@@ -51,9 +51,17 @@ curl -K <(printf 'header = "Authorization: Bearer %s"\n' "$(cat ~/.quantterminal
   http://127.0.0.1:8710/v1/users          # answers with alice's own token, once
 ```
 
+The MCP servers answer only callers with the token in `mcp.token`. Claude Code reads it through the
+`mcp-headers` script beside it:
+
+```bash
+claude mcp add-json quantterminal "{\"type\":\"http\",\"url\":\"http://127.0.0.1:8711/mcp\",\"headersHelper\":\"$HOME/.quantterminal/mcp-headers\"}"
+```
+
 Options: `--dev` (Vite dev server on :5173 with hot reload, no service worker), `--no-mcp`,
 `--self-test` (start, check every endpoint, stop). Ports: `QT_OMS_PORT`, `QT_WEB_PORT`,
-`QT_MCP_PORT`, `QT_OMS_MCP_PORT`. Add live venues by editing `oms.toml`
+`QT_MCP_PORT`, `QT_OMS_MCP_PORT`. A port that another program already holds stops the launcher.
+Add live venues by editing `oms.toml`
 ([`services/oms-engine/oms.example.toml`](services/oms-engine/oms.example.toml)); keys come
 from environment variables or mode-600 files only. The dYdX daemon starts too when
 `QT_DAEMON_TOKEN_FILE` is set.

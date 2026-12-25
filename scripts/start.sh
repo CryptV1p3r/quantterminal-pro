@@ -9,11 +9,15 @@
 #
 # State lives in $QT_HOME (default ~/.quantterminal, mode 700): oms.toml (generated on first
 # run, paper venue only; edit it to add venues), oms.token (the administrator's bearer token,
-# mode 600), the OMS databases, lake.duckdb (the server-side lake), runs/ and logs/. Nothing is
-# written into the repository. Secrets are never put on a command line or in a log.
+# mode 600), mcp.token (the token MCP clients send, mode 600) with mcp-headers (prints it as the
+# header Claude Code's `headersHelper` wants), the OMS databases, lake.duckdb (the server-side
+# lake), runs/ and logs/. Nothing is written into the repository. Secrets are never put on a
+# command line or in a log.
 #
 # Ports: QT_OMS_PORT (8710), QT_WEB_PORT (4173, or 5173 with --dev), QT_MCP_PORT (8711, research
-# tools), QT_OMS_MCP_PORT (8712, OMS tools). Everything binds to 127.0.0.1. Ctrl-C stops it all.
+# tools), QT_OMS_MCP_PORT (8712, OMS tools). Everything binds to 127.0.0.1. A port that another
+# program holds stops the launcher: that program would get what is meant for ours. Ctrl-C stops
+# it all.
 #
 # The dYdX execution daemon starts too, before the OMS, when its RPC token is configured
 # (QT_DAEMON_TOKEN_FILE or QT_DAEMON_TOKEN, plus the other QT_DYDX_* / QT_DAEMON_* variables in
@@ -32,7 +36,7 @@ for arg in "$@"; do
     --no-mcp) MCP=0 ;;
     --self-test) SELF_TEST=1 ;;
     -h | --help)
-      sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -60,20 +64,51 @@ for tool in uv pnpm curl python3 setsid; do
   command -v "$tool" > /dev/null || fail "$tool is required (see README.md, Quickstart)"
 done
 
+answers() { (exec 3<> "/dev/tcp/127.0.0.1/$1") 2> /dev/null; }
+# free_port VARIABLE PORT: stops the launcher when something already answers there.
+free_port() {
+  ! answers "$2" || fail "port $2 is already in use: stop the program that holds it (an older start.sh?) or choose another port with $1"
+}
+free_port QT_OMS_PORT "$OMS_PORT"
+free_port QT_WEB_PORT "$WEB_PORT"
+if [[ $MCP == 1 ]]; then
+  free_port QT_MCP_PORT "$MCP_PORT"
+  free_port QT_OMS_MCP_PORT "$OMS_MCP_PORT"
+fi
+DAEMON_PORT="${QT_DAEMON_PORT:-8765}"
+DAEMON=0
+if [[ -n "${QT_DAEMON_TOKEN_FILE:-}${QT_DAEMON_TOKEN:-}" ]]; then
+  DAEMON=1
+  free_port QT_DAEMON_PORT "$DAEMON_PORT"
+fi
+
 # -- state directory, token and configuration ----------------------------------------------------
 
 umask 077
 mkdir -p "$QT_HOME/logs" "$QT_HOME/runs"
 chmod 700 "$QT_HOME"
 TOKEN_FILE="$QT_HOME/oms.token"
+MCP_TOKEN_FILE="$QT_HOME/mcp.token"
+MCP_HEADERS="$QT_HOME/mcp-headers"
 CONFIG="$QT_HOME/oms.toml"
 LAKE="$QT_HOME/lake.duckdb"
 
+new_token() { python3 -c 'import secrets; print(secrets.token_urlsafe(32))' > "$1"; }
 if [[ ! -s "$TOKEN_FILE" ]]; then
-  python3 -c 'import secrets; print(secrets.token_urlsafe(32))' > "$TOKEN_FILE"
+  new_token "$TOKEN_FILE"
   say "Created the administrator token in $TOKEN_FILE (mode 600)"
 fi
-chmod 600 "$TOKEN_FILE"
+if [[ ! -s "$MCP_TOKEN_FILE" ]]; then
+  new_token "$MCP_TOKEN_FILE"
+  say "Created the token for MCP clients in $MCP_TOKEN_FILE (mode 600)"
+fi
+chmod 600 "$TOKEN_FILE" "$MCP_TOKEN_FILE"
+cat > "$MCP_HEADERS" << 'EOF'
+#!/bin/sh
+# Written by scripts/start.sh: the header for its MCP servers, for Claude Code's `headersHelper`.
+printf '{"Authorization": "Bearer %s"}\n' "$(cat "$(dirname "$0")/mcp.token")"
+EOF
+chmod 700 "$MCP_HEADERS"
 
 if [[ ! -f "$CONFIG" ]]; then
   cat > "$CONFIG" << EOF
@@ -174,47 +209,54 @@ launch() {
 # curl reads the bearer header from a file descriptor, so the token never reaches argv or a log.
 auth() { printf 'header = "Authorization: Bearer %s"\n' "$(cat "$TOKEN_FILE")"; }
 
-# wait_for NAME URL SECONDS [auth]: poll URL until it answers 2xx. With `auth` every attempt
-# sends the bearer token (the OMS answers nothing, /health included, without it).
+# wait_for NAME PATTERN SECONDS: waits until a launched service has written the line that says it
+# listens (PATTERN) to its log. An answer on the port would not do: it could come from another
+# program that took the port first, while ours fails to get it.
 wait_for() {
-  local name="$1" url="$2" seconds="$3" with_auth="${4:-}"
+  local name="$1" pattern="$2" seconds="$3" log="$QT_HOME/logs/$1.log" pid="" i
+  for i in "${!NAMES[@]}"; do
+    [[ ${NAMES[$i]} != "$name" ]] || pid="${PIDS[$i]}"
+  done
   for ((i = 0; i < seconds * 4; i++)); do
-    if [[ $with_auth == auth ]]; then
-      curl -fsS -o /dev/null --max-time 2 -K <(auth) "$url" 2> /dev/null && return 0
-    else
-      curl -fsS -o /dev/null --max-time 2 "$url" 2> /dev/null && return 0
+    if ! kill -0 "$pid" 2> /dev/null; then
+      show_log "$log"
+      fail "$name stopped before it was ready"
     fi
+    ! grep -qE -- "$pattern" "$log" || return 0
     sleep 0.25
   done
-  echo "--- $QT_HOME/logs/$name.log (last 30 lines)" >&2
-  tail -n 30 "$QT_HOME/logs/$name.log" >&2 || true
-  fail "$name did not come up at $url"
+  show_log "$log"
+  fail "$name was not ready after $seconds s"
+}
+show_log() {
+  echo "--- $1 (last 30 lines)" >&2
+  tail -n 30 "$1" >&2 || true
 }
 
-if [[ -n "${QT_DAEMON_TOKEN_FILE:-}${QT_DAEMON_TOKEN:-}" ]]; then
-  say "dYdX execution daemon (permissioned trading keys) on 127.0.0.1:${QT_DAEMON_PORT:-8765}"
+if [[ $DAEMON == 1 ]]; then
+  say "dYdX execution daemon (permissioned trading keys) on 127.0.0.1:$DAEMON_PORT"
   launch dydx-daemon node services/oms-engine/daemon/src/main.ts serve
-  for ((i = 0; i < 120; i++)); do
-    (exec 3<> "/dev/tcp/127.0.0.1/${QT_DAEMON_PORT:-8765}") 2> /dev/null && break
-    sleep 0.25
-  done
+  wait_for dydx-daemon "daemon listening on ws://[^ ]*:$DAEMON_PORT\$" 60
 fi
 
 say "OMS on $OMS_URL"
 # --paper-live: paper orders fill at live Binance and Hyperliquid prices ("live = false" in
 # the venue's table turns that off). Nothing connects until there is an order or a position.
 launch oms uv run --quiet quantterminal-oms --config "$CONFIG" --paper-live
-wait_for oms "$OMS_URL/health" 90 auth
+# The address is the one of the configuration, which may name another host.
+wait_for oms "Uvicorn running on http://[^ ]*:$OMS_PORT " 90
 
 if [[ $MCP == 1 ]]; then
   say "MCP servers: research tools on :$MCP_PORT, OMS tools on :$OMS_MCP_PORT"
-  launch mcp uv run --quiet quantterminal-mcp --lake "$LAKE" --runs "$QT_HOME/runs" --http "$MCP_PORT"
-  launch oms-mcp env QT_OMS_TOKEN_FILE="$TOKEN_FILE" uv run --quiet quantterminal-oms-mcp --url "$OMS_URL" --http "$OMS_MCP_PORT"
+  launch mcp env -u QT_MCP_TOKEN QT_MCP_TOKEN_FILE="$MCP_TOKEN_FILE" \
+    uv run --quiet quantterminal-mcp --lake "$LAKE" --runs "$QT_HOME/runs" --http "$MCP_PORT"
+  launch oms-mcp env -u QT_MCP_TOKEN -u QT_OMS_TOKEN QT_MCP_TOKEN_FILE="$MCP_TOKEN_FILE" QT_OMS_TOKEN_FILE="$TOKEN_FILE" \
+    uv run --quiet quantterminal-oms-mcp --url "$OMS_URL" --http "$OMS_MCP_PORT"
 fi
 
 if [[ $DEV == 1 ]]; then
   say "Web workstation (Vite dev server) on $WEB_URL"
-  launch web pnpm --filter @quantterminal/web exec vite --host 127.0.0.1 --port "$WEB_PORT" --strictPort
+  launch web env NO_COLOR=1 pnpm --filter @quantterminal/web exec vite --host 127.0.0.1 --port "$WEB_PORT" --strictPort
 else
   say "Building the web workstation"
   pnpm --filter @quantterminal/web build > "$QT_HOME/logs/web-build.log" 2>&1 || {
@@ -222,23 +264,12 @@ else
     fail "the web build failed"
   }
   say "Web workstation on $WEB_URL"
-  launch web pnpm --filter @quantterminal/web exec vite preview --host 127.0.0.1 --port "$WEB_PORT" --strictPort
+  launch web env NO_COLOR=1 pnpm --filter @quantterminal/web exec vite preview --host 127.0.0.1 --port "$WEB_PORT" --strictPort
 fi
-wait_for web "$WEB_URL/" 120
-
+wait_for web "Local: +$WEB_URL/" 120
 if [[ $MCP == 1 ]]; then
-  # A streamable HTTP endpoint answers a bare GET with an error status, so check the socket.
-  for pair in "mcp:$MCP_PORT" "oms-mcp:$OMS_MCP_PORT"; do
-    name="${pair%%:*}" port="${pair##*:}"
-    for ((i = 0; i < 240; i++)); do
-      (exec 3<> "/dev/tcp/127.0.0.1/$port") 2> /dev/null && break
-      sleep 0.25
-    done
-    (exec 3<> "/dev/tcp/127.0.0.1/$port") 2> /dev/null || {
-      tail -n 30 "$QT_HOME/logs/$name.log" >&2
-      fail "$name did not come up on port $port"
-    }
-  done
+  wait_for mcp "Uvicorn running on http://127.0.0.1:$MCP_PORT " 60
+  wait_for oms-mcp "Uvicorn running on http://127.0.0.1:$OMS_MCP_PORT " 60
 fi
 
 if [[ $SELF_TEST == 1 ]]; then
@@ -263,16 +294,27 @@ if [[ $SELF_TEST == 1 ]]; then
     curl -fsS --max-time 10 -o /dev/null "$WEB_URL/sw.js" || fail "no service worker"
   fi
   if [[ $MCP == 1 ]]; then
-    uv run --quiet python - "$MCP_PORT" "$OMS_MCP_PORT" << 'EOF' || fail "an MCP server did not list its tools"
+    for port in "$MCP_PORT" "$OMS_MCP_PORT"; do
+      code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/mcp") || fail "no answer from the MCP server on port $port"
+      [[ $code == 401 ]] || fail "the MCP server on port $port answered $code without a token"
+    done
+    "$MCP_HEADERS" | uv run --quiet python -c "$(cat << 'EOF'
 import asyncio
+import json
 import sys
 
+import httpx2
 from mcp import Client
+from mcp.client.streamable_http import streamable_http_client
+
+headers = json.load(sys.stdin)
 
 
 async def tools(port: str) -> set[str]:
-    async with Client(f"http://127.0.0.1:{port}/mcp") as client:
-        return {t.name for t in (await client.list_tools()).tools}
+    async with httpx2.AsyncClient(headers=headers) as http:
+        transport = streamable_http_client(f"http://127.0.0.1:{port}/mcp", http_client=http)
+        async with Client(transport) as client:
+            return {t.name for t in (await client.list_tools()).tools}
 
 
 research, oms = asyncio.run(tools(sys.argv[1])), asyncio.run(tools(sys.argv[2]))
@@ -280,6 +322,7 @@ assert "chart_to_backtest" in research, research
 assert {"list_brackets", "place_bracket"} <= oms, oms
 print(f"MCP: {len(research)} research tools, {len(oms)} OMS tools")
 EOF
+)" "$MCP_PORT" "$OMS_MCP_PORT" || fail "an MCP server did not list its tools"
   fi
   printf '\033[1;32mSelf-test passed: OMS, web workstation%s are up.\033[0m\n' "$([[ $MCP == 1 ]] && echo ' and both MCP servers')"
   exit 0
@@ -298,7 +341,8 @@ EOF
 if [[ $MCP == 1 ]]; then
   cat << EOF
   MCP (HTTP)        research http://127.0.0.1:$MCP_PORT/mcp, OMS http://127.0.0.1:$OMS_MCP_PORT/mcp
-                    e.g. claude mcp add --transport http quantterminal http://127.0.0.1:$MCP_PORT/mcp
+                    with the token in $MCP_TOKEN_FILE; Claude Code reads it itself:
+                    claude mcp add-json quantterminal '{"type":"http","url":"http://127.0.0.1:$MCP_PORT/mcp","headersHelper":"$MCP_HEADERS"}'
 EOF
 fi
 cat << EOF
