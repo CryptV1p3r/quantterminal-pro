@@ -1,5 +1,5 @@
-"""Verified live track records: an account's performance read from its venue with read-only
-access, measured by the Rust core and signed by the OMS attestation key.
+"""Verified live track records: an account's history read from its venue with read-only
+access and signed by the OMS attestation key, with its performance where the venue tells it.
 
 Three sources, each read-only by construction:
 
@@ -14,13 +14,14 @@ Three sources, each read-only by construction:
   "Net Asset Value (NAV) in Base" section; Flex tokens can only fetch statements.
 
 Hyperliquid reports cumulative P&L, so its returns ignore deposits and withdrawals
-(``pnl_based``); the other two report equity only, and a deposit counts as a return there
-(``flows_adjusted: false`` says so on the record).
+(``flows_adjusted``). The other two report balances only, where a deposit looks like a profit and a
+withdrawal like a loss: their records state the balances and the period, and no return, P&L or
+other measure of performance (``metrics`` and ``net_pnl`` are ``null``).
 
 **Credentials are used for one verification and dropped**: they are never stored, logged or
 returned (the Flex token travels in a query string by IBKR's design, so a filter on the
 ``httpx`` logger redacts it, and upstream errors are reported without URLs). A record keeps
-the series it measured, the SHA-256 of that series, the metrics and the signed envelope; it is
+the series it read, the SHA-256 of that series and the signed envelope; it is
 immutable (SQLite triggers refuse updates and deletes). It names the account and its balances, so
 only its owner and the administrator read it, until the owner attaches it to a marketplace listing
 as the listing's verified live track record.
@@ -432,6 +433,7 @@ class TrackRecords:
         now = self.clock()
         record_id = "tr_" + secrets.token_hex(8)
         first, last = points[0], points[-1]
+        # Without the P&L of each point, a deposit cannot be told from a profit.
         flows_adjusted = all(p.get("pnl") is not None for p in points)
         payload = {
             "type": "quantterminal.track-record",
@@ -445,11 +447,14 @@ class TrackRecords:
             "window": window,
             "currency": currency,
             "flows_adjusted": flows_adjusted,
+            "points": len(points),
+            "first_ts": first["ts"],
+            "last_ts": last["ts"],
             "first_equity": first["equity"],
             "last_equity": last["equity"],
-            "net_pnl": last["pnl"] if flows_adjusted else last["equity"] - first["equity"],
+            "net_pnl": last["pnl"] if flows_adjusted else None,
             "series_sha256": sha256_hex(canonical(points)),
-            "metrics": metrics,
+            "metrics": metrics if flows_adjusted else None,
             "verified_at": now,
         }
         envelope = self.attestor.attest(payload)
