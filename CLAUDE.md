@@ -212,7 +212,7 @@ A new lesson goes into the file of its folder. Only what holds for the whole rep
 * Graduation lock: live brackets carrying a `strategy_hash` need the latest, unexpired,
   passing validation, which the OMS recomputes itself through PyO3 with its own gates and costs. A user's validation runs on the
   server's lake and counts for that user's accounts only; the administrator's and a marketplace module's count for every account.
-  A revocation closes the lock for everyone until one of those two opens it.
+  A revocation closes the lock for everyone until a run of one of those two passes, and it beats a run that had already started.
 * Order flow runs on an integer tick grid; trades come before book updates within a millisecond.
 * Session templates in local time are expanded host-side with the "compatible" DST rule, the same in TS and Python.
 * Screener budget < 50 ms: pytest gates the median native scan of 1,000,000 bars (2,000 symbols × 500; scaled up on
@@ -224,9 +224,11 @@ A new lesson goes into the file of its folder. Only what holds for the whole rep
 * Chart rooms: the server enforces `view` and `co-edit` (a viewer's updates are dropped) and announces who lost a room, so the others end their direct links; comments are written through
   REST so the author is the token's user.
 * Ledger: a call takes its numbers from the bracket, never from the author; at most one call per bracket, only before or
-  as it fills (`[social] max_fill_age_s`); append-only by SQLite triggers (no edit, delete or hide).
+  as it fills (`[social] max_fill_age_s`); append-only by SQLite triggers (no edit, delete or hide). The stop it shows is the one in
+  force, only gets nearer from then on, and is the risk that its R is measured by.
 * Marketplace: no route returns a module's bytes; audit badges are immutable and signed; the stage history is append-only.
-* Track records: credentials are used for one verification, never persisted or logged.
+* Track records: credentials are used for one verification, never persisted or logged. A record is its owner's (and the
+  administrator's) to read until the owner links it to a listing.
 * Copy router: mirrors only brackets on a listing's leader account that carry its module hash; live followers pass the graduation lock.
 * Offline paper orders are placed once on reconnect, on paper venues only.
 * Live connections rotate before Binance's 24-hour limit and on `serverShutdown` (make-before-break), back off with equal
